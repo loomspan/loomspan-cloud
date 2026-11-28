@@ -1,0 +1,614 @@
+package k3s
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+)
+
+const (
+	fakeContext    = "explicit-fixture-context"
+	fakePassphrase = "synthetic fixture passphrase 🔐"
+	managementNS   = "loomspan-management"
+	engineNS       = "loomspan-engine"
+	longhornNS     = "longhorn-system"
+)
+
+type document = map[string]any
+
+type fixture struct {
+	Objects map[string]document
+	Devices map[string]document
+	Forbid  string
+	Fail    string
+}
+
+type kubeEvent struct {
+	Args      []string
+	Documents []document
+}
+
+func TestMain(m *testing.M) {
+	name := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	if name == "kubectl" && os.Getenv("LOOMSPAN_KUBE_FIXTURE") != "" {
+		os.Exit(fakeKube(os.Getenv("LOOMSPAN_KUBE_FIXTURE"), os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func TestInstallerContract(t *testing.T) {
+	test := setupInstaller(t)
+	test.run(t, "Prepare", "")
+	test.run(t, "Initialize", "")
+	events := readEvents(t, test.dir)
+	namespaces, secret, storage, state, backend := -1, -1, -1, -1, -1
+	for i, event := range events {
+		for _, obj := range event.Documents {
+			meta := child(obj, "metadata")
+			name := meta["name"]
+			switch name {
+			case managementNS:
+				if obj["kind"] == "Namespace" && namespaces < 0 {
+					namespaces = i
+				}
+			case "loomspan-volume-passphrase":
+				if obj["kind"] == "Secret" {
+					secret = i
+					if obj["immutable"] != true || child(obj, "stringData")["CRYPTO_KEY_PROVIDER"] != "secret" ||
+						child(obj, "stringData")["CRYPTO_KEY_VALUE"] != true || event.Args[2] != "create" {
+						t.Fatal("passphrase was not passed as an immutable create through stdin")
+					}
+				}
+			case "loomspan-data":
+				storage = i
+			case "loomspan-storage-state":
+				state = i
+			case "loomspan-cloud":
+				if obj["kind"] == "Deployment" {
+					backend = i
+					assertBackendManifest(t, obj)
+				}
+				if obj["kind"] == "Service" && child(obj, "spec")["type"] != "ClusterIP" {
+					t.Fatal("Cloud Service must stay inside the cluster")
+				}
+				if obj["kind"] == "IngressRoute" {
+					assertIngressManifest(t, obj)
+				}
+			case "loomspan-engine-discovery":
+				if obj["kind"] == "Role" {
+					rule := obj["rules"].([]any)[0].(map[string]any)
+					if meta["namespace"] != engineNS || !equalStrings(rule["verbs"], "list", "watch") ||
+						!equalStrings(rule["resources"], "pods") || !equalStrings(rule["apiGroups"], "") {
+						t.Fatal("engine discovery rule is too broad or mis-scoped")
+					}
+				}
+				if obj["kind"] == "RoleBinding" {
+					subject := obj["subjects"].([]any)[0].(map[string]any)
+					if meta["namespace"] != engineNS || subject["namespace"] != managementNS || subject["name"] != "loomspan-cloud" {
+						t.Fatal("engine discovery subject did not link the management ServiceAccount")
+					}
+				}
+			}
+		}
+	}
+	if namespaces < 0 || !(namespaces < secret && secret < storage && storage < state && state < backend) {
+		t.Fatalf("unexpected provisioning order: namespaces=%d Secret=%d storage=%d state=%d backend=%d", namespaces, secret, storage, state, backend)
+	}
+	before := test.fixture(t)
+	test.run(t, "Reconcile", "")
+	after := test.fixture(t)
+	for key, previous := range before.Objects {
+		if strings.HasPrefix(key, "pvc/") || strings.HasPrefix(key, "pv/") || key == "secret/"+managementNS+"/loomspan-volume-passphrase" || key == "configmap/"+managementNS+"/loomspan-storage-state" {
+			want, _ := json.Marshal(previous)
+			got, _ := json.Marshal(after.Objects[key])
+			if string(got) != string(want) {
+				t.Fatalf("reconcile changed %q", key)
+			}
+		}
+	}
+	for _, event := range readEvents(t, test.dir)[len(events):] {
+		if event.Args[2] == "create" || event.Args[2] == "delete" {
+			t.Fatal("routine reconcile altered protected storage")
+		}
+	}
+}
+
+func TestInstallerRejectsStorageDrift(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*fixture)
+		want string
+	}{
+		{"absent Secret", func(f *fixture) { delete(f.Objects, "secret/"+managementNS+"/loomspan-volume-passphrase") }, "Missing secret/loomspan-volume-passphrase"},
+		{"new Secret identity", func(f *fixture) {
+			child(f.Objects["secret/"+managementNS+"/loomspan-volume-passphrase"], "metadata")["uid"] = "replacement"
+		}, "secretUID"},
+		{"new PVC identity", func(f *fixture) {
+			child(f.Objects["pvc/"+managementNS+"/loomspan-data"], "metadata")["uid"] = "replacement"
+		}, "incompatible"},
+		{"new PV identity", func(f *fixture) { child(f.Objects["pv//pvc-fixture"], "metadata")["uid"] = "replacement" }, "pvUID"},
+		{"unavailable Longhorn kind", func(f *fixture) { f.Forbid = "crd//volumes.longhorn.io" }, "Forbidden"},
+		{"unavailable storage", func(f *fixture) { f.Forbid = "secret/" + managementNS + "/loomspan-volume-passphrase" }, "Forbidden"},
+		{"unavailable state", func(f *fixture) { delete(f.Objects, "configmap/"+managementNS+"/loomspan-storage-state") }, "Missing configmap/loomspan-storage-state"},
+		{"non-retained volume", func(f *fixture) {
+			child(f.Objects["pv//pvc-fixture"], "spec")["persistentVolumeReclaimPolicy"] = "Delete"
+		}, "PV/pvc-fixture is incompatible"},
+		{"root NFS projection", func(f *fixture) {
+			child(child(f.Objects["pv//loomspan-engine-traces"], "spec"), "nfs")["path"] = "/pvc-fixture"
+		}, "PV/loomspan-engine-traces is incompatible"},
+		{"named trace storage class", func(f *fixture) {
+			child(f.Objects["pv//loomspan-engine-traces"], "spec")["storageClassName"] = "unintended"
+		}, "PV/loomspan-engine-traces is incompatible"},
+		{"share endpoint drift", func(f *fixture) {
+			child(f.Objects["volumes.longhorn.io/"+longhornNS+"/pvc-fixture"], "status")["shareEndpoint"] = "nfs://10.43.3.2/pvc-fixture"
+		}, "Longhorn Service/pvc-fixture is incompatible"},
+		{"interrupted initialization", func(f *fixture) { delete(f.Objects, "configmap/"+managementNS+"/loomspan-storage-state") }, "Found secret/loomspan-volume-passphrase"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			test := setupInstaller(t)
+			f := test.fixture(t)
+			for key, obj := range f.Devices {
+				f.Objects[key] = obj
+			}
+			tc.edit(&f)
+			test.write(t, f)
+			mode := "Reconcile"
+			if tc.name == "interrupted initialization" {
+				mode = "Initialize"
+			}
+			test.run(t, mode, tc.want)
+			for _, event := range readEvents(t, test.dir) {
+				action := event.Args[2]
+				dryRun := slices.Contains(event.Args, "--dry-run=server")
+				if action != "get" && !dryRun &&
+					!(mode == "Initialize" && action == "apply" && len(event.Documents) == 2 && event.Documents[0]["kind"] == "Namespace") {
+					t.Fatalf("command changed resources after storage drift: %v", event.Args)
+				}
+			}
+		})
+	}
+}
+
+func assertBackendManifest(t *testing.T, obj document) {
+	t.Helper()
+	spec := child(obj, "spec")
+	pod := child(child(spec, "template"), "spec")
+	container := pod["containers"].([]any)[0].(map[string]any)
+	if spec["replicas"] != float64(1) || child(spec, "strategy")["type"] != "Recreate" || pod["serviceAccountName"] != "loomspan-cloud" ||
+		child(child(container, "readinessProbe"), "httpGet")["path"] != "/readyz" {
+		t.Fatal("backend rollout, identity or readiness differs from deployment contract")
+	}
+	wantScopes := map[string]string{
+		"/var/lib/loomspan/packs": "packs", "/var/lib/loomspan/engine-traces": "engine-traces",
+		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
+		"/var/lib/loomspan/catalogs": "catalogs", "/etc/loomspan/config": "config",
+		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
+	}
+	for _, value := range container["volumeMounts"].([]any) {
+		mount := value.(map[string]any)
+		path := mount["mountPath"].(string)
+		subPath, _ := mount["subPath"].(string)
+		if want, ok := wantScopes[path]; !ok || want != subPath || (mount["readOnly"] == true) != strings.HasPrefix(path, "/etc/") {
+			t.Fatalf("unexpected mount scope %s", path)
+		}
+		delete(wantScopes, path)
+	}
+	if len(wantScopes) != 0 {
+		t.Fatal("missing backend mounts")
+	}
+	for _, value := range pod["volumes"].([]any) {
+		volume := value.(map[string]any)
+		secret := child(volume, "secret")
+		switch volume["name"] {
+		case "engine-tls":
+			if secret["secretName"] != "loomspan-management-client-tls" || secret["optional"] != false || len(secret["items"].([]any)) != 3 {
+				t.Fatal("required engine mTLS mount changed")
+			}
+			for _, value := range secret["items"].([]any) {
+				item := value.(map[string]any)
+				if item["key"] != item["path"] || !slices.Contains([]string{"tls.crt", "tls.key", "ca.crt"}, item["key"].(string)) {
+					t.Fatal("unexpected engine TLS projection item")
+				}
+			}
+		case "postgres":
+			item := secret["items"].([]any)[0].(map[string]any)
+			if secret["secretName"] != "fixture-postgres" || item["key"] != "password" || item["path"] != "password" {
+				t.Fatal("PostgreSQL Secret must use a distinct, operator-selected source")
+			}
+		}
+	}
+}
+
+func assertIngressManifest(t *testing.T, obj document) {
+	t.Helper()
+	spec := child(obj, "spec")
+	if !equalStrings(spec["entryPoints"], "websecure") || child(spec, "tls")["secretName"] != "fixture-ingress" {
+		t.Fatal("unexpected HTTPS entrypoint or certificate")
+	}
+	routes := spec["routes"].([]any)
+	if len(routes) != 3 {
+		t.Fatal("expected exactly three routes")
+	}
+	for i, want := range []struct {
+		readBudget  any
+		writeBudget string
+		rule        string
+		priority    float64
+	}{
+		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/publish$`)", 300},
+		{"90s", "90s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
+		{nil, "0s", "!Path(`/readyz`)", 100},
+	} {
+		route := routes[i].(map[string]any)
+		service := route["services"].([]any)[0].(map[string]any)
+		timeouts := child(route, "respondingTimeouts")
+		if route["match"] != "Host(`cloud.fixture.invalid`) && "+want.rule || route["priority"] != want.priority ||
+			timeouts["readTimeout"] != want.readBudget || timeouts["writeTimeout"] != want.writeBudget || route["middlewares"] != nil ||
+			service["name"] != "loomspan-cloud" || service["port"] != float64(8080) {
+			t.Fatalf("unexpected ingress route %d", i)
+		}
+	}
+}
+
+func child(obj document, key string) document {
+	value, _ := obj[key].(map[string]any)
+	return value
+}
+
+func equalStrings(value any, expect ...string) bool {
+	list, ok := value.([]any)
+	if !ok || len(list) != len(expect) {
+		return false
+	}
+	for i, item := range list {
+		if item != expect[i] {
+			return false
+		}
+	}
+	return true
+}
+
+type installerFixture struct {
+	dir, pwsh, installer, sample string
+}
+
+func setupInstaller(t *testing.T) installerFixture {
+	t.Helper()
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("PowerShell 7.4+ is required to execute the K3s installer")
+	}
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "kubectl"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	code, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), code, 0700); err != nil {
+		t.Fatal(err)
+	}
+	installer, err := filepath.Abs("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample, err := filepath.Abs("cloud.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test := installerFixture{dir: dir, pwsh: pwsh, installer: installer, sample: sample}
+	test.write(t, newFixture(t))
+	return test
+}
+
+func (test installerFixture) run(t *testing.T, mode, wantError string) {
+	t.Helper()
+	common := []string{
+		"-Context", fakeContext, "-Mode", mode, "-Hostname", "cloud.fixture.invalid", "-Image", "example.invalid/loomspan:fixture",
+		"-IngressTlsSecret", "fixture-ingress", "-PostgresSecret", "fixture-postgres",
+	}
+	script := test.installer
+	if mode == "Initialize" {
+		script = filepath.Join(test.dir, "initialize.ps1")
+		body := `param([string]$Installer, [string]$InitialConfig)
+$ErrorActionPreference = 'Stop'
+function global:Read-Host {
+    param([string]$Prompt, [switch]$AsSecureString)
+    if (!$AsSecureString) { throw 'Installer failed to use the hidden input form.' }
+    ConvertTo-SecureString 'synthetic fixture passphrase 🔐' -AsPlainText -Force
+}
+& $Installer -Mode Initialize -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres -InitialConfig $InitialConfig
+`
+		if err := os.WriteFile(script, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		common = []string{test.installer, test.sample}
+	}
+	cmd := exec.Command(test.pwsh, append([]string{"-NoLogo", "-NoProfile", "-File", script}, common...)...)
+	cmd.Env = append(os.Environ(), "LOOMSPAN_KUBE_FIXTURE="+test.dir, "PATH="+test.dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"KUBECONFIG="+filepath.Join(test.dir, "never-read-kubeconfig"))
+	result, err := cmd.CombinedOutput()
+	if strings.Contains(string(result), "synthetic fixture passphrase") {
+		t.Fatal("installer wrote the synthetic passphrase to its output")
+	}
+	if wantError == "" && err != nil {
+		t.Fatalf("%s failed: %v\n%s", mode, err, result)
+	}
+	if wantError != "" && (err == nil || !strings.Contains(string(result), wantError)) {
+		t.Fatalf("%s wanted %s, got %v\n%s", mode, wantError, err, result)
+	}
+}
+
+func (test installerFixture) fixture(t *testing.T) fixture {
+	t.Helper()
+	f, err := readFixture(test.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (test installerFixture) write(t *testing.T, f fixture) {
+	t.Helper()
+	if err := writeFixture(test.dir, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFixture(dir string) (fixture, error) {
+	var f fixture
+	raw, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
+	if err != nil {
+		return f, err
+	}
+	return f, json.Unmarshal(raw, &f)
+}
+
+func writeFixture(dir string, f fixture) error {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "cluster.json"), raw, 0600)
+}
+
+func readEvents(t *testing.T, dir string) []kubeEvent {
+	t.Helper()
+	file, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	var events []kubeEvent
+	for decoder.More() {
+		var event kubeEvent
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if len(event.Args) < 3 || event.Args[0] != "--context" || event.Args[1] != fakeContext {
+			t.Fatal("kubectl command did not select the explicit context")
+		}
+		events = append(events, event)
+	}
+	return events
+}
+
+func fakeKube(dir string, args []string) int {
+	if err := runFakeKube(dir, args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runFakeKube(dir string, args []string) error {
+	if len(args) < 3 || args[0] != "--context" || args[1] != fakeContext {
+		return fmt.Errorf("missing explicit fixture context")
+	}
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return err
+	}
+	event := kubeEvent{Args: args}
+	decoder := yaml.NewDecoder(strings.NewReader(string(raw)))
+	for {
+		var obj document
+		if err := decoder.Decode(&obj); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return err
+		}
+		if obj["kind"] == "Secret" {
+			data := child(obj, "stringData")
+			data["CRYPTO_KEY_VALUE"] = data["CRYPTO_KEY_VALUE"] == fakePassphrase
+		}
+		event.Documents = append(event.Documents, obj)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+	if err != nil {
+		return err
+	}
+	err = json.NewEncoder(file).Encode(event)
+	file.Close()
+	if err != nil {
+		return err
+	}
+	f, err := readFixture(dir)
+	if err != nil {
+		return err
+	}
+	action := args[2]
+	switch action {
+	case "get":
+		kind, name, namespace := args[3], "", ""
+		if !strings.HasPrefix(args[4], "-") {
+			name = args[4]
+		}
+		if i := slices.Index(args, "-n"); i >= 0 {
+			namespace = args[i+1]
+		}
+		key := kind + "/" + namespace + "/" + name
+		if f.Forbid == key {
+			return fmt.Errorf("Forbidden")
+		}
+		if name == "" {
+			var items []document
+			for key, obj := range f.Objects {
+				if strings.HasPrefix(key, kind+"/"+namespace+"/") {
+					items = append(items, obj)
+				}
+			}
+			return json.NewEncoder(os.Stdout).Encode(document{"items": items})
+		}
+		if obj := f.Objects[key]; obj != nil {
+			return json.NewEncoder(os.Stdout).Encode(obj)
+		}
+		return nil
+	case "create":
+		kinds := map[string]string{"Secret": "secret", "ConfigMap": "configmap", "StorageClass": "storageclass",
+			"PersistentVolumeClaim": "pvc", "PersistentVolume": "pv", "Job": "job"}
+		for _, obj := range event.Documents {
+			meta := child(obj, "metadata")
+			namespace, _ := meta["namespace"].(string)
+			name := meta["name"].(string)
+			key := kinds[obj["kind"].(string)] + "/" + namespace + "/" + name
+			if f.Objects[key] != nil {
+				return fmt.Errorf("AlreadyExists")
+			}
+			f.Objects[key] = obj
+			if device := f.Devices[key]; device != nil && name != "loomspan-storage-state" {
+				f.Objects[key] = device
+			}
+			if name == "loomspan-data" {
+				for _, related := range []string{"pv//pvc-fixture", "volumes.longhorn.io/" + longhornNS + "/pvc-fixture", "service/" + longhornNS + "/pvc-fixture"} {
+					f.Objects[related] = f.Devices[related]
+				}
+			}
+		}
+	case "delete":
+		delete(f.Objects, args[3]+"/"+args[6]+"/"+args[4])
+	case "apply":
+		if f.Fail != "" && slices.Contains(args, f.Fail) {
+			return fmt.Errorf("Conflict")
+		}
+	case "wait", "rollout":
+	default:
+		return fmt.Errorf("unsupported fixture command")
+	}
+	return writeFixture(dir, f)
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"cloud.fixture.invalid"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodePEM := func(name string, value []byte) string {
+		return base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: name, Bytes: value}))
+	}
+	timeouts := document{"readTimeout": document{"type": "string"}, "writeTimeout": document{"type": "string"}}
+	routeSchema := document{"properties": document{"respondingTimeouts": document{"properties": timeouts}}}
+	routeProps := document{"properties": document{"spec": document{"properties": document{"routes": document{"items": routeSchema}}}}}
+	objects := map[string]document{
+		"deployment/kube-system/traefik": {"spec": document{"template": document{"spec": document{"containers": []document{
+			{"name": "traefik", "image": "traefik:v3.8.0", "args": []string{"--entrypoints.websecure.address=:8443/tcp", "--providers.kubernetescrd"}},
+		}}}}, "status": document{"availableReplicas": 1}},
+		"crd//ingressroutes.traefik.io": {"spec": document{"versions": []document{
+			{"name": "v1alpha1", "served": true, "schema": document{"openAPIV3Schema": routeProps}},
+		}}},
+		"csidriver//driver.longhorn.io": {"kind": "CSIDriver"},
+		"crd//volumes.longhorn.io":      {"kind": "CustomResourceDefinition"},
+		"daemonset/" + longhornNS + "/longhorn-manager": {"spec": document{"template": document{"spec": document{"containers": []document{
+			{"name": "longhorn-manager", "image": "longhorn/longhorn-manager:v1.13.0"},
+		}}}}, "status": document{"numberReady": 1}},
+		"namespace//" + engineNS: {"metadata": document{"labels": document{"pod-security.kubernetes.io/enforce": "restricted"}}},
+		"secret/" + managementNS + "/fixture-ingress": {"type": "kubernetes.io/tls", "data": document{
+			"tls.crt": encodePEM("CERTIFICATE", der), "tls.key": encodePEM("PRIVATE KEY", private),
+		}},
+		"secret/" + managementNS + "/fixture-postgres": {"type": "Opaque", "data": document{"password": "dGVzdA=="}},
+	}
+	meta := func(name, uid string) document { return document{"name": name, "uid": uid} }
+	claimRef := func(namespace, name, uid string) document {
+		return document{"name": name, "namespace": namespace, "uid": uid}
+	}
+	ref := document{"name": "loomspan-volume-passphrase", "namespace": managementNS}
+	params := document{"encrypted": "true", "migratable": "false", "fsType": "ext4"}
+	for _, operation := range []string{"node-stage", "node-publish", "node-expand"} {
+		params["csi.storage.k8s.io/"+operation+"-secret-name"] = ref["name"]
+		params["csi.storage.k8s.io/"+operation+"-secret-namespace"] = ref["namespace"]
+	}
+	binding := document{"phase": "Bound"}
+	devices := map[string]document{
+		"secret/" + managementNS + "/loomspan-volume-passphrase": {"type": "Opaque", "immutable": true,
+			"metadata": meta("loomspan-volume-passphrase", "secret-fixture"),
+			"data":     document{"CRYPTO_KEY_PROVIDER": "c2VjcmV0", "CRYPTO_KEY_VALUE": "dGVzdA=="},
+		},
+		"storageclass//loomspan-encrypted-rwx": {"metadata": meta("loomspan-encrypted-rwx", "class-fixture"),
+			"provisioner": "driver.longhorn.io", "reclaimPolicy": "Retain", "volumeBindingMode": "Immediate", "parameters": params},
+		"pvc/" + managementNS + "/loomspan-data": {"metadata": meta("loomspan-data", "claim-fixture"),
+			"status": binding, "spec": document{"volumeName": "pvc-fixture", "storageClassName": "loomspan-encrypted-rwx",
+				"volumeMode": "Filesystem", "accessModes": []string{"ReadWriteMany"}}},
+		"pv//pvc-fixture": {"metadata": meta("pvc-fixture", "pv-fixture"), "status": binding,
+			"spec": document{"storageClassName": "loomspan-encrypted-rwx", "volumeMode": "Filesystem", "accessModes": []string{"ReadWriteMany"},
+				"capacity": document{"storage": "10Gi"}, "persistentVolumeReclaimPolicy": "Retain",
+				"claimRef": claimRef(managementNS, "loomspan-data", "claim-fixture"),
+				"csi": document{"driver": "driver.longhorn.io", "fsType": "ext4", "volumeHandle": "pvc-fixture",
+					"nodeStageSecretRef": ref, "nodePublishSecretRef": ref, "nodeExpandSecretRef": ref}}},
+		"volumes.longhorn.io/" + longhornNS + "/pvc-fixture": {"metadata": meta("pvc-fixture", "volume-fixture"),
+			"spec": document{"encrypted": true, "accessMode": "rwx", "migratable": false}, "status": document{"shareEndpoint": "nfs://10.43.3.1/pvc-fixture"}},
+		"service/" + longhornNS + "/pvc-fixture": {"metadata": meta("pvc-fixture", "share-fixture"),
+			"spec": document{"type": "ClusterIP", "clusterIP": "10.43.3.1", "ports": []document{{"port": 2049, "protocol": "TCP"}}}},
+		"pv//loomspan-engine-traces": {"metadata": meta("loomspan-engine-traces", "trace-pv-fixture"), "status": binding,
+			// The typed Kubernetes API omits an empty PV storageClassName. The PVC below retains its explicit empty field.
+			"spec": document{"persistentVolumeReclaimPolicy": "Retain", "volumeMode": "Filesystem", "accessModes": []string{"ReadWriteMany"},
+				"capacity": document{"storage": "10Gi"}, "claimRef": claimRef(engineNS, "loomspan-engine-traces", "trace-claim-fixture"),
+				"nfs":          document{"server": "10.43.3.1", "path": "/pvc-fixture/engine-traces"},
+				"mountOptions": []string{"nfsvers=4.1", "hard", "noresvport", "proto=tcp"}}},
+		"pvc/" + engineNS + "/loomspan-engine-traces": {"metadata": meta("loomspan-engine-traces", "trace-claim-fixture"), "status": binding,
+			"spec": document{"volumeName": "loomspan-engine-traces", "storageClassName": "", "volumeMode": "Filesystem", "accessModes": []string{"ReadWriteMany"}}},
+		"configmap/" + managementNS + "/loomspan-storage-state": {"immutable": true, "data": document{
+			"secretUID": "secret-fixture", "storageClassUID": "class-fixture", "claimUID": "claim-fixture", "pvName": "pvc-fixture",
+			"pvUID": "pv-fixture", "volumeHandle": "pvc-fixture", "volumeUID": "volume-fixture", "capacity": "10Gi",
+			"shareHost": "10.43.3.1", "sharePath": "/pvc-fixture/engine-traces", "shareServiceUID": "share-fixture",
+			"traceClaimUID": "trace-claim-fixture", "tracePVUID": "trace-pv-fixture",
+		}},
+	}
+	return fixture{Objects: objects, Devices: devices}
+}

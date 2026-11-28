@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loomspan-cloud
+  namespace: loomspan-management
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loomspan-engine-discovery
+  namespace: loomspan-engine
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loomspan-engine-discovery
+  namespace: loomspan-engine
+subjects:
+  - kind: ServiceAccount
+    name: loomspan-cloud
+    namespace: loomspan-management
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loomspan-engine-discovery
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loomspan-engine-workload-egress
+  namespace: loomspan-engine
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  # Kubelet mounts the prebound trace export. Workload containers have no direct NFS access.
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 1
+          endPort: 2048
+        - protocol: TCP
+          port: 2050
+          endPort: 65535
+        - protocol: UDP
+          port: 1
+          endPort: 2048
+        - protocol: UDP
+          port: 2050
+          endPort: 65535

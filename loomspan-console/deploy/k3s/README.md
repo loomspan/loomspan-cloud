@@ -1,0 +1,277 @@
+# Full Cloud on K3s
+
+Run the installer from the Console module with PowerShell 7.4 or newer and kubectl. Specify the Kubernetes context in each command. The installer targets a single installation with dedicated `loomspan-management` and `loomspan-engine` namespaces.
+
+## Build the image
+
+On Linux, materialize the [locked Framework inputs](../../README.md) and build with the image target's architecture. The runtime image contains the linked Cloud binary, system trust roots, and the shell and filesystem utilities used for storage setup and verification.
+
+```powershell
+go run ./internal/buildtool framework-inputs materialize --source ../../loomspan-framework
+go run ./internal/buildtool build-cloud
+go run ./internal/buildtool framework-inputs version
+./build/loomspan-cloud --version
+docker build --file deploy/k3s/Dockerfile --tag $cloudImage .
+docker run --rm --network none $cloudImage --version
+```
+
+Make that image available to every eligible node. The examples assume an operator-controlled image reference in `$cloudImage`.
+
+## Cluster and database prerequisites
+
+- Designate a non-production K3s context in `$cloudTestContext` and dedicated HTTPS hostname in `$cloudHostname`, with DNS and routing to the cluster. Use K3s Traefik 3.8 or newer in `kube-system`, a `websecure` entrypoint, the Kubernetes CRD provider and matching IngressRoute CRD with per-route read and write timeouts. Check that entrypoint policy, the backend transport and any upstream proxy preserve 210s Publish, 90s Invoke and regular streaming. Permit both 20,971,520 and 20,971,521 received body bytes at each ingress hop. [Traefik IngressRoute](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/crd/http/ingressroute/)
+- Use Longhorn 1.13 or newer in `longhorn-system`, Linux nodes with NFSv4.1 clients and `dm_crypt`/cryptsetup, a healthy CSI driver, and a regular RWX share reachable from the kubelet through its IPv4 ClusterIP. Use a CNI that enforces NetworkPolicy port ranges for workload TCP/UDP, including Service and endpoint access. Enforce restricted pod security in `loomspan-engine`. Limit creation of policies and pods to trusted operators and the authorized deployment path. Admission checks confirm the schema, and the storage probes below confirm actual enforcement. [Longhorn encryption](https://longhorn.io/docs/1.13.0/advanced-resources/security/volume-encryption/) · [Longhorn RWX](https://longhorn.io/docs/1.13.0/nodes-and-volumes/volumes/rwx-volumes/)
+- Restrict reads of Longhorn share-manager Pods to trusted storage operators. Longhorn 1.13 reads the passphrase from the PV's node-publish Secret and puts its value in the share-manager Pod spec. For cluster auditing, configure metadata-only capture for Secrets and Longhorn Pods before provisioning. Use selected fields for storage evidence and exclude full Longhorn Pod specs, Secret payloads and share-manager environment dumps from diagnostic exports and support bundles. [Longhorn 1.13 share-manager controller](https://github.com/longhorn/longhorn-manager/blob/v1.13.0/controller/share_manager_controller.go#L1466-L1476) · [Kubernetes audit levels](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/#audit-policy)
+- Start with a dedicated Postgres database and a user with permission to connect and create the migration history and required schema objects. For Supabase use the direct endpoint or the session pooler with `verify-full`, using the actual endpoint hostname and its CA. Reserve `disable` for an approved cleartext private fixture. Use a test database whose interruption and restoration are explicitly authorized to exercise readiness recovery.
+- Configure the dedicated Supabase Auth issuer under `startup.issuer`. Enable **Confirm Email** and verify that every enabled Cloud sign-in method establishes control of the supplied email address. PR 2.1.4 will set its local test issuer through the same setting. Go validates the issuer URL locally during startup.
+
+## First installation and ordinary updates
+
+Prepare the two namespaces so the operator can provision input Secrets before installing workloads.
+
+```powershell
+pwsh -NoProfile -File ./deploy/k3s/install.ps1 -Context $cloudTestContext -Mode Prepare
+```
+
+In `loomspan-management`, use the installation's Secret provisioning process to provide:
+
+- `$ingressTlsSecret`, a `kubernetes.io/tls` Secret with a current certificate and matching private key for `$cloudHostname`.
+- `$postgresSecret`, a separate Secret containing the exact password bytes as key `password` by default. Set `-PostgresPasswordKey` to project a different key at the same fixed path. Add `-PostgresCaKey` to project a private CA at `/etc/loomspan/postgres/ca.crt` if needed. The example uses system roots when `root-ca-file` is omitted.
+- `loomspan-management-client-tls`, with `tls.crt`, `tls.key`, and `ca.crt` for the engine connection. PR 2.1.3 issues it. The required mount can leave the Cloud container waiting. Storage setup and the engine trace projection are independent of that mount.
+
+Create `$initialYaml` from [cloud.example.yaml](cloud.example.yaml), supplying environment-specific settings and leaving password bytes in the Secret. Generate a Longhorn passphrase and save it out of cluster before answering the installer's hidden prompt. The installer creates the immutable passphrase Secret before provisioning the claim. The input travels via kubectl stdin. Do not use shell transcription that could persist credential input. The bootstrap job seeds the file onto the volume once and the installer discards the temporary ConfigMap once the installation records storage identity.
+
+```powershell
+$install = @{
+    Context = $cloudTestContext; Hostname = $cloudHostname; Image = $cloudImage
+    IngressTlsSecret = $ingressTlsSecret; PostgresSecret = $postgresSecret
+}
+& ./deploy/k3s/install.ps1 @install -Mode Initialize -InitialConfig $initialYaml
+```
+
+Default capacity is `10Gi`; set `-Capacity` during initialization if needed. Store the context, hostname, image, resource names and Secret references in your operator records. For unattended changes, call the same entry point with closed stdin, as in a job without an input stream:
+
+```powershell
+& {} | pwsh -NonInteractive -NoProfile -File ./deploy/k3s/install.ps1 -Mode Reconcile -Context $cloudTestContext -Hostname $cloudHostname -Image $cloudImage -IngressTlsSecret $ingressTlsSecret -PostgresSecret $postgresSecret
+```
+
+Use the same optional CA/password-key arguments on subsequent runs if configured. The installer checks the immutable `loomspan-storage-state` ConfigMap against actual Secret, StorageClass, PVC, PV, Longhorn volume, share Service and trace projection identities before workload writes. Missing, replaced or incompatible storage stops the install. Ordinary upgrades use one Go replica and `Recreate`, which can briefly interrupt service. Reconcile can resume workload application after a confirmed storage bootstrap. Avoid concurrent operator runs.
+
+## Mounted settings and engine interface
+
+| Resource or path | Usage |
+| --- | --- |
+| `loomspan-management/loomspan-cloud` | Go ServiceAccount and Go Deployment/ClusterIP Service names |
+| `loomspan-engine/loomspan-engine-discovery` | Role and RoleBinding, with core pod list/watch |
+| `app.kubernetes.io/name=execution-engine` | Engine pod label and Go discovery selector |
+| `loomspan-engine/loomspan-engine-traces` | Static trace-only RWX claim for the engine at `/var/lib/loomspan/engine-traces`, UID/GID 10001 or writable group 10001 |
+| `loomspan-management/loomspan-data` | Retained encrypted CSI claim with scoped mounts for both Go and storage keepalive |
+| `/etc/loomspan/engine-tls/{tls.crt,tls.key,ca.crt}` | Required read-only engine management client certificate, key and CA |
+| `/etc/loomspan/config/cloud.yaml` | Durable sole operator-edited Go YAML. Go mounts its directory read-only. |
+| `/etc/loomspan/postgres/password` | Password mounted read-only through its own Secret |
+| `/var/lib/loomspan/{packs,engine-traces,manual-uploads,application-logs,catalogs}` | Separate writable Go directories |
+| `http://<pod-ip>:8080/readyz` | Internal readiness. Kubelet probes it directly and public ingress omits it. |
+
+To update configuration, use a temporary authorized management pod with the writable `config` subdirectory. Write a temporary file in that directory, set owner `0:10001` and mode `0640`, then atomically rename it to `cloud.yaml`. During startup, Go rereads invalid YAML settings, including an unreadable password file or invalid CA file reference. It retries an unavailable database with the validated configuration. Once ready, Go rereads `reloadable` every two seconds and takes startup edits on restart. When rotating a password, update the referenced Secret out of band, wait for projection and restart Go so runtime connections use the new credentials. For a replacement Postgres database, restore it, set the replacement Secret and any new startup values, then run Reconcile and restart the existing Go deployment if its pod template is unchanged. Goose checks the restored history before serving.
+
+## Failure and volume recovery
+
+Preserve the passphrase Secret, state ConfigMap, both claims and both PVs, and the Longhorn volume while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.
+
+Include the whole volume, including the durable config and operator-only recovery directory, in protected off-cluster encrypted Longhorn backups. Use Longhorn's supported recovery procedure to reattach the surviving encrypted volume or restore its encrypted backup into a detached regular RWX Longhorn volume on the replacement cluster. Keep the saved passphrase available and inspect the restored volume's name, size and encryption. Prepare the namespaces and provision fresh ingress, database and client TLS Secrets, then use the restored name in `$restoredVolume`:
+
+```powershell
+& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume
+```
+
+Enter the original volume passphrase. Recover prebinds a static CSI PV to the restored handle and requires the existing durable `config/cloud.yaml`. The projection is rebuilt from that volume's live share endpoint. Confirm the intended Postgres settings before starting Go. Check a restored pack, manual upload and historical trace, and write a new trace before retiring the previous storage. [Longhorn backup restore](https://longhorn.io/docs/1.13.0/snapshots-and-backups/backup-and-restore/restore-from-a-backup/)
+
+## Verification on the designated fixture
+
+Run storage checks before installing the engine client TLS Secret if necessary. Keep test pods, markers and responder resources scoped to the designated fixture. Record exit statuses and nonsecret fields. Read Secret values only in process when comparing them and print a boolean.
+
+### Encryption, repeatability and volume boundaries
+
+```powershell
+$state = kubectl --context $cloudTestContext -n loomspan-management get configmap loomspan-storage-state -o json | ConvertFrom-Json
+kubectl --context $cloudTestContext get pv $state.data.pvName -o 'custom-columns=PV:.metadata.name,UID:.metadata.uid,RECLAIM:.spec.persistentVolumeReclaimPolicy,HANDLE:.spec.csi.volumeHandle,STAGESECRET:.spec.csi.nodeStageSecretRef.name'
+kubectl --context $cloudTestContext -n longhorn-system get volumes.longhorn.io $state.data.volumeHandle -o 'custom-columns=VOLUME:.metadata.name,ENCRYPTED:.spec.encrypted,MODE:.spec.accessMode'
+kubectl --context $cloudTestContext -n loomspan-management get pvc loomspan-data -o 'custom-columns=CLAIM:.metadata.name,UID:.metadata.uid,VOLUME:.spec.volumeName'
+```
+
+Initialize interactively once and observe that the terminal does not echo the saved passphrase. Write a unique marker through a scoped probe below, record UIDs/handle, then run the closed-stdin Reconcile and recheck the marker and identities. For Secret preservation, capture the encoded `CRYPTO_KEY_VALUE` with `kubectl --context $cloudTestContext -n loomspan-management get secret loomspan-volume-passphrase -o 'jsonpath={.data.CRYPTO_KEY_VALUE}'` into a variable before and after. Print the equality result only, then clear both variables. Use a separate test operator with denied access to one storage prerequisite to verify the failure path without removing that prerequisite. Record that no PVC, PV or volume was created or replaced.
+
+### Shared trace visibility, rename and locking
+
+Pick `$managementNode` and `$engineNode` from the actual schedulable node inventory, using their `kubernetes.io/hostname` labels. Use two different nodes for the locking check. Create test pods with the same image and workload identity as the deployable mounts:
+
+```powershell
+function New-TraceProbe($namespace, $claim, $node, $subdir) {
+    $mount = @{ name = 'trace'; mountPath = '/var/lib/loomspan/engine-traces' }
+    if ($subdir) { $mount.subPath = $subdir }
+    $pod = @{
+        apiVersion = 'v1'; kind = 'Pod'; metadata = @{ name = 'loomspan-trace-probe'; namespace = $namespace }
+        spec = @{
+            nodeSelector = @{ 'kubernetes.io/hostname' = $node }
+            automountServiceAccountToken = $false; restartPolicy = 'Never'
+            securityContext = @{ runAsNonRoot = $true; runAsUser = 10001; runAsGroup = 10001; seccompProfile = @{ type = 'RuntimeDefault' } }
+            containers = @(@{
+                name = 'probe'; image = $cloudImage; command = @('/bin/sleep','infinity'); volumeMounts = @($mount)
+                securityContext = @{ allowPrivilegeEscalation = $false; readOnlyRootFilesystem = $true; capabilities = @{ drop = @('ALL') } }
+            })
+            volumes = @(@{ name = 'trace'; persistentVolumeClaim = @{ claimName = $claim } })
+        }
+    }
+    $pod | ConvertTo-Json -Depth 15 | kubectl --context $cloudTestContext create -f -
+}
+New-TraceProbe 'loomspan-management' 'loomspan-data' $managementNode 'engine-traces'
+New-TraceProbe 'loomspan-engine' 'loomspan-engine-traces' $engineNode ''
+kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=180s pod/loomspan-trace-probe
+kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=Ready --timeout=180s pod/loomspan-trace-probe
+kubectl --context $cloudTestContext -n loomspan-management get pod loomspan-trace-probe -o wide
+kubectl --context $cloudTestContext -n loomspan-engine get pod loomspan-trace-probe -o wide
+$marker = 'verification-' + [Guid]::NewGuid().ToString('n')
+kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; printf "%s" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' sh $marker
+kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; test "$(cat "$1")" = "$1"; test ! -e "$1.tmp"' sh $marker
+kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/2049"' sh $state.data.shareHost
+$sharePod = "share-manager-$($state.data.volumeHandle)"
+$sharePodIP = kubectl --context $cloudTestContext -n longhorn-system get pod $sharePod -o 'jsonpath={.status.podIP}'
+kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/2049"' sh $sharePodIP
+```
+
+Verify that both direct NFS connections fail, using the share manager Service IP and Pod IP. The mounted file must remain readable and writable through the scoped Kubernetes projection. For read-only configuration and writable data directories, use a management probe modeled on `backend.yaml` omitting its traffic selector and Secrets. Mount each declared subdirectory, use `findmnt -T` to inspect options, read the config path metadata, and create/read/remove a unique file in each writable directory. Confirm the engine probe has only its trace volume, with no operator recovery directory.
+
+Use a separate terminal to hold the exclusive lock below. Pass the same `$marker` and context to both terminals.
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; flock -x "$1.lock" sh -ec "echo held; while test ! -f \"\$1.release\"; do sleep 1; done" sh "$1"' sh $marker
+```
+
+After `held` appears, attempt the lock on the engine node. Expect exactly exit 91 on contention, then exit 0 after explicit release. An I/O failure or matching node names leaves the cross-node check unverified.
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- flock -E 91 -n "/var/lib/loomspan/engine-traces/$marker.lock" true
+$LASTEXITCODE
+kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- touch "/var/lib/loomspan/engine-traces/$marker.release"
+# Wait for the holding command to finish.
+kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- flock -E 91 -n "/var/lib/loomspan/engine-traces/$marker.lock" true
+$LASTEXITCODE
+kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- rm -- "/var/lib/loomspan/engine-traces/$marker" "/var/lib/loomspan/engine-traces/$marker.lock" "/var/lib/loomspan/engine-traces/$marker.release"
+kubectl --context $cloudTestContext -n loomspan-management delete pod loomspan-trace-probe
+kubectl --context $cloudTestContext -n loomspan-engine delete pod loomspan-trace-probe
+```
+
+### Kubernetes identity and backend readiness
+
+```powershell
+$goIdentity = 'system:serviceaccount:loomspan-management:loomspan-cloud'
+kubectl --context $cloudTestContext auth can-i list pods --as $goIdentity -n loomspan-engine
+kubectl --context $cloudTestContext auth can-i watch pods --as $goIdentity -n loomspan-engine
+kubectl --context $cloudTestContext auth can-i delete pods --as $goIdentity -n loomspan-engine
+kubectl --context $cloudTestContext auth can-i get secrets --as $goIdentity -n loomspan-engine
+kubectl --context $cloudTestContext -n loomspan-management get pods -l 'app.kubernetes.io/name=loomspan-cloud' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready,CONTAINER:.status.containerStatuses[0].containerID,RESTARTS:.status.containerStatuses[0].restartCount'
+kubectl --context $cloudTestContext -n loomspan-management port-forward "pod/$goPod" 18080:8080
+```
+
+Record `$goPod` from the listing. Exercise malformed YAML and invalid/HTTP issuer values while the process starts, then atomically replace the config with an offline but valid HTTPS issuer. Also start a fresh Go process with the authorized Postgres fixture offline, record the original pod/container identities, run `curl -s -o NUL -w '%{http_code}' http://127.0.0.1:18080/readyz` on Windows (`/dev/null` on Linux), restore Postgres, and repeat until status switches from 503 to 200. Verify identity and restart count are unchanged. Observe the Go Service after readiness with `kubectl --context $cloudTestContext -n loomspan-management get endpointslice -l kubernetes.io/service-name=loomspan-cloud`. Check `curl -i "https://$cloudHostname/"` with normal certificate validation and confirm upstream routing to the Go Service from the fixture's Traefik access log. At this checkpoint the empty Cloud router returns 404. `/readyz` is observable through the port-forward and will never be routed through the public IngressRoute.
+
+Write a unique pack marker through a scoped probe using `printf '%s'` to write a known value. Record the filename in `$packMarker` and the value in `$packMarkerValue`. Replace only `$goPod` in the designated test installation and wait for the new Go pod to become ready. Verify that the pod UID changed and the replacement pod reads the same bytes:
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management exec "$newGoPod" -- sh -ec 'printf "%s" "$2" | cmp -s - "$1"' sh "/var/lib/loomspan/packs/$packMarker" $packMarkerValue
+```
+
+Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks Go startup, record the missing mount evidence with the affected check and rerun after PR 2.1.3 issues it.
+
+### Ingress response and body verification
+
+Inspect the admitted route with `kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o yaml`. For timing and body tests use a dedicated, access-controlled verification hostname and an authorized disposable responder Service on port 8080. Apply the same route template with only the hostname, TLS Secret, route name and Service name changed:
+
+```powershell
+$probeRoute = (Get-Content -Raw ./deploy/k3s/manifests/ingress.yaml).Replace('__HOSTNAME__', $probeHostname).Replace('__INGRESS_TLS__', $probeIngressTlsSecret).Replace('name: loomspan-cloud', 'name: loomspan-http-probe')
+$probeRoute | kubectl --context $cloudTestContext apply -f -
+```
+
+Use the installation's approved test responder. For a disposable equivalent, save the following as `probe.py` in a temporary directory. Choose an approved Python 3 image in `$probeImage`.
+
+```python
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from time import sleep
+from urllib.parse import parse_qs, urlsplit
+
+class Probe(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            count = 0
+            while True:
+                size = int(self.rfile.readline().split(b";", 1)[0], 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                count += len(self.rfile.read(size))
+                self.rfile.read(2)
+        else:
+            count = len(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        delay = int(parse_qs(urlsplit(self.path).query).get("delay", ["0"])[0])
+        sleep(delay)
+        body = f"{count}\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for part in (b"data: first\n\n", b"data: second\n\n"):
+            self.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+            self.wfile.flush()
+            if part.startswith(b"data: first"):
+                sleep(215)
+        self.wfile.write(b"0\r\n\r\n")
+
+ThreadingHTTPServer(("0.0.0.0", 8080), Probe).serve_forever()
+```
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management create configmap loomspan-http-probe --from-file="probe.py=$probeScript"
+$responder = @{
+    apiVersion = 'v1'; kind = 'Pod'
+    metadata = @{ name = 'loomspan-http-probe'; namespace = 'loomspan-management'; labels = @{ app = 'loomspan-http-probe' } }
+    spec = @{
+        automountServiceAccountToken = $false
+        containers = @(@{ name = 'probe'; image = $probeImage; command = @('python','/probe/probe.py')
+            ports = @(@{ containerPort = 8080 }); volumeMounts = @(@{ name = 'probe'; mountPath = '/probe'; readOnly = $true }) })
+        volumes = @(@{ name = 'probe'; configMap = @{ name = 'loomspan-http-probe' } })
+    }
+}
+$responder | ConvertTo-Json -Depth 12 | kubectl --context $cloudTestContext create -f -
+kubectl --context $cloudTestContext -n loomspan-management expose pod loomspan-http-probe --port=8080
+kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=120s pod/loomspan-http-probe
+```
+
+- For POST on the exact Publish and Invoke paths, accept `delay` seconds in the query, hold the response and return status 200 with the number of received body bytes. Read both Content-Length and HTTP/1.1 chunked bodies fully. Run Publish with delays 95 and 215 seconds, and Invoke with delays 85 and 95 seconds, with an outer client timeout above each test duration. Observe a successful response inside each budget and termination near 210s or 90s for the exceeding case. Record the elapsed time, response or disconnect and transport mode.
+- For an ordinary stream, flush one chunk promptly and another after 215 seconds. Confirm separate received timestamps with `curl --no-buffer` and an outer timeout over 215s.
+- Create files of exactly 20,971,520 and 20,971,521 bytes. Send each to the Invoke fixture with `curl --http1.1 --data-binary "@$bodyPath" "https://$probeHostname/api/cloud/v1/applications/u42-probe/invoke"`. Repeat with `-H 'Transfer-Encoding: chunked'`. Verify that the responder reports the exact count in all four cases. Repeat one full-size upload with `--limit-rate 300K --max-time 100`. Expect the complete byte count after roughly 68 seconds, within the 90-second Invoke budget. The route overrides Traefik's default 60-second request read timeout. PR 2.1.7 owns the real Go Invoke rejection above 20 MiB. PR 2.1.5 owns the exact 1,000,000 original ZIP-byte Stage boundary. PR 2.1.6 owns a real Publish completed after 90 seconds.
+
+Remove the temporary route, responder and generated bodies by their exact names when done. Keep the responder off the production hostname.
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management delete ingressroute loomspan-http-probe
+kubectl --context $cloudTestContext -n loomspan-management delete service,configmap,pod loomspan-http-probe
+```
+
+### Local PostgreSQL integration
+
+The Go test suite performs no PostgreSQL network calls by default. For an explicit disposable loopback server, set `LOOMSPAN_TEST_PGPORT`, `LOOMSPAN_TEST_PGUSER`, `LOOMSPAN_TEST_PGDB` (with the `loomspan_test_` prefix), and `LOOMSPAN_TEST_PGPASSWORD_FILE` (an absolute temporary test password file). Give the fixture role permission to create test databases. Then run:
+
+```powershell
+go test ./internal/cloudbackend -run '^TestPostgresMigrationIntegration$' -count=1 -v
+```
+
+The test creates and removes dedicated databases, holds the actual PostgreSQL advisory key, interrupts connection through a loopback gate, and checks both committed and failed Goose migrations.

@@ -1,0 +1,80 @@
+package cloudbackend
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+)
+
+const (
+	DefaultListenAddress = ":8080"
+	ReadinessPath        = "/readyz"
+)
+
+// Serve owns the listener and all Cloud startup work until the context ends.
+func (backend *Backend) Serve(ctx context.Context, listener net.Listener, configPath string, logger *slog.Logger, dependencies StartupDependencies) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		startupLoop{path: configPath, logger: logger, deps: dependencies}.run(ctx, &backend.runtime)
+	}()
+
+	server := &http.Server{
+		Handler:           applyHTTPPolicy(backend.servingHandler()),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	shutdownDone := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			shutdownDone <- errors.Join(err, server.Close())
+			return
+		}
+		shutdownDone <- nil
+	}()
+
+	serveErr := server.Serve(listener)
+	cancel()
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	shutdownErr := <-shutdownDone
+	<-workerDone
+	var closeErr error
+	if state := backend.runtime.Swap(nil); state != nil {
+		closeErr = state.DB.Close()
+	}
+	return errors.Join(serveErr, shutdownErr, closeErr)
+}
+
+func (backend *Backend) servingHandler() http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ready := backend.runtime.Load() != nil
+		if request.URL.Path == ReadinessPath {
+			writer.Header().Set("Cache-Control", "no-store")
+			if request.Method != http.MethodGet && request.Method != http.MethodHead {
+				writer.Header().Set("Allow", "GET, HEAD")
+				writer.WriteHeader(http.StatusMethodNotAllowed)
+			} else if ready {
+				writer.WriteHeader(http.StatusOK)
+			} else {
+				writer.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return
+		}
+		if !ready {
+			http.Error(writer, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		backend.Handler().ServeHTTP(writer, request)
+	})
+}

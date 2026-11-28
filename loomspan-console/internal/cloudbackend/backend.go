@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"net/http"
+	"sync/atomic"
 
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/release"
@@ -14,6 +15,7 @@ type Backend struct {
 	proxy     *consoleProxy
 	placement *placementController
 	router    *invocationRouter
+	runtime   atomic.Pointer[RuntimeState]
 }
 
 func New() *Backend {

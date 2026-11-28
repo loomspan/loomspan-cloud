@@ -1,0 +1,31 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: loomspan-encrypted-rwx
+provisioner: driver.longhorn.io
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+parameters:
+  encrypted: "true"
+  migratable: "false"
+  fsType: ext4
+  csi.storage.k8s.io/node-stage-secret-name: loomspan-volume-passphrase
+  csi.storage.k8s.io/node-stage-secret-namespace: loomspan-management
+  csi.storage.k8s.io/node-publish-secret-name: loomspan-volume-passphrase
+  csi.storage.k8s.io/node-publish-secret-namespace: loomspan-management
+  csi.storage.k8s.io/node-expand-secret-name: loomspan-volume-passphrase
+  csi.storage.k8s.io/node-expand-secret-namespace: loomspan-management
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: loomspan-data
+  namespace: loomspan-management
+spec:
+  accessModes: [ReadWriteMany]
+  volumeMode: Filesystem
+  storageClassName: loomspan-encrypted-rwx
+  resources:
+    requests:
+      storage: __CAPACITY__
+  __RECOVERY_BINDING__

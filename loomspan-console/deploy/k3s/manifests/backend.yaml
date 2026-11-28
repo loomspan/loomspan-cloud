@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loomspan-cloud
+  namespace: loomspan-management
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loomspan-cloud
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loomspan-cloud
+    spec:
+      serviceAccountName: loomspan-cloud
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloud
+          image: __IMAGE__
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/loomspan/packs
+              subPath: packs
+            - name: data
+              mountPath: /var/lib/loomspan/engine-traces
+              subPath: engine-traces
+            - name: data
+              mountPath: /var/lib/loomspan/manual-uploads
+              subPath: manual-uploads
+            - name: data
+              mountPath: /var/lib/loomspan/application-logs
+              subPath: application-logs
+            - name: data
+              mountPath: /var/lib/loomspan/catalogs
+              subPath: catalogs
+            - name: data
+              mountPath: /etc/loomspan/config
+              subPath: config
+              readOnly: true
+            - name: postgres
+              mountPath: /etc/loomspan/postgres
+              readOnly: true
+            - name: engine-tls
+              mountPath: /etc/loomspan/engine-tls
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: loomspan-data
+        - name: postgres
+          secret:
+            secretName: __POSTGRES_SECRET__
+            defaultMode: 292
+            items:
+              - key: __POSTGRES_KEY__
+                path: password
+              __POSTGRES_CA_ITEM__
+        - name: engine-tls
+          secret:
+            secretName: loomspan-management-client-tls
+            optional: false
+            defaultMode: 292
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loomspan-cloud
+  namespace: loomspan-management
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: loomspan-cloud
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

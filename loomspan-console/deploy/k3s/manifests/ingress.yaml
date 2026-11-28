@@ -1,0 +1,33 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: loomspan-cloud
+  namespace: loomspan-management
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/publish$`)'
+      priority: 300
+      respondingTimeouts:
+        readTimeout: 210s
+        writeTimeout: 210s
+      services:
+        - {name: loomspan-cloud, port: 8080}
+    - kind: Rule
+      match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)'
+      priority: 200
+      respondingTimeouts:
+        readTimeout: 90s
+        writeTimeout: 90s
+      services:
+        - {name: loomspan-cloud, port: 8080}
+    - kind: Rule
+      match: 'Host(`__HOSTNAME__`) && !Path(`/readyz`)'
+      priority: 100
+      respondingTimeouts:
+        writeTimeout: 0s
+      services:
+        - {name: loomspan-cloud, port: 8080}
+  tls:
+    secretName: __INGRESS_TLS__

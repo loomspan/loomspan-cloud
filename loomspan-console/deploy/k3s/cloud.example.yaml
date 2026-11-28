@@ -1,0 +1,20 @@
+startup:
+  issuer: https://project-ref.supabase.co/auth/v1
+  postgres:
+    host: db.project-ref.supabase.co
+    port: 5432
+    database: postgres
+    user: postgres
+    tls:
+      mode: verify-full
+      # root-ca-file: /etc/loomspan/postgres/ca.crt
+    password-file: /etc/loomspan/postgres/password
+reloadable:
+  subscription-permission-check-interval: 60s
+  quota-defaults:
+    manual-upload-bytes: 100000000
+    engine-trace-bytes: 100000000
+    pack-history-bytes: 100000000
+  application-overrides:
+    u42-sales:
+      manual-upload-bytes: 0
