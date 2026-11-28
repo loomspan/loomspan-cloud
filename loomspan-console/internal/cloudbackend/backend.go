@@ -22,12 +22,14 @@ func New() *Backend {
 	proxy := &consoleProxy{expectedVersion: release.ProductVersion()}
 	placement := &placementController{proxy: proxy}
 	router := &invocationRouter{proxy: proxy}
-	return &Backend{
+	backend := &Backend{
 		api:       &cloudAPI{routes: http.NewServeMux(), proxy: proxy, placement: placement, router: router},
 		proxy:     proxy,
 		placement: placement,
 		router:    router,
 	}
+	backend.api.routes.HandleFunc("POST "+createApplicationPath, backend.createApplication)
+	return backend
 }
 
 // NewInCluster also owns the installed Pod watch and engine Console session.

@@ -6,19 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudauth"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudconfig"
 	"github.com/pressly/goose/v3"
 )
 
 type RuntimeState struct {
-	Startup    cloudconfig.Startup
-	Reloadable *cloudconfig.Reloadable
-	DB         *sql.DB
+	Startup      cloudconfig.Startup
+	Reloadable   *cloudconfig.Reloadable
+	DB           *sql.DB
+	Verifier     *cloudauth.Verifier
+	Applications *ApplicationOperations
+	logger       *slog.Logger
 }
 
 func (backend *Backend) Runtime() (RuntimeState, bool) {
@@ -29,8 +34,9 @@ func (backend *Backend) Runtime() (RuntimeState, bool) {
 }
 
 type StartupDependencies struct {
-	Connect func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
-	Migrate func(context.Context, *sql.DB) error
+	Connect         func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
+	Migrate         func(context.Context, *sql.DB) error
+	IssuerTransport http.RoundTripper
 	// Wait controls background work timing in tests. It returns false on cancellation.
 	Wait func(context.Context, time.Duration) bool
 }
@@ -70,6 +76,9 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		}
 		return
 	}
+	state.Verifier = cloudauth.New(state.Startup.Issuer, loop.deps.IssuerTransport)
+	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}}
+	state.logger = loop.logger
 	current.Store(state)
 	for loop.deps.Wait(ctx, configPollInterval) {
 		reloadable, err := cloudconfig.ReadReloadable(loop.path)
@@ -78,7 +87,8 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 			continue
 		}
 		loop.logInvalid(reloadable)
-		next := RuntimeState{Startup: state.Startup, Reloadable: reloadable, DB: db}
+		next := *state
+		next.Reloadable = reloadable
 		current.Store(&next)
 	}
 }

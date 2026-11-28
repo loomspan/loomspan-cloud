@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudconfig"
@@ -55,41 +56,33 @@ func TestPostgresConfigUsesMountedSettings(t *testing.T) {
 }
 
 func TestPostgresMigrationIntegration(t *testing.T) {
-	port, configured := os.LookupEnv("LOOMSPAN_TEST_PGPORT")
-	if !configured {
-		t.Skip("requires an explicit disposable loopback PostgreSQL fixture with LOOMSPAN_TEST_PGPORT, LOOMSPAN_TEST_PGUSER, LOOMSPAN_TEST_PGDB and LOOMSPAN_TEST_PGPASSWORD_FILE")
-	}
-	portNumber, err := strconv.ParseUint(port, 10, 16)
-	database, user, passwordFile := os.Getenv("LOOMSPAN_TEST_PGDB"), os.Getenv("LOOMSPAN_TEST_PGUSER"), os.Getenv("LOOMSPAN_TEST_PGPASSWORD_FILE")
-	if err != nil || portNumber == 0 || !strings.HasPrefix(database, "loomspan_test_") || user == "" || !filepath.IsAbs(passwordFile) {
-		t.Fatal("supply a loopback port, dedicated loomspan_test_* database, explicit username and absolute fixture password path")
-	}
-	t.Setenv("PGSERVICE", "")
+	settings := postgresFixtureSettings(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	settings := cloudconfig.Postgres{Host: "127.0.0.1", Port: uint16(portNumber), Database: database, User: user, TLSMode: "disable", PasswordFile: passwordFile}
-	admin := openFixture(t, ctx, settings)
-	defer admin.Close()
-	isolate := func(t *testing.T, suffix string) cloudconfig.Postgres {
-		t.Helper()
-		fixture := settings
-		fixture.Database = fmt.Sprintf("loomspan_test_%d_%s", time.Now().UnixNano(), suffix)
-		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+fixture.Database); err != nil {
-			t.Fatal("dedicated fixture role needs CREATE DATABASE access")
+	isolate := postgresIsolate(t, ctx, settings)
+	t.Run("upgrade from baseline history", func(t *testing.T) {
+		fixture := isolate(t, "upgrade")
+		db := openFixture(t, ctx, fixture)
+		defer db.Close()
+		const migration = "00001_backend_baseline.sql"
+		baseline, err := migrationFiles.ReadFile("migrations/" + migration)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Cleanup(func() {
-			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stop()
-			if _, err := admin.ExecContext(cleanup, "DROP DATABASE "+fixture.Database); err != nil {
-				t.Error("could not remove isolated migration fixture database")
-			}
-		})
-		return fixture
-	}
+		if err := runMigrations(ctx, db, fstest.MapFS{migration: {Data: baseline}}); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, db, "SELECT count(*) FROM pg_tables WHERE tablename = 'cloud_applications'", 0)
+		if err := migratePostgres(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id IN (1, 2) AND is_applied", 2)
+		assertCount(t, db, "SELECT count(*) FROM pg_tables WHERE tablename IN ('cloud_owners','cloud_applications')", 2)
+	})
 	t.Run("locked baseline, offline recovery and restart", func(t *testing.T) {
 		fixture := isolate(t, "baseline")
 		contents, err := fs.ReadDir(migrationFiles, "migrations")
-		if err != nil || len(contents) != 1 || contents[0].Name() != "00001_backend_baseline.sql" {
+		if err != nil || len(contents) != 2 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" {
 			t.Fatal("production migration inventory is incorrect")
 		}
 		gate := loopback(t)
@@ -119,13 +112,13 @@ func TestPostgresMigrationIntegration(t *testing.T) {
 		available.Store(true)
 		waitForStatus(t, ctx, address, http.StatusOK)
 		state := stateOf(t, backend)
-		assertCount(t, state.DB, "SELECT count(*) FROM goose_db_version WHERE version_id = 1 AND is_applied", 1)
+		assertCount(t, state.DB, "SELECT count(*) FROM goose_db_version WHERE version_id IN (1, 2) AND is_applied", 2)
 		stop()
 		backend = New()
 		address, stop = serveFixture(t, ctx, backend, fixture, StartupDependencies{}, slog.New(slog.DiscardHandler))
 		defer stop()
 		waitForStatus(t, ctx, address, http.StatusOK)
-		assertCount(t, stateOf(t, backend).DB, "SELECT count(*) FROM goose_db_version WHERE version_id = 1", 1)
+		assertCount(t, stateOf(t, backend).DB, "SELECT count(*) FROM goose_db_version WHERE version_id IN (1, 2)", 2)
 	})
 	t.Run("two independent sessions wait and commit one migration", func(t *testing.T) {
 		fixture := isolate(t, "once")
@@ -241,6 +234,43 @@ func TestPostgresMigrationIntegration(t *testing.T) {
 	})
 }
 
+func postgresFixtureSettings(t *testing.T) cloudconfig.Postgres {
+	t.Helper()
+	port, configured := os.LookupEnv("LOOMSPAN_TEST_PGPORT")
+	if !configured {
+		t.Skip("requires an explicit disposable loopback PostgreSQL fixture with LOOMSPAN_TEST_PGPORT, LOOMSPAN_TEST_PGUSER, LOOMSPAN_TEST_PGDB and LOOMSPAN_TEST_PGPASSWORD_FILE")
+	}
+	portNumber, err := strconv.ParseUint(port, 10, 16)
+	database, user, passwordFile := os.Getenv("LOOMSPAN_TEST_PGDB"), os.Getenv("LOOMSPAN_TEST_PGUSER"), os.Getenv("LOOMSPAN_TEST_PGPASSWORD_FILE")
+	if err != nil || portNumber == 0 || !strings.HasPrefix(database, "loomspan_test_") || user == "" || !filepath.IsAbs(passwordFile) {
+		t.Fatal("supply a loopback port, dedicated loomspan_test_* database, explicit username and absolute fixture password path")
+	}
+	t.Setenv("PGSERVICE", "")
+	return cloudconfig.Postgres{Host: "127.0.0.1", Port: uint16(portNumber), Database: database, User: user, TLSMode: "disable", PasswordFile: passwordFile}
+}
+
+func postgresIsolate(t *testing.T, ctx context.Context, settings cloudconfig.Postgres) func(*testing.T, string) cloudconfig.Postgres {
+	t.Helper()
+	admin := openFixture(t, ctx, settings)
+	t.Cleanup(func() { admin.Close() })
+	return func(t *testing.T, suffix string) cloudconfig.Postgres {
+		t.Helper()
+		fixture := settings
+		fixture.Database = fmt.Sprintf("loomspan_test_%d_%s", time.Now().UnixNano(), suffix)
+		if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+fixture.Database); err != nil {
+			t.Fatal("dedicated fixture role needs CREATE DATABASE access")
+		}
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := admin.ExecContext(cleanup, "DROP DATABASE "+fixture.Database); err != nil {
+				t.Error("could not remove isolated fixture database")
+			}
+		})
+		return fixture
+	}
+}
+
 func openFixture(t *testing.T, ctx context.Context, settings cloudconfig.Postgres) *sql.DB {
 	t.Helper()
 	db, err := connectPostgres(ctx, settings)
@@ -260,11 +290,15 @@ func assertCount(t *testing.T, db *sql.DB, statement string, want int) {
 	}
 }
 
-func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger) (string, func()) {
+func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger, issuer ...string) (string, func()) {
 	t.Helper()
+	issuerURL := "https://offline.invalid/auth/v1"
+	if len(issuer) > 0 {
+		issuerURL = issuer[0]
+	}
 	path := filepath.Join(t.TempDir(), "cloud.yaml")
 	replaceConfig(t, path, fmt.Sprintf(`startup:
-  issuer: https://offline.invalid/auth/v1
+  issuer: %q
   postgres:
     host: %q
     port: %d
@@ -272,7 +306,7 @@ func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings 
     user: %q
     password-file: %q
     tls: {mode: %q}
-`, settings.Host, settings.Port, settings.Database, settings.User, settings.PasswordFile, settings.TLSMode))
+`, issuerURL, settings.Host, settings.Port, settings.Database, settings.User, settings.PasswordFile, settings.TLSMode))
 	listener := loopback(t)
 	serverCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)

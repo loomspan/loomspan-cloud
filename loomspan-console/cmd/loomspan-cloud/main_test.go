@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,65 @@ import (
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudconfig"
 )
+
+func TestCreateApplicationRouteRequiresBearer(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	path := filepath.Join(t.TempDir(), "cloud.yaml")
+	if err := os.WriteFile(path, []byte(`startup:
+  issuer: https://issuer.invalid/auth/v1
+  postgres:
+    host: 127.0.0.1
+    port: 5432
+    database: fixture
+    user: fixture
+    password-file: /etc/loomspan/postgres/password
+    tls: {mode: disable}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	done := make(chan error, 1)
+	go func() {
+		done <- cloudbackend.New().Serve(ctx, listener, path, slog.Default(), cloudbackend.StartupDependencies{
+			Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
+			Migrate: func(context.Context, *sql.DB) error { return nil },
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	client := &http.Client{Timeout: time.Second}
+	base := "http://" + listener.Addr().String()
+	for ctx.Err() == nil {
+		res, err := client.Get(base + "/readyz")
+		if err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("backend did not become ready")
+	}
+	res, err := client.Post(base+"/api/cloud/v1/applications", "application/json", strings.NewReader(`{"slug":"sales"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body struct{ Message string }
+	if res.StatusCode != http.StatusUnauthorized || json.NewDecoder(res.Body).Decode(&body) != nil || body.Message == "" {
+		t.Fatalf("Create returned %d, want 401 with a JSON message", res.StatusCode)
+	}
+}
 
 func TestFullCloudReadinessRecoversOnSameListener(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -74,7 +74,7 @@ func (backend *Backend) servingHandler() http.Handler {
 			}
 			return
 		}
-		if !ready {
+		if !ready && (request.Method != http.MethodPost || request.URL.Path != createApplicationPath) {
 			http.Error(writer, "service unavailable", http.StatusServiceUnavailable)
 			return
 		}

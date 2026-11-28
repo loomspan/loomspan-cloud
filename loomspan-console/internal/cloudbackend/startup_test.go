@@ -161,6 +161,9 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	if next.Startup.Issuer != old.Startup.Issuer || next.Reloadable.SubscriptionPermissionCheckInterval() != 50*time.Second || next.DB != db {
 		t.Fatalf("wrong retained startup or changed interval: %+v", next)
 	}
+	if old.Verifier == nil || next.Verifier != old.Verifier || old.Applications == nil || next.Applications != old.Applications {
+		t.Fatal("configuration reload replaced the process-owned verifier or application operations")
+	}
 	for namespace, want := range map[string]cloudconfig.Quotas{
 		"u1-sales": {ManualUploadBytes: 21, EngineTraceBytes: 22, PackHistoryBytes: 23},
 		"u2-tools": {ManualUploadBytes: 21, EngineTraceBytes: 0, PackHistoryBytes: 23},
