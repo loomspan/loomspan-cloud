@@ -22,12 +22,12 @@ GitHub PR 2, Go backend Phase 1. First ticket. The source of the existing Go mod
 
 ## Acceptance criteria
 
-- [ ] From a clean Cloud checkout, verify both fixture directories against the pin and verify the Console build takes its existing compatibility version from that commit’s root POM. Run representative Go and browser checks against its Console fixtures. Record the pin, POM version and both corpus locations in the handoff. Confirm Framework retains its producer tests and the Cloud executable builds without a sibling Console source tree.
-- [ ] Account for the checks in both source workflows in the migration handoff. Verify the Cloud-owned build/test/package commands and identify Framework-owned steps and legacy release triggers to retain or retire at cutover. Record any hosted CI verification that awaits the developer's push.
-- [ ] The moved Console accepts the same `consoleCompatibilityVersion` as before the move and still rejects a target advertising a different value.
-- [ ] Build the standalone executable and its UI from the Cloud checkout; the moved Console tests and build steps run there.
-- [ ] Start Console-only, connect to a Framework target and inspect a known run in the browser. Existing local REST and MCP diagnostics still use their respective credentials. Verify loopback binding and certificate verification.
-- [ ] Build the Full Cloud entry point from the same checkout; its startup wiring uses the moved Go packages without launching a separate Console server or exposing standalone diagnostic routes. Console-only has no Cloud management routes or empty menus.
+- [x] From a clean Cloud checkout, verify both fixture directories against the pin and verify the Console build takes its existing compatibility version from that commit’s root POM. Run representative Go and browser checks against its Console fixtures. Record the pin, POM version and both corpus locations in the handoff. Confirm Framework retains its producer tests and the Cloud executable builds without a sibling Console source tree.
+- [x] Account for the checks in both source workflows in the migration handoff. Verify the Cloud-owned build/test/package commands and identify Framework-owned steps and legacy release triggers to retain or retire at cutover. Record any hosted CI verification that awaits the developer's push.
+- [x] The moved Console accepts the same `consoleCompatibilityVersion` as before the move and still rejects a target advertising a different value.
+- [x] Build the standalone executable and its UI from the Cloud checkout; the moved Console tests and build steps run there.
+- [x] Start Console-only, connect to a Framework target and inspect a known run in the browser. Existing local REST and MCP diagnostics still use their respective credentials. Verify loopback binding and certificate verification.
+- [x] Build the Full Cloud entry point from the same checkout; its startup wiring uses the moved Go packages without launching a separate Console server or exposing standalone diagnostic routes. Console-only has no Cloud management routes or empty menus.
 
 ## Handoff and deferred work
 

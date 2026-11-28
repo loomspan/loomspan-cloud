@@ -1,0 +1,155 @@
+name: Console Native Package Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: console-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Install pinned uv
+        run: python -m pip install uv==0.11.7
+      - name: Validate canonical Agent Skills with pinned official reference
+        working-directory: loomspan-console
+        run: |
+          uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-console
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.5
+          cache-dependency-path: loomspan-console/go.sum
+      - name: Materialize pinned Framework inputs
+        shell: bash
+        working-directory: loomspan-console
+        env:
+          FRAMEWORK_READ_TOKEN: ${{ secrets.FRAMEWORK_READ_TOKEN }}
+        run: bash ../.github/scripts/materialize-framework-inputs.sh
+      - id: version
+        shell: bash
+        working-directory: loomspan-console
+        run: |
+          set -euo pipefail
+          VERSION=$(go run ./internal/buildtool framework-inputs version)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: windows-x86_64
+          - runner: ubuntu-latest
+            target: linux-x86_64
+          - runner: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.5
+          cache-dependency-path: loomspan-console/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.18.0
+          cache: npm
+          cache-dependency-path: loomspan-console/web/package-lock.json
+      - name: Pin npm
+        run: npm install --global npm@12.0.2
+      - name: Materialize pinned Framework inputs
+        shell: bash
+        working-directory: loomspan-console
+        env:
+          FRAMEWORK_READ_TOKEN: ${{ secrets.FRAMEWORK_READ_TOKEN }}
+        run: bash ../.github/scripts/materialize-framework-inputs.sh
+      - name: Build deterministic native package
+        working-directory: loomspan-console
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: go run ./internal/buildtool package --expected-version "$VERSION"
+      - name: Extract and smoke native package
+        working-directory: loomspan-console
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          SUFFIX: ${{ matrix.target == 'windows-x86_64' && '.zip' || '.tar.gz' }}
+        run: go run ./internal/buildtool smoke --expected-version "$VERSION" --archive "dist/loomspan-console-$VERSION-$TARGET$SUFFIX"
+      - name: Verify native checksums
+        shell: bash
+        working-directory: loomspan-console/dist
+        run: |
+          set -euo pipefail
+          if command -v sha256sum >/dev/null; then
+            sha256sum -c -- *.sha256
+          else
+            shasum -a 256 -c -- *.sha256
+          fi
+      - name: Verify macOS disk image
+        if: matrix.target == 'macos-arm64'
+        working-directory: loomspan-console
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: hdiutil verify "dist/loomspan-console-$VERSION-macos-arm64.dmg"
+      - name: Upload checksum evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-checksums-${{ matrix.target }}
+          path: loomspan-console/dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  aggregate:
+    needs: [validate, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: console-checksums-*
+          path: release-input
+      - name: Verify exact checksum names and produce SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir release-output
+          mapfile -t SIDECARS < <(find release-input -type f | sort)
+          test "${#SIDECARS[@]}" -eq 4
+          for expected in "loomspan-console-$VERSION-windows-x86_64.zip" "loomspan-console-$VERSION-linux-x86_64.tar.gz" "loomspan-console-$VERSION-macos-arm64.tar.gz" "loomspan-console-$VERSION-macos-arm64.dmg"; do
+            sidecar=$(find release-input -type f -name "$expected.sha256")
+            test -f "$sidecar"
+            read -r digest filename < "$sidecar"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ && "$filename" == "$expected" ]]
+            test "$(wc -l < "$sidecar")" -eq 1
+          done
+          cat "${SIDECARS[@]}" | LC_ALL=C sort > release-output/SHA256SUMS
+      - name: Upload combined checksum evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-checksums
+          path: release-output/SHA256SUMS
+          if-no-files-found: error

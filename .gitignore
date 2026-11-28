@@ -1,0 +1,16 @@
+/.framework-inputs/
+/.framework-inputs-stage-*/
+/.framework-inputs-backup-*/
+/.framework-inputs-refresh/
+/loomspan-console/web/node_modules/
+/loomspan-console/mcp-conformance/node_modules/
+/loomspan-console/web/coverage/
+/loomspan-console/web/test-results/
+/loomspan-console/web/framework-target-test-results/
+/loomspan-console/web/playwright-report/
+/loomspan-console/internal/webassets/generated/*
+!/loomspan-console/internal/webassets/generated/embed-placeholder.txt
+/loomspan-console/build/
+/loomspan-console/dist/
+/loomspan-console/skills-ref-validation/.venv/
+/loomspan-console/**/*.test.exe
