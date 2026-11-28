@@ -75,15 +75,22 @@ func Claims(issuer, email string, now time.Time, lifetime time.Duration) map[str
 	return map[string]any{"iss": issuer, "aud": "authenticated", "exp": now.Add(lifetime).Unix(), "is_anonymous": false, "email": email}
 }
 
-func (key Key) Mint(issuer, user string, now time.Time, lifetime time.Duration) (string, error) {
+func (key Key) MintEmail(issuer, email string, now time.Time, lifetime time.Duration) (string, error) {
 	if lifetime < time.Second || lifetime > MaxLifetime {
 		return "", errors.New("fixture token lifetime must be between 1 second and 30 minutes")
 	}
+	if strings.TrimSpace(email) == "" {
+		return "", errors.New("fixture email must be nonblank")
+	}
+	return key.Sign(Claims(issuer, email, now, lifetime))
+}
+
+func (key Key) Mint(issuer, user string, now time.Time, lifetime time.Duration) (string, error) {
 	switch user {
 	case "owner":
-		return key.Sign(Claims(issuer, OwnerEmail, now, lifetime))
+		return key.MintEmail(issuer, OwnerEmail, now, lifetime)
 	case "nonowner":
-		return key.Sign(Claims(issuer, NonownerEmail, now, lifetime))
+		return key.MintEmail(issuer, NonownerEmail, now, lifetime)
 	default:
 		return "", errors.New("fixture user must be owner or nonowner")
 	}

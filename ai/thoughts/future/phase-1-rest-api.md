@@ -52,9 +52,12 @@ Go derives the namespace and caller identity. The inclusive 20 MiB allowance mea
 | No current publication | 409 | `outcome: "rejected_before_execution"`, `reason: "not_yet_published"`, `message`. |
 | Application deleting | 409 | Same outcome, `reason: "Deleting"`, `message`. |
 | Requests disabled or no eligible engine | 503 | Same outcome, `reason: "requests_disabled"` or `"no_eligible_engine"`, `message`. Omit Retry-After for disabled requests. |
+| Go proves it did not send the request to the selected engine | 503 | `outcome: "rejected_before_execution"`, `reason: "no_eligible_engine"`, `message: "Could not reach the selected engine. The skill did not start."` |
 | Body exceeds 20,971,520 bytes | 413 | Same outcome, `reason: "body_too_large"`, `message` identifying the limit and stating the skill did not start. |
 | Authenticated engine returns 503 | 503 | Same outcome, `reason: "engine_rejected"`, verbatim engine `message`. |
-| Result lost after dispatch, including an intermediary error without a confirmed engine response | 502 | `outcome: "unknown"`, `message` explaining that the skill may have run and retrying could repeat side effects. Go never automatically resends the invocation. |
+| The request may have reached the engine and Go has no definitive response, including an unconfirmed intermediary error | 502 | `outcome: "unknown"`, `message` explaining that the skill may have run and retrying could repeat side effects. |
 | Other known engine failure | Engine status | Verbatim engine `message`, any top-level validation `issues`, and `sessionId` when supplied. |
 
 Phase 1 keeps execution views off and omits `executionView`, `debug` and `diagnosis`. A pre-session failure omits `sessionId`. [Engine response fields](execution-engine-api.md#invoke-responses)
+
+A timeout or connection reset alone cannot establish that Go did not send the request. Go never automatically retries an Invoke after either a proven-unsent failure or an unknown outcome.

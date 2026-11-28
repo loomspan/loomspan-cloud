@@ -30,6 +30,7 @@ func run(args []string) error {
 	issuer := flags.String("issuer", "", "HTTPS issuer URL for init")
 	address := flags.String("listen", "127.0.0.1:8443", "HTTPS listening address for serve")
 	user := flags.String("user", "owner", "owner or nonowner for mint")
+	email := flags.String("email", "", "override the signed fixture email for mint")
 	lifetime := flags.Duration("ttl", 5*time.Minute, "token lifetime for mint")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -51,7 +52,12 @@ func run(args []string) error {
 		return err
 	}
 	if command == "mint" {
-		token, err := key.Mint(installedIssuer, *user, time.Now(), *lifetime)
+		var token string
+		if *email != "" {
+			token, err = key.MintEmail(installedIssuer, *email, time.Now(), *lifetime)
+		} else {
+			token, err = key.Mint(installedIssuer, *user, time.Now(), *lifetime)
+		}
 		if err != nil {
 			return err
 		}

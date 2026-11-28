@@ -25,9 +25,9 @@ const PublicationDeadline = 30 * time.Second
 
 const maxValidationReportBytes = 16 << 20
 
-type publicationContextKey struct{}
+type engineExchangeContextKey struct{}
 
-func publicationTransport(consoleTransport *http.Transport) *http.Transport {
+func engineExchangeTransport(consoleTransport *http.Transport) *http.Transport {
 	transport := consoleTransport.Clone()
 	transport.ResponseHeaderTimeout = 0
 	dialer := &tls.Dialer{
@@ -37,9 +37,9 @@ func publicationTransport(consoleTransport *http.Transport) *http.Transport {
 	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		// net/http keeps pending dials alive after a request ends. It retains
 		// context values, which let this dial use the request's fixed deadline.
-		requestCtx, ok := ctx.Value(publicationContextKey{}).(context.Context)
+		requestCtx, ok := ctx.Value(engineExchangeContextKey{}).(context.Context)
 		if !ok {
-			return nil, errors.New("publication request deadline is missing")
+			return nil, errors.New("engine exchange deadline is missing")
 		}
 		connCtx, cancel := context.WithCancel(requestCtx)
 		defer cancel()
@@ -47,6 +47,16 @@ func publicationTransport(consoleTransport *http.Transport) *http.Transport {
 		defer stop()
 		return dialer.DialContext(connCtx, network, address)
 	}
+	return transport
+}
+
+func singleUseEngineTransport(consoleTransport *http.Transport) *http.Transport {
+	transport := engineExchangeTransport(consoleTransport)
+	transport.DisableKeepAlives = true
+	transport.ForceAttemptHTTP2 = false
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	return transport
 }
 
@@ -112,7 +122,7 @@ func (client *Client) Validate(ctx context.Context, namespace string, data []byt
 	if err != nil {
 		return ValidationReport{}, err
 	}
-	requestCtx, cancel := publicationRequestContext(ctx)
+	requestCtx, cancel := engineExchangeContext(ctx, PublicationDeadline)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost,
 		client.address.String()+"/internal/v1/validate", payload)
@@ -132,9 +142,9 @@ func (client *Client) Validate(ctx context.Context, namespace string, data []byt
 	return decodeValidationReport(response.Body)
 }
 
-func publicationRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	requestCtx, cancel := context.WithTimeout(ctx, PublicationDeadline)
-	return context.WithValue(requestCtx, publicationContextKey{}, requestCtx), cancel
+func engineExchangeContext(ctx context.Context, deadline time.Duration) (context.Context, context.CancelFunc) {
+	requestCtx, cancel := context.WithTimeout(ctx, deadline)
+	return context.WithValue(requestCtx, engineExchangeContextKey{}, requestCtx), cancel
 }
 
 type InstallDisposition uint8
@@ -174,15 +184,10 @@ func (client *Client) Install(ctx context.Context, namespace, version string, da
 	if err != nil {
 		return InstallResult{Disposition: InstallUnsent}
 	}
-	transport := publicationTransport(client.transport)
-	transport.DisableKeepAlives = true
-	transport.ForceAttemptHTTP2 = false
-	transport.Protocols = new(http.Protocols)
-	transport.Protocols.SetHTTP1(true)
-	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	transport := singleUseEngineTransport(client.transport)
 	defer transport.CloseIdleConnections()
 
-	requestCtx, cancel := publicationRequestContext(ctx)
+	requestCtx, cancel := engineExchangeContext(ctx, PublicationDeadline)
 	defer cancel()
 	var handedOff atomic.Bool
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { handedOff.Store(true) }}

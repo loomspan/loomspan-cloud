@@ -8,6 +8,7 @@ import ai.loomspan.api.extensions.v1.SkillExecutorInvocation;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
 
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("milestone-fixture")
+@Import(MilestoneInvocationEvidence.class)
 public class MilestoneExecutorConfiguration {
     @Bean
     public MilestoneExecutor milestoneExecutor() {
@@ -66,6 +68,23 @@ public class MilestoneExecutorConfiguration {
             var text = (String) invocation.input().get("text");
             if ("fail".equals(text)) {
                 throw new IllegalStateException("Milestone executor received fail");
+            }
+            if ("slow".equals(text) || "cancel-caller".equals(text)) {
+                if ("cancel-caller".equals(text)) {
+                    System.out.println("MILESTONE_EXECUTOR_STARTED cancel-caller");
+                }
+                try {
+                    Thread.sleep("slow".equals(text) ? 33_000 : 1_000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Milestone executor interrupted", interrupted);
+                }
+            }
+            if (text.length() == 20_971_484 && text.chars().allMatch(ch -> ch == 'x')) {
+                text = "large";
+            }
+            if ("cancel-caller".equals(text)) {
+                System.out.println("MILESTONE_EXECUTOR_COMPLETED cancel-caller");
             }
             return invocation.skillConfig().get("release") + "/" + text;
         }

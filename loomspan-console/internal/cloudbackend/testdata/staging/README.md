@@ -31,3 +31,10 @@ curl.exe --fail-with-body -H "Authorization: Bearer $Bearer" -H "Content-Type: a
 Keep the original ZIP and save the returned `stagedRevisionId` and SHA-256 for Publish. With the authenticated Java fixture available, Stage returns a completed, valid report containing `echo` and empty `cloudIssues` and `missingVariables` arrays. The SHA-256 also identifies the byte-for-byte file below the pack mount at `<namespace>/<sha256>.zip`.
 
 The Go `TestStageRealJavaIntegration` builds an archive from these same sources with Go's ZIP writer, stages it through an authenticated Go listener, checks the stored bytes and the Framework report, and captures rejected and saved-result replays using the local Java access log.
+
+`TestInvokeRealJavaIntegration` and the [deployed acceptance runner](../../../../deploy/k3s/phase1-acceptance/README.md)
+use the same authored files and default runtime settings. The Java fixture also
+accepts `slow`, which returns `staged/slow` after 33 seconds, and an ASCII
+string of 20,971,484 `x` characters, which returns `staged/large`. Input
+`fail` throws after session admission and produces a retained ONERROR trace.
+Omitting `text` exercises the Framework's input validation before admission.

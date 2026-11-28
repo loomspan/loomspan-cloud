@@ -34,6 +34,8 @@ Use `$ownerToken = & $issuerTool mint -dir $issuerState -user owner` to capture
 the token without displaying it. Use `-user nonowner` to get a separate signed
 identity. Pass tokens in an in-process HTTP client's Authorization header and
 keep them out of shell tracing, logs, and acceptance evidence.
+Use `mint -dir $issuerState -email Owner@Example.com` to override a stock
+identity and preserve the exact email spelling in the signed claim.
 
 ## Isolated Pod setup
 

@@ -104,7 +104,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 func copyStageFixtureClasses(t *testing.T, target, dir string) string {
 	t.Helper()
 	fixturePackage := filepath.Join("ai", "loomspan", "cloud", "engine", "fixture")
-	classes, err := filepath.Glob(filepath.Join(target, "test-classes", fixturePackage, "MilestoneExecutorConfiguration*.class"))
+	classes, err := filepath.Glob(filepath.Join(target, "test-classes", fixturePackage, "Milestone*.class"))
 	if err != nil || len(classes) == 0 {
 		t.Fatal("the pinned wrapper build must supply the compiled MilestoneExecutorConfiguration")
 	}

@@ -107,7 +107,7 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 	}
 	var publicationHTTP *http.Client
 	if policy.CloudTLS != nil {
-		publicationHTTP = &http.Client{Transport: publicationTransport(transport), CheckRedirect: httpClient.CheckRedirect}
+		publicationHTTP = &http.Client{Transport: engineExchangeTransport(transport), CheckRedirect: httpClient.CheckRedirect}
 	}
 	return &Client{
 		address: address, expectedVersion: expectedVersion,

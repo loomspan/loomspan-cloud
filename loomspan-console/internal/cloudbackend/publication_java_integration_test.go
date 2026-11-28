@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -56,19 +55,7 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 			return row.Namespace == namespace && row.PublicationVersion != nil
 		})
 	})
-	read := func(name string) string {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join("testdata", "staging", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	sample := stageZIPEntries(t, namespace, []stageEntry{
-		{"SKILL.md", strings.Replace(read("SKILL.md"), "APPLICATION_NAMESPACE", namespace, 1)},
-		{"loomspan/execution.yaml", read("execution.yaml")},
-		{"loomspan/skills/echo-authored.yaml", read("echo-authored.yaml")},
-	})
+	sample := authoredStageSample(t, namespace)
 	stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), bearer, bytes.NewReader(sample))).revision(t, "completed")
 	if !stage.Validation.EngineReport.Valid {
 		t.Fatalf("real Java did not validate the sample: %+v", stage.Validation.EngineReport)
