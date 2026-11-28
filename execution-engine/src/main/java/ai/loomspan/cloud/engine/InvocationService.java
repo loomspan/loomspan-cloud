@@ -1,6 +1,9 @@
 package ai.loomspan.cloud.engine;
 
 import ai.loomspan.api.SkillExecutionView;
+import ai.loomspan.api.SkillAccessDeniedException;
+import ai.loomspan.api.SkillException;
+import ai.loomspan.api.SkillInvocationResult;
 import ai.loomspan.api.SkillTemplate;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -35,11 +38,16 @@ final class InvocationService {
         security.setContext(callerContext);
         var view = new AtomicReference<SkillExecutionView>();
         try {
-            String result = includeView ? template.invoke(namespace, skill, input, view::set)
+            SkillInvocationResult result = includeView ? template.invoke(namespace, skill, input, view::set)
                     : template.invoke(namespace, skill, input);
-            return new Result(result, view.get(), null);
+            return new Result(result.text(), result.sessionId(), view.get(), null);
         } catch (RuntimeException failure) {
-            return new Result(null, view.get(), failure);
+            String sessionId = switch (failure) {
+                case SkillException execution -> execution.getSessionId();
+                case SkillAccessDeniedException denied -> denied.getSessionId();
+                default -> null;
+            };
+            return new Result(null, sessionId, view.get(), failure);
         } finally {
             security.setContext(prior);
         }
@@ -47,7 +55,7 @@ final class InvocationService {
 
     record Caller(String issuer, String subject, List<String> roles) {}
 
-    record Result(String result, SkillExecutionView view, RuntimeException failure) {}
+    record Result(String result, String sessionId, SkillExecutionView view, RuntimeException failure) {}
 
     record InvocationPrincipal(String issuer, String subject) implements Principal {
         @Override

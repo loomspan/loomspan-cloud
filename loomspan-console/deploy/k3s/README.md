@@ -2,7 +2,7 @@
 
 Run the installer from the Console module with PowerShell 7.4 or newer and kubectl. Specify the Kubernetes context in each command. The installer targets a single installation with dedicated `loomspan-management` and `loomspan-engine` namespaces.
 
-## Build the image
+## Build the images
 
 On Linux, materialize the [locked Framework inputs](../../README.md) and build with the image target's architecture. The runtime image contains the linked Cloud binary, system trust roots, and the shell and filesystem utilities used for storage setup and verification.
 
@@ -17,6 +17,18 @@ docker run --rm --network none $cloudImage --version
 
 Make that image available to every eligible node. The examples assume an operator-controlled image reference in `$cloudImage`.
 
+Build the Java engine from the same Framework lock with Java 21 and Maven. From `execution-engine/`:
+
+```powershell
+pwsh -NoProfile -File ./build-pinned.ps1 -FrameworkSource ../../loomspan-framework
+$proof = Get-Content -Raw ./target/pinned-framework.json | ConvertFrom-Json
+docker build --build-arg "FRAMEWORK_COMMIT=$($proof.frameworkCommit)" --tag $engineImage .
+docker image inspect $engineImage --format '{{.Id}} {{index .Config.Labels "ai.loomspan.framework.commit"}}'
+pwsh -NoProfile -File ./verify-image.ps1 -Image $engineImage -FrameworkVersion $proof.frameworkVersion
+```
+
+The build exports the locked source, builds its pinned JSLT and starter in an isolated Maven repository, runs the wrapper suite, and compares the embedded starter byte for byte. The image test uses local Docker and OpenSSL to exercise the packaged probe and management TLS against a fresh JVM on isolated loopback. Keep the build proof and the image ID together. Make the verified `$engineImage` available to the eligible nodes.
+
 ## Cluster and database prerequisites
 
 - Designate a non-production K3s context in `$cloudTestContext` and dedicated HTTPS hostname in `$cloudHostname`, with DNS and routing to the cluster. Use K3s Traefik 3.8 or newer in `kube-system`, a `websecure` entrypoint, the Kubernetes CRD provider and matching IngressRoute CRD with per-route read and write timeouts. Check that entrypoint policy, the backend transport and any upstream proxy preserve 210s Publish, 90s Invoke and regular streaming. Permit both 20,971,520 and 20,971,521 received body bytes at each ingress hop. [Traefik IngressRoute](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/crd/http/ingressroute/)
@@ -24,6 +36,7 @@ Make that image available to every eligible node. The examples assume an operato
 - Restrict reads of Longhorn share-manager Pods to trusted storage operators. Longhorn 1.13 reads the passphrase from the PV's node-publish Secret and puts its value in the share-manager Pod spec. For cluster auditing, configure metadata-only capture for Secrets and Longhorn Pods before provisioning. Use selected fields for storage evidence and exclude full Longhorn Pod specs, Secret payloads and share-manager environment dumps from diagnostic exports and support bundles. [Longhorn 1.13 share-manager controller](https://github.com/longhorn/longhorn-manager/blob/v1.13.0/controller/share_manager_controller.go#L1466-L1476) · [Kubernetes audit levels](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/#audit-policy)
 - Start with a dedicated Postgres database and a user with permission to connect and create the migration history and required schema objects. For Supabase use the direct endpoint or the session pooler with `verify-full`, using the actual endpoint hostname and its CA. Reserve `disable` for an approved cleartext private fixture. Use a test database whose interruption and restoration are explicitly authorized to exercise readiness recovery.
 - Configure the dedicated Supabase Auth issuer under `startup.issuer`. Enable **Confirm Email** and verify that every enabled Cloud sign-in method establishes control of the supplied email address. PR 2.1.4 will set its local test issuer through the same setting. Go validates the issuer URL locally during startup.
+- Install cert-manager with a Ready, operator-designated `$clusterIssuer` ClusterIssuer that signs all three engine credentials and supplies the installation trust bundle in `ca.crt`. It must support DNS SANs, URI SANs and separate TLS client and server usages. Keep its private issuer key and authority under the installation's credential policy.
 
 ## First installation and ordinary updates
 
@@ -37,13 +50,12 @@ In `loomspan-management`, use the installation's Secret provisioning process to 
 
 - `$ingressTlsSecret`, a `kubernetes.io/tls` Secret with a current certificate and matching private key for `$cloudHostname`.
 - `$postgresSecret`, a separate Secret containing the exact password bytes as key `password` by default. Set `-PostgresPasswordKey` to project a different key at the same fixed path. Add `-PostgresCaKey` to project a private CA at `/etc/loomspan/postgres/ca.crt` if needed. The example uses system roots when `root-ca-file` is omitted.
-- `loomspan-management-client-tls`, with `tls.crt`, `tls.key`, and `ca.crt` for the engine connection. PR 2.1.3 issues it. The required mount can leave the Cloud container waiting. Storage setup and the engine trace projection are independent of that mount.
-
 Create `$initialYaml` from [cloud.example.yaml](cloud.example.yaml), supplying environment-specific settings and leaving password bytes in the Secret. Generate a Longhorn passphrase and save it out of cluster before answering the installer's hidden prompt. The installer creates the immutable passphrase Secret before provisioning the claim. The input travels via kubectl stdin. Do not use shell transcription that could persist credential input. The bootstrap job seeds the file onto the volume once and the installer discards the temporary ConfigMap once the installation records storage identity.
 
 ```powershell
 $install = @{
     Context = $cloudTestContext; Hostname = $cloudHostname; Image = $cloudImage
+    EngineImage = $engineImage; ClusterIssuer = $clusterIssuer
     IngressTlsSecret = $ingressTlsSecret; PostgresSecret = $postgresSecret
 }
 & ./deploy/k3s/install.ps1 @install -Mode Initialize -InitialConfig $initialYaml
@@ -52,10 +64,12 @@ $install = @{
 Default capacity is `10Gi`; set `-Capacity` during initialization if needed. Store the context, hostname, image, resource names and Secret references in your operator records. For unattended changes, call the same entry point with closed stdin, as in a job without an input stream:
 
 ```powershell
-& {} | pwsh -NonInteractive -NoProfile -File ./deploy/k3s/install.ps1 -Mode Reconcile -Context $cloudTestContext -Hostname $cloudHostname -Image $cloudImage -IngressTlsSecret $ingressTlsSecret -PostgresSecret $postgresSecret
+& {} | pwsh -NonInteractive -NoProfile -File ./deploy/k3s/install.ps1 -Mode Reconcile -Context $cloudTestContext -Hostname $cloudHostname -Image $cloudImage -EngineImage $engineImage -ClusterIssuer $clusterIssuer -IngressTlsSecret $ingressTlsSecret -PostgresSecret $postgresSecret
 ```
 
 Use the same optional CA/password-key arguments on subsequent runs if configured. The installer checks the immutable `loomspan-storage-state` ConfigMap against actual Secret, StorageClass, PVC, PV, Longhorn volume, share Service and trace projection identities before workload writes. Missing, replaced or incompatible storage stops the install. Ordinary upgrades use one Go replica and `Recreate`, which can briefly interrupt service. Reconcile can resume workload application after a confirmed storage bootstrap. Avoid concurrent operator runs.
+
+The installer issues three cert-manager Certificate resources and creates two immutable namespace-local copies of one random 256-bit Console key. On retry after a partial key creation, Reconcile copies the one valid existing value. A conflicting create stops the current invocation. Rerun after inspecting the Secret state and preserve the winner's key when both copies agree. A mismatch, invalid value, or both copies missing after provisioning requires operator recovery of the original key. Preserve the credential-free `loomspan-console-key-initialized` ConfigMap alongside the two Secrets during workload changes. Ordinary Pod replacements reuse the two Secrets.
 
 ## Mounted settings and engine interface
 
@@ -67,6 +81,9 @@ Use the same optional CA/password-key arguments on subsequent runs if configured
 | `loomspan-engine/loomspan-engine-traces` | Static trace-only RWX claim for the engine at `/var/lib/loomspan/engine-traces`, UID/GID 10001 or writable group 10001 |
 | `loomspan-management/loomspan-data` | Retained encrypted CSI claim with scoped mounts for both Go and storage keepalive |
 | `/etc/loomspan/engine-tls/{tls.crt,tls.key,ca.crt}` | Required read-only engine management client certificate, key and CA |
+| `/etc/loomspan/console/api-key` | Go's required immutable Console key, mirrored as `LOOMSPAN_CONSOLE_API_KEY` in the engine |
+| `execution-engine.loomspan-engine.svc` | DNS-only engine server TLS identity. Go dials the watched Pod IP on 8443. |
+| `/var/run/loomspan/engine-transport` and `/var/run/loomspan/engine-readiness` | Engine server TLS and the dedicated local snapshot credential |
 | `/etc/loomspan/config/cloud.yaml` | Durable sole operator-edited Go YAML. Go mounts its directory read-only. |
 | `/etc/loomspan/postgres/password` | Password mounted read-only through its own Secret |
 | `/var/lib/loomspan/{packs,engine-traces,manual-uploads,application-logs,catalogs}` | Separate writable Go directories |
@@ -78,7 +95,7 @@ To update configuration, use a temporary authorized management pod with the writ
 
 Preserve the passphrase Secret, state ConfigMap, both claims and both PVs, and the Longhorn volume while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.
 
-Include the whole volume, including the durable config and operator-only recovery directory, in protected off-cluster encrypted Longhorn backups. Use Longhorn's supported recovery procedure to reattach the surviving encrypted volume or restore its encrypted backup into a detached regular RWX Longhorn volume on the replacement cluster. Keep the saved passphrase available and inspect the restored volume's name, size and encryption. Prepare the namespaces and provision fresh ingress, database and client TLS Secrets, then use the restored name in `$restoredVolume`:
+Include the whole volume, including the durable config and operator-only recovery directory, in protected off-cluster encrypted Longhorn backups. Use Longhorn's supported recovery procedure to reattach the surviving encrypted volume or restore its encrypted backup into a detached regular RWX Longhorn volume on the replacement cluster. Keep the saved passphrase available and inspect the restored volume's name, size and encryption. Prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine TLS credentials and a new environment Console key. Use the restored name in `$restoredVolume`:
 
 ```powershell
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume
@@ -89,6 +106,74 @@ Enter the original volume passphrase. Recover prebinds a static CSI PV to the re
 ## Verification on the designated fixture
 
 Run storage checks before installing the engine client TLS Secret if necessary. Keep test pods, markers and responder resources scoped to the designated fixture. Record exit statuses and nonsecret fields. Read Secret values only in process when comparing them and print a boolean.
+
+### Certificate issuance and cold-start observation
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=180s certificate/loomspan-management-client-tls
+kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=Ready --timeout=180s certificate/loomspan-engine-server-tls certificate/loomspan-engine-readiness-tls
+kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=available --timeout=180s deployment/execution-engine
+kubectl --context $cloudTestContext -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,IP:.status.podIP,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
+kubectl --context $cloudTestContext -n loomspan-management logs deployment/loomspan-cloud
+```
+
+Check the initial `Engine Pod discovery changed` event for an authoritative watch, and the following `Engine Console connected` event for the matching Pod UID/IP, authenticated JVM ID, release version and zero publications. A built-in namespace can appear with no publication version. Check the projected TLS filenames without reading their contents. If a Pod waits on a Secret, record the affected Pod event and Certificate condition reason and rerun after issuance. For cert-manager renewal record Certificate revision and current leaf serial before and after projection, then observe a fresh verified engine session. Keep unrelated fixture values out of captured logs.
+
+With approved impersonation and a short-lived fixture, exercise actual read-only list and watch using the installed ServiceAccount identity and RoleBinding. Use the JSON list's resourceVersion for the watch:
+
+```powershell
+$identity = 'system:serviceaccount:loomspan-management:loomspan-cloud'
+$podsUri = '/api/v1/namespaces/loomspan-engine/pods?labelSelector=app.kubernetes.io%2Fname%3Dexecution-engine'
+$list = kubectl --context $cloudTestContext --as $identity get --raw $podsUri | ConvertFrom-Json
+$rv = [uri]::EscapeDataString($list.metadata.resourceVersion)
+kubectl --context $cloudTestContext --as $identity get --raw "$podsUri&watch=true&resourceVersion=$rv&timeoutSeconds=10"
+```
+
+Observe the installed backend's own list/watch transition too. Correlate its attributed metadata with API audit records if the fixture has audit enabled. Readiness and watch synchronization are independent, so the existing database recovery procedure still uses the same Go Pod and listener.
+
+On the designated test installation, compare the Secret values in memory before and after closed-stdin Reconcile and an approved ordinary engine Pod replacement. Observe a fresh authenticated JVM snapshot after each step. A planned same-Pod JVM restart should keep the UID and change the JVM ID. On replacement both identities should change. For TLS and NetworkPolicy checks, use authorized temporary fixture peers and remove them after checking. From an allowed Go network identity exercise the correct cert/key, missing client cert, wrong-URI trusted client, wrong/untrusted server DNS identity and missing/incorrect key. From a non-Go Pod in management and a Go-labeled Pod in a differently named approved fixture namespace, confirm the engine API port does not accept traffic. Avoid injecting watch interruption unless approved for this cluster.
+
+```powershell
+function Read-InstallConsoleKey([string]$namespace) {
+    $encoded = kubectl --context $cloudTestContext -n $namespace get secret loomspan-console-api-key -o 'jsonpath={.data.api-key}'
+    if ($LASTEXITCODE -or !$encoded) { throw 'Could not read the installation Console key.' }
+    return $encoded
+}
+$originalKey = Read-InstallConsoleKey loomspan-management
+$javaKey = Read-InstallConsoleKey loomspan-engine
+[pscustomobject]@{ InitialCopiesAgree = $originalKey -ceq $javaKey }
+# Run the closed-stdin Reconcile above, then repeat this comparison after each approved Pod replacement.
+$goKey = Read-InstallConsoleKey loomspan-management
+$javaKey = Read-InstallConsoleKey loomspan-engine
+[pscustomobject]@{ GoMatchesOriginal = $goKey -ceq $originalKey; JavaMatchesOriginal = $javaKey -ceq $originalKey }
+Remove-Variable originalKey,goKey,javaKey
+```
+
+For ordinary engine replacement, record the Pod's UID, delete the designated fixture Pod by name, and wait for a Ready engine with a different UID. Then correlate the new Pod and JVM ID in the Go logs and run the equality comparison again:
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-engine delete pod $enginePod --wait=true
+kubectl --context $cloudTestContext -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready'
+kubectl --context $cloudTestContext -n loomspan-management logs deployment/loomspan-cloud
+```
+
+Record the Ready Pod names in `$enginePod` and `$goPod`. Write a unique fixture marker through the actual engine's trace mount, compare it through Go's trace mount, and remove that marker:
+
+```powershell
+$marker = [guid]::NewGuid().ToString('N')
+$traceMarker = "/var/lib/loomspan/engine-traces/verification-$marker"
+kubectl --context $cloudTestContext -n loomspan-engine exec $enginePod -- sh -c 'umask 077; printf %s "$1" > "$2"' marker $marker $traceMarker
+if ($LASTEXITCODE) { throw 'The engine could not write to its trace mount.' }
+try {
+    $observed = kubectl --context $cloudTestContext -n loomspan-management exec $goPod -- cat $traceMarker
+    if ($LASTEXITCODE -or $observed -cne $marker) { throw 'Go did not read the same trace marker.' }
+} finally {
+    kubectl --context $cloudTestContext -n loomspan-engine exec $enginePod -- rm -- $traceMarker
+}
+kubectl --context $cloudTestContext -n loomspan-engine get deployment execution-engine -o 'jsonpath={.spec.template.spec.volumes[?(@.name=="traces")].persistentVolumeClaim.claimName}{"\n"}{.spec.template.spec.containers[0].volumeMounts[?(@.name=="traces")].mountPath}{"\n"}'
+```
+
+Inspect all Java workload volume and mount fields to confirm that its storage access is limited to the trace claim. Complete the storage and ingress checks below separately.
 
 ### Encryption, repeatability and volume boundaries
 

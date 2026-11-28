@@ -1,12 +1,19 @@
 package cloudbackend
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/release"
 )
 
@@ -51,5 +58,58 @@ func TestFullCloudWiresSharedProxyWithoutStandaloneRoutes(t *testing.T) {
 		if recorder.Code != http.StatusNotFound {
 			t.Errorf("%s %s: got %d, want 404", route.method, route.path, recorder.Code)
 		}
+	}
+}
+
+func TestEngineWorkerFailureLeavesDatabaseReadinessIndependent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "cloud.yaml")
+	replaceConfig(t, path, startupConfig)
+	backend := New()
+	observer := &backend.proxy.observer
+	exiting, retrying, discover := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	observer.source = func(ctx context.Context, _ *slog.Logger, update podUpdate) {
+		if waitSignal(ctx, discover) {
+			update(map[string]EnginePod{"pod": {Namespace: engineNamespace, Name: engineName, UID: "pod", IP: "127.0.0.1"}}, true)
+		}
+		<-ctx.Done()
+	}
+	observer.newClient = func(EnginePod) (*applicationclient.Client, applicationclient.Credential, error) {
+		return nil, nil, errors.New("local fixture does not have engine TLS")
+	}
+	observer.wait = func(ctx context.Context, _ time.Duration) bool {
+		close(retrying)
+		<-ctx.Done()
+		close(exiting)
+		return false
+	}
+	listener := loopback(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- backend.Serve(ctx, listener, path, slog.New(slog.NewTextHandler(io.Discard, nil)), StartupDependencies{
+			Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
+			Migrate: func(context.Context, *sql.DB) error { return nil },
+		})
+	}()
+	endpoint := "http://" + listener.Addr().String() + ReadinessPath
+	waitForStatus(t, ctx, endpoint, http.StatusOK)
+	close(discover)
+	awaitSignal(t, retrying)
+	waitForStatus(t, ctx, endpoint, http.StatusOK)
+	assertNoDispatch(t, backend)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("backend shutdown did not join engine observation")
+	}
+	select {
+	case <-exiting:
+	default:
+		t.Fatal("engine observer was still active when Serve returned")
 	}
 }

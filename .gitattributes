@@ -1,4 +1,5 @@
 LICENSE text eol=lf
+execution-engine/src/main/docker/*.sh text eol=lf
 loomspan-console/** text=auto eol=lf
 loomspan-console/**/*.cmd text eol=crlf
 loomspan-console/**/*.pdf binary

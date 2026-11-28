@@ -64,6 +64,9 @@ spec:
             - name: engine-tls
               mountPath: /etc/loomspan/engine-tls
               readOnly: true
+            - name: console-key
+              mountPath: /etc/loomspan/console
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -85,6 +88,12 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
               - {key: ca.crt, path: ca.crt}
+        - name: console-key
+          secret:
+            secretName: loomspan-console-api-key
+            defaultMode: 292
+            items:
+              - {key: api-key, path: api-key}
 ---
 apiVersion: v1
 kind: Service

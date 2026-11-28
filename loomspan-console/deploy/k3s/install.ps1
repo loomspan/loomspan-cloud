@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Prepare', 'Initialize', 'Reconcile', 'Recover')][string]$Mode,
     [ValidatePattern('^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')][string]$Hostname,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._/:@-]*$')][string]$Image,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._/:@-]*$')][string]$EngineImage,
+    [ValidatePattern('^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$')][string]$ClusterIssuer,
     [ValidatePattern('^[a-z0-9][a-z0-9.-]*$')][string]$IngressTlsSecret,
     [ValidatePattern('^[a-z0-9][a-z0-9.-]*$')][string]$PostgresSecret,
     [ValidatePattern('^[A-Za-z0-9_.-]+$')][string]$PostgresPasswordKey = 'password',
@@ -19,6 +21,8 @@ $management = 'loomspan-management'
 $engine = 'loomspan-engine'
 $longhorn = 'longhorn-system'
 $passphraseName = 'loomspan-volume-passphrase'
+$consoleSecretName = 'loomspan-console-api-key'
+$consoleKeyStateName = 'loomspan-console-key-initialized'
 $storageClassName = 'loomspan-encrypted-rwx'
 $claimName = 'loomspan-data'
 $traceName = 'loomspan-engine-traces'
@@ -177,6 +181,86 @@ function Assert-SecretInputs {
     }
 }
 
+function Assert-CertificateIssuer {
+    $crd = Require-Kube 'crd' 'certificates.cert-manager.io'
+    if (!($crd.spec.versions | Where-Object { $_.name -ceq 'v1' -and $_.served })) {
+        throw 'cert-manager must serve Certificate resources at cert-manager.io/v1.'
+    }
+    $issuer = Require-Kube 'clusterissuer' $ClusterIssuer
+    if (!($issuer.status.conditions | Where-Object { $_.type -ceq 'Ready' -and $_.status -ceq 'True' -and
+        (!$_.observedGeneration -or $_.observedGeneration -eq $issuer.metadata.generation) })) {
+        throw "cert-manager ClusterIssuer/$ClusterIssuer is not Ready for the installation certificates."
+    }
+}
+
+function Read-ConsoleKey([string]$Namespace) {
+    $secret = Read-Kube 'secret' $consoleSecretName $Namespace
+    if (!$secret) { return }
+    $value = ''
+    if ($secret.type -ceq 'Opaque' -and $secret.immutable -eq $true -and $secret.data.Count -eq 1) {
+        try { $value = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($secret.data['api-key'])) }
+        catch { $value = '' }
+    }
+    if ($value -cnotmatch '\A[a-f0-9]{64}\z') {
+        throw "Secret/$consoleSecretName in $Namespace must contain one immutable installation Console key."
+    }
+    return $value
+}
+
+function Test-ConsoleKeyReference([string]$Namespace, [string]$Deployment) {
+    $workload = Read-Kube 'deployment' $Deployment $Namespace
+    if (!$workload) { return $false }
+    $pod = $workload.spec.template.spec
+    return ($pod.volumes.secret.secretName -ccontains $consoleSecretName -or
+        $pod.containers.env.valueFrom.secretKeyRef.name -ccontains $consoleSecretName)
+}
+
+function Confirm-ConsoleKeys {
+    $managementKey = Read-ConsoleKey $management
+    $engineKey = Read-ConsoleKey $engine
+    if ($managementKey -and $engineKey -and $managementKey -cne $engineKey) {
+        throw 'The installed Cloud and engine Console keys disagree. Restore the original installation key before retrying.'
+    }
+    if (!$managementKey -and !$engineKey -and
+        ((Read-Kube 'configmap' $consoleKeyStateName $management) -or
+        (Test-ConsoleKeyReference $management 'loomspan-cloud') -or (Test-ConsoleKeyReference $engine 'execution-engine'))) {
+        throw 'Both installation Console keys are missing after becoming workload inputs. Restore the original key before retrying.'
+    }
+    return $managementKey, $engineKey
+}
+
+function Set-ConsoleKeys {
+    $managementKey, $engineKey = Confirm-ConsoleKeys
+    $value = if ($managementKey) { $managementKey } elseif ($engineKey) { $engineKey } else {
+        [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+    }
+    foreach ($namespace in @($management, $engine)) {
+        $stored = if ($namespace -ceq $management) { $managementKey } else { $engineKey }
+        if ($stored) { continue }
+        # A concurrent writer must win a retry through the normal read/equality
+        # checks. Never replace the winner's key after a create conflict.
+        Create-Manifest (New-ObjectDocument 'Secret' $consoleSecretName $namespace @{
+            immutable = $true
+            type = 'Opaque'
+            stringData = @{ 'api-key' = $value }
+        })
+    }
+    $managementKey, $engineKey = Confirm-ConsoleKeys
+    if ($managementKey -cne $value -or $engineKey -cne $value) {
+        throw 'The installation Console keys changed during reconciliation. Inspect the Secret state before retrying.'
+    }
+    # Keep a credential-free record even if both Deployments are later removed.
+    $keyState = Read-Kube 'configmap' $consoleKeyStateName $management
+    if (!$keyState) {
+        Create-Manifest (New-ObjectDocument 'ConfigMap' $consoleKeyStateName $management @{
+            immutable = $true
+            data = @{ version = '1' }
+        })
+    } elseif (!$keyState.immutable -or $keyState.data.version -cne '1') {
+        throw "ConfigMap/$consoleKeyStateName does not match the installation key state contract."
+    }
+}
+
 function Assert-EngineBoundary {
     $namespace = Require-Kube 'namespace' $engine
     if ($namespace.metadata.labels['pod-security.kubernetes.io/enforce'] -ne 'restricted') {
@@ -184,11 +268,39 @@ function Assert-EngineBoundary {
     }
     $policies = Read-Kube 'networkpolicy' '' $engine
     foreach ($policy in $policies.items) {
-        if ($policy.metadata.name -ne 'loomspan-engine-workload-egress' -and
-            ($policy.spec.policyTypes -contains 'Egress' -or $policy.spec.egress)) {
-            throw "Review NetworkPolicy/$($policy.metadata.name) in $engine; additional egress policies can reopen direct access to the root NFS export."
+        $spec = $policy.spec
+        switch -CaseSensitive ($policy.metadata.name) {
+            'loomspan-engine-workload-egress' {
+                $ranges = @($spec.egress.ports | ForEach-Object { "$($_.protocol)/$($_.port)-$($_.endPort)" } | Sort-Object)
+                if (($spec.policyTypes -join ',') -cne 'Egress' -or $spec.podSelector.Count -ne 0 -or
+                    $spec.egress.Count -ne 1 -or $spec.egress[0].to -or
+                    ($ranges -join ',') -cne 'TCP/1-2048,TCP/2050-65535,UDP/1-2048,UDP/2050-65535') {
+                    throw 'The installed engine egress NetworkPolicy differs from the maintained trace-only boundary.'
+                }
+            }
+            'loomspan-engine-api-ingress' {
+                $rule = $spec.ingress[0]
+                $peer = $rule.from[0]
+                if (($spec.policyTypes -join ',') -cne 'Ingress' -or $spec.egress -or
+                    !(Test-OnlyLabel $spec.podSelector 'app.kubernetes.io/name' 'execution-engine') -or
+                    $spec.ingress.Count -ne 1 -or $rule.from.Count -ne 1 -or $rule.ports.Count -ne 1 -or
+                    !(Test-OnlyLabel $peer.namespaceSelector 'kubernetes.io/metadata.name' $management) -or
+                    !(Test-OnlyLabel $peer.podSelector 'app.kubernetes.io/name' 'loomspan-cloud') -or $peer.ipBlock -or
+                    $rule.ports[0].protocol -cne 'TCP' -or $rule.ports[0].port -ne 8443 -or $rule.ports[0].endPort) {
+                    throw 'The installed engine ingress NetworkPolicy differs from the maintained Go backend boundary.'
+                }
+            }
+            default {
+                if ($spec.ingress -or $spec.egress -or $spec.policyTypes -contains 'Egress') {
+                    throw "Review NetworkPolicy/$($policy.metadata.name) in $engine; additional policies can reopen engine ingress or direct NFS export access."
+                }
+            }
         }
     }
+}
+
+function Test-OnlyLabel($Selector, [string]$Key, [string]$Value) {
+    return ($Selector -and $Selector.Count -eq 1 -and $Selector.matchLabels.Count -eq 1 -and $Selector.matchLabels[$Key] -ceq $Value)
 }
 
 function Read-LonghornStorage {
@@ -264,9 +376,11 @@ function Read-TraceProjection([hashtable]$Endpoint, [string]$Size) {
 function Assert-FreshStorage {
     foreach ($resource in @(
         @('configmap', $stateName, $management), @('secret', $passphraseName, $management),
+        @('configmap', $consoleKeyStateName, $management),
         @('storageclass', $storageClassName, ''), @('pvc', $claimName, $management), @('pvc', $traceName, $engine),
         @('job', 'loomspan-storage-bootstrap', $management), @('configmap', 'loomspan-initial-config', $management),
-        @('deployment', 'loomspan-storage-keepalive', $management), @('deployment', 'loomspan-cloud', $management)
+        @('deployment', 'loomspan-storage-keepalive', $management), @('deployment', 'loomspan-cloud', $management),
+        @('deployment', 'execution-engine', $engine)
     )) {
         if (Read-Kube @resource) {
             throw "Found $($resource[0])/$($resource[1]). Use Reconcile for a complete install, or inspect and recover the partial installation before provisioning."
@@ -288,12 +402,12 @@ if ($Mode -eq 'Prepare') {
     Write-Output "Prepared namespaces $management and $engine in $Context."
     exit 0
 }
-if (!$Hostname -or !$Image -or !$IngressTlsSecret -or !$PostgresSecret) {
-    throw 'Hostname, Image, IngressTlsSecret and PostgresSecret are required.'
+if (!$Hostname -or !$Image -or !$EngineImage -or !$ClusterIssuer -or !$IngressTlsSecret -or !$PostgresSecret) {
+    throw 'Hostname, Image, EngineImage, ClusterIssuer, IngressTlsSecret and PostgresSecret are required.'
 }
-if ($IngressTlsSecret -in @($passphraseName, 'loomspan-management-client-tls') -or
-    $PostgresSecret -in @($passphraseName, 'loomspan-management-client-tls', $IngressTlsSecret)) {
-    throw 'Postgres, ingress TLS, engine client TLS and volume passphrase must use distinct Secrets.'
+$ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', $consoleSecretName)
+if ($IngressTlsSecret -in $ownedSecrets -or $PostgresSecret -in ($ownedSecrets + $IngressTlsSecret)) {
+    throw 'Postgres, ingress TLS, Console key, engine client TLS and volume passphrase must use distinct Secrets.'
 }
 if (($isRecovery -and !$RecoveredVolume) -or (!$isRecovery -and $RecoveredVolume) -or ($Mode -ne 'Initialize' -and $InitialConfig)) {
     throw 'Recover requires a restored -RecoveredVolume and Initialize alone accepts -InitialConfig.'
@@ -308,12 +422,16 @@ if ($Mode -eq 'Initialize') {
 }
 
 Assert-ClusterProfile
+Assert-CertificateIssuer
 if ($Mode -ne 'Reconcile') {
     Apply-Manifest (Render 'namespaces')
     Assert-FreshStorage
 }
 Assert-EngineBoundary
 Assert-SecretInputs
+$null = Confirm-ConsoleKeys
+$certificates = Render 'engine-certificates' @{ CLUSTER_ISSUER = "'$ClusterIssuer'" }
+$null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $certificates
 $ingress = Render 'ingress' @{ HOSTNAME = $Hostname; INGRESS_TLS = "'$IngressTlsSecret'" }
 $null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $ingress
 
@@ -367,7 +485,11 @@ if (Read-Kube 'configmap' 'loomspan-initial-config' $management) {
 $caItem = ''
 if ($PostgresCaKey) { $caItem = "- {key: '$PostgresCaKey', path: ca.crt}" }
 Apply-Manifest (Render 'identity')
+Apply-Manifest (Render 'engine-network-policy')
+Apply-Manifest $certificates
+Set-ConsoleKeys
 Apply-Manifest (Render 'storage-keepalive' @{ IMAGE = "'$Image'" })
+Apply-Manifest (Render 'engine' @{ ENGINE_IMAGE = "'$EngineImage'" })
 Apply-Manifest (Render 'backend' @{
     IMAGE = "'$Image'"
     POSTGRES_SECRET = "'$PostgresSecret'"
@@ -375,4 +497,4 @@ Apply-Manifest (Render 'backend' @{
     POSTGRES_CA_ITEM = $caItem
 })
 Apply-Manifest $ingress
-Write-Output "Applied Full Cloud in $Context for https://$Hostname. Storage volume: $($storage.volumeHandle). Check backend readiness after the management client TLS Secret and database are available."
+Write-Output "Applied Full Cloud in $Context for https://$Hostname. Storage volume: $($storage.volumeHandle). Check certificate issuance, the engine snapshot probe and backend readiness."

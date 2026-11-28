@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -51,7 +52,7 @@ func TestFullCloudReadinessRecoversOnSameListener(t *testing.T) {
 	done := make(chan error, 1)
 	write("startup: [")
 	go func() {
-		done <- serve(ctx, listener, path, cloudbackend.StartupDependencies{
+		done <- cloudbackend.New().Serve(ctx, listener, path, slog.Default(), cloudbackend.StartupDependencies{
 			Wait: func(ctx context.Context, delay time.Duration) bool {
 				select {
 				case pause <- delay:
@@ -151,7 +152,7 @@ func TestFullCloudStartupStopsOnCancellation(t *testing.T) {
 	done := make(chan error, 1)
 	path := filepath.Join(t.TempDir(), "missing.yaml")
 	go func() {
-		done <- run(ctx, "127.0.0.1:0", path, cloudbackend.StartupDependencies{})
+		done <- run(ctx, cloudbackend.New(), "127.0.0.1:0", path, cloudbackend.StartupDependencies{})
 	}()
 	cancel()
 	select {
@@ -170,7 +171,7 @@ func TestFullCloudStartupReportsBindFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := run(context.Background(), listener.Addr().String(), "", cloudbackend.StartupDependencies{}); err == nil {
+	if err := run(context.Background(), cloudbackend.New(), listener.Addr().String(), "", cloudbackend.StartupDependencies{}); err == nil {
 		t.Fatal("expected bind failure")
 	}
 }

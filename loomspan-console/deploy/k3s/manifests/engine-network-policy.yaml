@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loomspan-engine-api-ingress
+  namespace: loomspan-engine
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: execution-engine
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: loomspan-management
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: loomspan-cloud
+      ports:
+        - protocol: TCP
+          port: 8443

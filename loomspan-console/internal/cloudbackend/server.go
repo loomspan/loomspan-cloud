@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -18,11 +19,13 @@ const (
 func (backend *Backend) Serve(ctx context.Context, listener net.Listener, configPath string, logger *slog.Logger, dependencies StartupDependencies) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		startupLoop{path: configPath, logger: logger, deps: dependencies}.run(ctx, &backend.runtime)
-	}()
+	})
+	if observer := &backend.proxy.observer; observer.source != nil {
+		workers.Go(func() { observer.run(ctx, logger) })
+	}
 
 	server := &http.Server{
 		Handler:           applyHTTPPolicy(backend.servingHandler()),
@@ -48,7 +51,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 		serveErr = nil
 	}
 	shutdownErr := <-shutdownDone
-	<-workerDone
+	workers.Wait()
 	var closeErr error
 	if state := backend.runtime.Swap(nil); state != nil {
 		closeErr = state.DB.Close()

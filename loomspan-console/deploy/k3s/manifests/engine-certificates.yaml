@@ -1,0 +1,35 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: loomspan-management-client-tls
+  namespace: loomspan-management
+spec:
+  secretName: loomspan-management-client-tls
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: __CLUSTER_ISSUER__}
+  privateKey: {rotationPolicy: Always}
+  uris: [spiffe://loomspan-cloud/management/backend]
+  usages: [digital signature, client auth]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: loomspan-engine-server-tls
+  namespace: loomspan-engine
+spec:
+  secretName: loomspan-engine-server-tls
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: __CLUSTER_ISSUER__}
+  privateKey: {rotationPolicy: Always}
+  dnsNames: [execution-engine.loomspan-engine.svc]
+  usages: [digital signature, server auth]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: loomspan-engine-readiness-tls
+  namespace: loomspan-engine
+spec:
+  secretName: loomspan-engine-readiness-tls
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: __CLUSTER_ISSUER__}
+  privateKey: {rotationPolicy: Always}
+  uris: [spiffe://loomspan-cloud/engine/readiness]
+  usages: [digital signature, client auth]

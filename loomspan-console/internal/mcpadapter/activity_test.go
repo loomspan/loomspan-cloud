@@ -201,7 +201,7 @@ func TestExecutionActivityMaximumPageStopsAtCompleteItemsAndContinues(t *testing
 			return
 		}
 		response.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(response, `{"instanceId":%q,"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-08-13T20:00:00Z","liveMonitoringAvailable":true}`, mcpTestInstanceID)
+		fmt.Fprintf(response, `{"instanceId":%q,"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-08-13T20:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`, mcpTestInstanceID)
 	}))
 	defer applicationServer.Close()
 	policy := applicationclient.NetworkPolicy{ConnectTimeout: time.Second, ResponseHeaderTimeout: time.Second, RequestTimeout: time.Second}

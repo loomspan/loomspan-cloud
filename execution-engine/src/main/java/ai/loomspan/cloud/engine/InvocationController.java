@@ -82,6 +82,9 @@ final class InvocationController {
             if (includeView) {
                 details.put("executionView", result.view());
             }
+            if (result.sessionId() != null && !result.sessionId().isBlank()) {
+                details.put("sessionId", result.sessionId());
+            }
             return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(details);
         } catch (IllegalArgumentException invalid) {
             var details = failureBody(invalid);

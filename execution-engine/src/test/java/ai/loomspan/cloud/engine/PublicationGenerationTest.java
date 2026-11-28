@@ -118,7 +118,7 @@ class PublicationGenerationTest {
             });
             assertThat(reloader.snapshot("sales").generationId()).isEqualTo(previous.generationId());
             assertThat(reloader.snapshot("sales").publicationVersion()).contains(VERSION);
-            assertThat(template.invoke("sales", "read-record", Map.of())).isEqualTo("west/original");
+            assertThat(template.invoke("sales", "read-record", Map.of()).text()).isEqualTo("west/original");
         });
     }
 
@@ -162,7 +162,7 @@ class PublicationGenerationTest {
                     assertThat(size.toBytes()).isEqualTo(20_971_520));
             assertThat(salesRuntime.getSession().getQuotas().getMaxProviderAttempts()).isEqualTo(192);
             assertThat(salesRuntime.getExecutionTrace().getPersistence().name()).isEqualTo("ONERROR");
-            assertThat(template.invoke("support", "read-record", Map.of())).isEqualTo("east/support");
+            assertThat(template.invoke("support", "read-record", Map.of()).text()).isEqualTo("east/support");
 
             try (var calls = Executors.newVirtualThreadPerTaskExecutor()) {
                 var inFlight = calls.submit(() -> template.invoke("sales", "read-record", Map.of("wait", true)));
@@ -172,12 +172,12 @@ class PublicationGenerationTest {
                     var rotated = reloader.snapshot("sales");
                     assertThat(rotated.generationId()).isNotEqualTo(before.generationId());
                     assertThat(rotated.publicationVersion()).contains(VERSION);
-                    assertThat(template.invoke("sales", "read-record", Map.of())).isEqualTo("north/edited");
+                    assertThat(template.invoke("sales", "read-record", Map.of()).text()).isEqualTo("north/edited");
                     assertThat(reloader.snapshot("support").generationId()).isEqualTo(beforeSupport.generationId());
                 } finally {
                     executor.release.countDown();
                 }
-                assertThat(inFlight.get(5, TimeUnit.SECONDS)).isEqualTo("west/" + "$" + "{untouched}");
+                assertThat(inFlight.get(5, TimeUnit.SECONDS).text()).isEqualTo("west/" + "$" + "{untouched}");
             }
 
             var invocation = executor.invocations.stream()
@@ -192,7 +192,7 @@ class PublicationGenerationTest {
             var empty = reloader.snapshot("sales");
             assertThat(empty.publicationVersion()).contains("empty");
             assertThat(empty.skills()).isEmpty();
-            assertThat(template.invoke("support", "read-record", Map.of())).isEqualTo("east/support");
+            assertThat(template.invoke("support", "read-record", Map.of()).text()).isEqualTo("east/support");
         });
     }
 
@@ -265,7 +265,7 @@ class PublicationGenerationTest {
 
             assertThat(reloader.snapshot("sales").generationId()).isEqualTo(before.generationId());
             assertThat(reloader.snapshot("sales").publicationVersion()).contains(VERSION);
-            assertThat(template.invoke("sales", "read-record", Map.of())).isEqualTo("west/original");
+            assertThat(template.invoke("sales", "read-record", Map.of()).text()).isEqualTo("west/original");
         });
     }
 
@@ -290,7 +290,7 @@ class PublicationGenerationTest {
             service.publish(candidate, metadata("sales", VERSION,
                     Map.of("name", "X-Region", "region", "west", "records.lookup-path", "/aliases")));
             var template = context.getBean(SkillTemplate.class);
-            assertThat(template.invoke("sales", "read-record", Map.of())).isEqualTo("west/aliases");
+            assertThat(template.invoke("sales", "read-record", Map.of()).text()).isEqualTo("west/aliases");
             var invocation = context.getBean(RecordingExecutor.class).invocations.getFirst();
             var records = (Map<?, ?>) invocation.consumerExecutorConfig().get("records");
             assertThat(records.get("headers")).isEqualTo(Map.of("X-Region", "west"));

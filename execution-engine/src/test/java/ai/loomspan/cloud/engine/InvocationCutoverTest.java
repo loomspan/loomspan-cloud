@@ -128,6 +128,9 @@ class InvocationCutoverTest {
 
     private static void assertResult(HttpResponse<String> response, String value) {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        assertThat(JSON.readTree(response.body())).isEqualTo(JSON.createObjectNode().put("result", value));
+        var body = JSON.readTree(response.body());
+        assertThat(body.path("result").stringValue()).isEqualTo(value);
+        assertThat(body.path("sessionId").stringValue()).isNotBlank();
+        assertThat(body.has("executionView")).isFalse();
     }
 }

@@ -2,11 +2,58 @@ package applicationclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestActivityCursorRequiresCanonicalValueAndCurrentJVM(t *testing.T) {
+	const jvm = "11111111-1111-4111-8111-111111111111"
+	const other = "22222222-2222-4222-8222-222222222222"
+	for _, tc := range []struct {
+		body, instance string
+		valid          bool
+	}{
+		{`{"resumeCursor":"0"}`, jvm, true},
+		{`{"resumeCursor":"18446744073709551615"}`, jvm, true},
+		{`{"resumeCursor":"18446744073709551616"}`, jvm, false},
+		{`{"resumeCursor":"+12"}`, jvm, false},
+		{`{"resumeCursor":"012"}`, jvm, false},
+		{`{"resumeCursor":42}`, jvm, false},
+		{`{"resumeCursor":null}`, jvm, false},
+		{`{}`, jvm, false},
+		{`{"resumeCursor":"12"}`, other, false},
+	} {
+		t.Run(tc.body+"/"+tc.instance[:4], func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/_loomspan/observability/v1/active-executions" || r.URL.RawQuery != "pageSize=1" {
+					t.Error("unexpected baseline endpoint")
+				}
+				w.Header().Set(InstanceIDHeader, tc.instance)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			address, _ := NormalizeAddress(server.URL)
+			client, err := New(address, testPolicy(), "locked")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			got, err := client.ActivityCursor(t.Context(), jvm, testCredential(strings.Repeat("a", 64)))
+			if tc.valid != (err == nil) || tc.valid && got == "" {
+				t.Fatalf("unexpected cursor %q, error %v", got, err)
+			}
+			if tc.instance != jvm {
+				var mismatch *InstanceMismatch
+				if !errors.As(err, &mismatch) || mismatch.Actual != other {
+					t.Fatal("baseline used another JVM")
+				}
+			}
+		})
+	}
+}
 
 func TestGetReturnsBodyAndInstanceID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {

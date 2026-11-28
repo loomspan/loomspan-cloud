@@ -39,7 +39,7 @@ final class InvocationTestEngine implements AutoCloseable {
                 .sources(sources)
                 .profiles("k3s", "milestone-fixture")
                 .run(tls.launchArguments());
-        host = "https://127.0.0.1:" + PublicationControllerTest.port(context);
+        host = "https://localhost:" + PublicationControllerTest.port(context);
         client = tls.openClient();
     }
 

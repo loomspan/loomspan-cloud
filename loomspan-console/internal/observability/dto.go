@@ -3,10 +3,9 @@ package observability
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/skillidentity"
+	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/applicationclient"
 )
 
 type InstanceStatus struct {
@@ -24,55 +23,22 @@ type InstanceStatus struct {
 	Namespaces                  []NamespacePublication `json:"namespaces"`
 }
 
-type NamespacePublication struct {
-	Namespace              string  `json:"namespace"`
-	GenerationID           string  `json:"generationId"`
-	PublicationVersion     *string `json:"publicationVersion"`
-	TracePersistencePolicy string  `json:"tracePersistencePolicy"`
-}
+type NamespacePublication = applicationclient.NamespacePublication
 
 func (status *InstanceStatus) UnmarshalJSON(data []byte) error {
 	type wire InstanceStatus
-	var decoded wire
+	var decoded struct {
+		wire
+		Namespaces applicationclient.NamespacePublications `json:"namespaces"`
+	}
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	if decoded.Namespaces == nil {
 		return fmt.Errorf("namespaces must be an array")
 	}
-	seen := make(map[string]bool, len(decoded.Namespaces))
-	for _, namespace := range decoded.Namespaces {
-		if seen[namespace.Namespace] {
-			return fmt.Errorf("duplicate namespace %q", namespace.Namespace)
-		}
-		seen[namespace.Namespace] = true
-	}
-	*status = InstanceStatus(decoded)
-	return nil
-}
-
-func (namespace *NamespacePublication) UnmarshalJSON(data []byte) error {
-	type wire NamespacePublication
-	var decoded wire
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if _, present := fields["publicationVersion"]; !present {
-		return fmt.Errorf("publicationVersion is required")
-	}
-	if !skillidentity.ValidNamespace(decoded.Namespace) || strings.TrimSpace(decoded.GenerationID) == "" {
-		return fmt.Errorf("namespace or generation ID is invalid")
-	}
-	switch decoded.TracePersistencePolicy {
-	case "NEVER", "ONERROR", "ALWAYS":
-	default:
-		return fmt.Errorf("tracePersistencePolicy must be NEVER, ONERROR or ALWAYS")
-	}
-	*namespace = NamespacePublication(decoded)
+	*status = InstanceStatus(decoded.wire)
+	status.Namespaces = decoded.Namespaces
 	return nil
 }
 

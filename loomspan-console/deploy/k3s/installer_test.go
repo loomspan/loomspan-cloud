@@ -29,6 +29,7 @@ const (
 	managementNS   = "loomspan-management"
 	engineNS       = "loomspan-engine"
 	longhornNS     = "longhorn-system"
+	consoleSecret  = "loomspan-console-api-key"
 )
 
 type document = map[string]any
@@ -58,7 +59,8 @@ func TestInstallerContract(t *testing.T) {
 	test.run(t, "Prepare", "")
 	test.run(t, "Initialize", "")
 	events := readEvents(t, test.dir)
-	namespaces, secret, storage, state, backend := -1, -1, -1, -1, -1
+	namespaces, secret, storage, state, backend, policy, engine := -1, -1, -1, -1, -1, -1, -1
+	certificates := map[string]bool{}
 	for i, event := range events {
 		for _, obj := range event.Documents {
 			meta := child(obj, "metadata")
@@ -80,6 +82,54 @@ func TestInstallerContract(t *testing.T) {
 				storage = i
 			case "loomspan-storage-state":
 				state = i
+			case "loomspan-engine-api-ingress":
+				policy = i
+				rule := child(obj, "spec")["ingress"].([]any)[0].(map[string]any)
+				peers := rule["from"].([]any)
+				peer := peers[0].(map[string]any)
+				if len(peers) != 1 ||
+					child(child(peer, "namespaceSelector"), "matchLabels")["kubernetes.io/metadata.name"] != managementNS ||
+					child(child(peer, "podSelector"), "matchLabels")["app.kubernetes.io/name"] != "loomspan-cloud" ||
+					rule["ports"].([]any)[0].(map[string]any)["port"] != float64(8443) {
+					t.Fatal("engine ingress lacks the required combined peer or API port")
+				}
+			case "execution-engine":
+				engine = i
+				spec := child(obj, "spec")
+				pod := child(child(spec, "template"), "spec")
+				container := pod["containers"].([]any)[0].(map[string]any)
+				if spec["replicas"] != float64(1) || child(spec, "strategy")["type"] != "Recreate" ||
+					pod["automountServiceAccountToken"] != false || pod["terminationGracePeriodSeconds"] != float64(75) ||
+					child(container, "securityContext")["readOnlyRootFilesystem"] != true ||
+					!equalStrings(child(child(container, "readinessProbe"), "exec")["command"], "/app/snapshot-readiness.sh") {
+					t.Fatal("engine workload lacks restricted security, rollout or snapshot readiness")
+				}
+				for _, volume := range pod["volumes"].([]any) {
+					if claim := child(volume.(map[string]any), "persistentVolumeClaim"); claim != nil && claim["claimName"] != "loomspan-engine-traces" {
+						t.Fatal("engine uses a non-trace claim")
+					}
+				}
+			case "loomspan-management-client-tls", "loomspan-engine-server-tls", "loomspan-engine-readiness-tls":
+				spec := child(obj, "spec")
+				if spec["secretName"] != name || child(spec, "issuerRef")["name"] != "fixture-issuer" ||
+					child(spec, "issuerRef")["kind"] != "ClusterIssuer" || child(spec, "privateKey")["rotationPolicy"] != "Always" {
+					t.Fatal("incorrect installation Certificate contract")
+				}
+				switch name {
+				case "loomspan-management-client-tls":
+					if !equalStrings(spec["uris"], "spiffe://loomspan-cloud/management/backend") || !equalStrings(spec["usages"], "digital signature", "client auth") {
+						t.Fatal("incorrect management leaf")
+					}
+				case "loomspan-engine-server-tls":
+					if !equalStrings(spec["dnsNames"], "execution-engine.loomspan-engine.svc") || !equalStrings(spec["usages"], "digital signature", "server auth") || spec["ipAddresses"] != nil {
+						t.Fatal("incorrect engine server leaf")
+					}
+				case "loomspan-engine-readiness-tls":
+					if !equalStrings(spec["uris"], "spiffe://loomspan-cloud/engine/readiness") || !equalStrings(spec["usages"], "digital signature", "client auth") {
+						t.Fatal("incorrect engine readiness leaf")
+					}
+				}
+				certificates[name.(string)] = true
 			case "loomspan-cloud":
 				if obj["kind"] == "Deployment" {
 					backend = i
@@ -108,7 +158,7 @@ func TestInstallerContract(t *testing.T) {
 			}
 		}
 	}
-	if namespaces < 0 || !(namespaces < secret && secret < storage && storage < state && state < backend) {
+	if namespaces < 0 || !(namespaces < secret && secret < storage && storage < state && state < policy && policy < engine && engine < backend) || len(certificates) != 3 {
 		t.Fatalf("unexpected provisioning order: namespaces=%d Secret=%d storage=%d state=%d backend=%d", namespaces, secret, storage, state, backend)
 	}
 	before := test.fixture(t)
@@ -187,6 +237,88 @@ func TestInstallerRejectsStorageDrift(t *testing.T) {
 	}
 }
 
+func TestInstallerMaintainsSharedConsoleCredential(t *testing.T) {
+	secret := func(namespace string) string { return "secret/" + namespace + "/" + consoleSecret }
+	managementKey, engineKey := secret(managementNS), secret(engineNS)
+	key := func(f fixture, name string) any { return child(f.Objects[name], "data")["api-key"] }
+	test := setupInstaller(t)
+
+	// Simulate the first engine-enabled reconciliation of already protected
+	// storage whose Go workload does not have a Console credential reference.
+	legacy := test.fixture(t)
+	for name, obj := range legacy.Devices {
+		legacy.Objects[name] = obj
+	}
+	legacy.Objects["deployment/"+managementNS+"/loomspan-cloud"] = document{"spec": document{
+		"template": document{"spec": document{"volumes": []document{{"name": "engine-tls"}}}},
+	}}
+	legacy.Fail = engineKey
+	test.write(t, legacy)
+	test.run(t, "Reconcile", "Conflict")
+	partial := test.fixture(t)
+	original := key(partial, managementKey)
+	if original == nil || key(partial, engineKey) != nil {
+		t.Fatal("fixture did not reach partial Console key creation")
+	}
+	partial.Fail = ""
+	test.write(t, partial)
+	test.run(t, "Reconcile", "")
+	f := test.fixture(t)
+	if key(f, managementKey) != original || key(f, engineKey) != original {
+		t.Fatal("partial creation retry did not keep the original key")
+	}
+	delete(f.Objects, "deployment/"+engineNS+"/execution-engine")
+	test.write(t, f)
+	test.run(t, "Reconcile", "")
+	f = test.fixture(t)
+	if key(f, managementKey) != original || key(f, engineKey) != original {
+		t.Fatal("workload-only replacement changed the installation key")
+	}
+
+	other := setupInstaller(t)
+	other.run(t, "Initialize", "")
+	otherKey := key(other.fixture(t), managementKey)
+	if otherKey == nil || otherKey == original {
+		t.Fatal("a fresh environment reused the installation key")
+	}
+	child(f.Objects[engineKey], "data")["api-key"] = otherKey
+	test.write(t, f)
+	test.run(t, "Reconcile", "keys disagree")
+	delete(f.Objects, engineKey)
+	delete(f.Objects, managementKey)
+	test.write(t, f)
+	test.run(t, "Reconcile", "missing after becoming workload inputs")
+	delete(f.Objects, "deployment/"+engineNS+"/execution-engine")
+	delete(f.Objects, "deployment/"+managementNS+"/loomspan-cloud")
+	test.write(t, f)
+	test.run(t, "Reconcile", "missing after becoming workload inputs")
+}
+
+func TestInstallerEnforcesEnginePrerequisites(t *testing.T) {
+	t.Run("issuer not ready", func(t *testing.T) {
+		test := setupInstaller(t)
+		f := test.fixture(t)
+		delete(f.Objects["clusterissuer//fixture-issuer"], "status")
+		test.write(t, f)
+		test.run(t, "Prepare", "")
+		test.run(t, "Initialize", "not Ready")
+		events := readEvents(t, test.dir)
+		for _, event := range events[1:] {
+			if event.Args[2] != "get" {
+				t.Fatal("unready issuer allowed installer mutations")
+			}
+		}
+	})
+	t.Run("additive policy", func(t *testing.T) {
+		test := setupInstaller(t)
+		f := test.fixture(t)
+		f.Objects["networkpolicy/"+engineNS+"/foreign"] = document{"metadata": document{"name": "foreign"},
+			"spec": document{"podSelector": document{}, "ingress": []document{{}}}}
+		test.write(t, f)
+		test.run(t, "Initialize", "additional policies")
+	})
+}
+
 func assertBackendManifest(t *testing.T, obj document) {
 	t.Helper()
 	spec := child(obj, "spec")
@@ -201,6 +333,7 @@ func assertBackendManifest(t *testing.T, obj document) {
 		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
 		"/var/lib/loomspan/catalogs": "catalogs", "/etc/loomspan/config": "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
+		"/etc/loomspan/console": "",
 	}
 	for _, value := range container["volumeMounts"].([]any) {
 		mount := value.(map[string]any)
@@ -232,6 +365,11 @@ func assertBackendManifest(t *testing.T, obj document) {
 			item := secret["items"].([]any)[0].(map[string]any)
 			if secret["secretName"] != "fixture-postgres" || item["key"] != "password" || item["path"] != "password" {
 				t.Fatal("PostgreSQL Secret must use a distinct, operator-selected source")
+			}
+		case "console-key":
+			item := secret["items"].([]any)[0].(map[string]any)
+			if secret["secretName"] != consoleSecret || item["key"] != "api-key" || item["path"] != "api-key" {
+				t.Fatal("Cloud Console key must use the installation projection")
 			}
 		}
 	}
@@ -330,6 +468,7 @@ func (test installerFixture) run(t *testing.T, mode, wantError string) {
 	common := []string{
 		"-Context", fakeContext, "-Mode", mode, "-Hostname", "cloud.fixture.invalid", "-Image", "example.invalid/loomspan:fixture",
 		"-IngressTlsSecret", "fixture-ingress", "-PostgresSecret", "fixture-postgres",
+		"-EngineImage", "example.invalid/engine:fixture", "-ClusterIssuer", "fixture-issuer",
 	}
 	script := test.installer
 	if mode == "Initialize" {
@@ -341,7 +480,7 @@ function global:Read-Host {
     if (!$AsSecureString) { throw 'Installer failed to use the hidden input form.' }
     ConvertTo-SecureString 'synthetic fixture passphrase 🔐' -AsPlainText -Force
 }
-& $Installer -Mode Initialize -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres -InitialConfig $InitialConfig
+& $Installer -Mode Initialize -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -EngineImage example.invalid/engine:fixture -ClusterIssuer fixture-issuer -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres -InitialConfig $InitialConfig
 `
 		if err := os.WriteFile(script, []byte(body), 0600); err != nil {
 			t.Fatal(err)
@@ -354,6 +493,14 @@ function global:Read-Host {
 	result, err := cmd.CombinedOutput()
 	if strings.Contains(string(result), "synthetic fixture passphrase") {
 		t.Fatal("installer wrote the synthetic passphrase to its output")
+	}
+	for _, namespace := range []string{managementNS, engineNS} {
+		if encoded, ok := child(test.fixture(t).Objects["secret/"+namespace+"/"+consoleSecret], "data")["api-key"].(string); ok {
+			key, _ := base64.StdEncoding.DecodeString(encoded)
+			if len(key) > 0 && (strings.Contains(string(result), string(key)) || strings.Contains(string(result), encoded)) {
+				t.Fatal("installer wrote Console credentials to its output")
+			}
+		}
 	}
 	if wantError == "" && err != nil {
 		t.Fatalf("%s failed: %v\n%s", mode, err, result)
@@ -435,6 +582,7 @@ func runFakeKube(dir string, args []string) error {
 		return err
 	}
 	event := kubeEvent{Args: args}
+	var rawConsoleKey string
 	decoder := yaml.NewDecoder(strings.NewReader(string(raw)))
 	for {
 		var obj document
@@ -444,7 +592,11 @@ func runFakeKube(dir string, args []string) error {
 			}
 			return err
 		}
-		if obj["kind"] == "Secret" {
+		if obj["kind"] == "Secret" && child(obj, "metadata")["name"] == consoleSecret {
+			data := child(obj, "stringData")
+			rawConsoleKey, _ = data["api-key"].(string)
+			data["api-key"] = len(rawConsoleKey) == 64
+		} else if obj["kind"] == "Secret" {
 			data := child(obj, "stringData")
 			data["CRYPTO_KEY_VALUE"] = data["CRYPTO_KEY_VALUE"] == fakePassphrase
 		}
@@ -502,6 +654,13 @@ func runFakeKube(dir string, args []string) error {
 				return fmt.Errorf("AlreadyExists")
 			}
 			f.Objects[key] = obj
+			if name == consoleSecret {
+				if f.Fail == key {
+					return fmt.Errorf("Conflict")
+				}
+				delete(obj, "stringData")
+				obj["data"] = document{"api-key": base64.StdEncoding.EncodeToString([]byte(rawConsoleKey))}
+			}
 			if device := f.Devices[key]; device != nil && name != "loomspan-storage-state" {
 				f.Objects[key] = device
 			}
@@ -516,6 +675,16 @@ func runFakeKube(dir string, args []string) error {
 	case "apply":
 		if f.Fail != "" && slices.Contains(args, f.Fail) {
 			return fmt.Errorf("Conflict")
+		}
+		if !slices.Contains(args, "--dry-run=server") {
+			for _, obj := range event.Documents {
+				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate"}
+				kind := kinds[obj["kind"].(string)]
+				if kind != "" {
+					meta := child(obj, "metadata")
+					f.Objects[fmt.Sprintf("%s/%s/%s", kind, meta["namespace"], meta["name"])] = obj
+				}
+			}
 		}
 	case "wait", "rollout":
 	default:
@@ -553,8 +722,10 @@ func newFixture(t *testing.T) fixture {
 		"crd//ingressroutes.traefik.io": {"spec": document{"versions": []document{
 			{"name": "v1alpha1", "served": true, "schema": document{"openAPIV3Schema": routeProps}},
 		}}},
-		"csidriver//driver.longhorn.io": {"kind": "CSIDriver"},
-		"crd//volumes.longhorn.io":      {"kind": "CustomResourceDefinition"},
+		"csidriver//driver.longhorn.io":     {"kind": "CSIDriver"},
+		"crd//volumes.longhorn.io":          {"kind": "CustomResourceDefinition"},
+		"crd//certificates.cert-manager.io": {"spec": document{"versions": []document{{"name": "v1", "served": true}}}},
+		"clusterissuer//fixture-issuer":     {"status": document{"conditions": []document{{"type": "Ready", "status": "True"}}}},
 		"daemonset/" + longhornNS + "/longhorn-manager": {"spec": document{"template": document{"spec": document{"containers": []document{
 			{"name": "longhorn-manager", "image": "longhorn/longhorn-manager:v1.13.0"},
 		}}}}, "status": document{"numberReady": 1}},

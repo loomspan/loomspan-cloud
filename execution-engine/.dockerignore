@@ -1,5 +1,9 @@
 *
 !Dockerfile
+!src/
+!src/main/
+!src/main/docker/
+!src/main/docker/snapshot-readiness.sh
 !target/
 target/*
 !target/loomspan-cloud-execution-engine-0.1.0-SNAPSHOT.jar

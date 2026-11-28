@@ -30,6 +30,15 @@ func New() *Backend {
 	}
 }
 
+// NewInCluster also owns the installed Pod watch and engine Console session.
+func NewInCluster() *Backend {
+	backend := New()
+	backend.proxy.observer.source = inClusterPods
+	backend.proxy.observer.newClient = backend.proxy.newMountedClient
+	backend.proxy.observer.wait = waitFor
+	return backend
+}
+
 func (backend *Backend) Handler() http.Handler {
 	return backend.api.routes
 }
@@ -43,6 +52,7 @@ type cloudAPI struct {
 
 type consoleProxy struct {
 	expectedVersion string
+	observer        engineObserver
 }
 
 func (proxy *consoleProxy) newClient(address applicationclient.Address, policy applicationclient.NetworkPolicy) (*applicationclient.Client, error) {

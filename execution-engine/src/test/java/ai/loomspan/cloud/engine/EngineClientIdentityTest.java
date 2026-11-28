@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.availability.AvailabilityChangeEvent;
+import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
@@ -59,7 +61,7 @@ class EngineClientIdentityTest {
     private static final String INTERNAL = "/internal/v1/auth-probe";
     private static final String OBSERVABILITY = "/_loomspan/observability/v1";
     private static final String INSTANCE = OBSERVABILITY + "/instance";
-    private static final String ENGINE_SANS = "SAN=ip:127.0.0.1,dns:execution-engine.loomspan-engine.svc";
+    private static final String ENGINE_SANS = "SAN=ip:127.0.0.1,dns:localhost,dns:execution-engine.loomspan-engine.svc";
     private static final String MANAGEMENT_ID = EngineClientIdentityConfiguration.MANAGEMENT_CLIENT_IDENTITY;
     private static final String STORE_PASSWORD = "fixture-password";
     private static final char[] PASSWORD = STORE_PASSWORD.toCharArray();
@@ -72,6 +74,7 @@ class EngineClientIdentityTest {
     private Leaf wrongIdentity;
     private Leaf commonNameOnly;
     private Leaf untrusted;
+    private Leaf readiness;
     private Path serverCertificate;
     private Path serverKey;
     private URI base;
@@ -88,6 +91,8 @@ class EngineClientIdentityTest {
                 "SAN=uri:spiffe://loomspan-cloud/management/other");
         commonNameOnly = leaf(temporary, issuer, "common-name-only", MANAGEMENT_ID, "clientAuth", null);
         untrusted = leaf(temporary, anotherIssuer, "untrusted", "untrusted", "clientAuth", "SAN=uri:" + MANAGEMENT_ID);
+        readiness = leaf(temporary, issuer, "readiness", "readiness", "clientAuth",
+                "SAN=uri:" + EngineClientIdentityConfiguration.READINESS_CLIENT_IDENTITY);
         serverCertificate = Files.copy(server.pem(), temporary.resolve("mounted-tls.crt"));
         serverKey = temporary.resolve("mounted-tls.key");
         writeKey(serverKey, server.key());
@@ -97,9 +102,10 @@ class EngineClientIdentityTest {
                 "--LOOMSPAN_ENGINE_CERTIFICATE=" + serverCertificate.toUri(),
                 "--LOOMSPAN_ENGINE_PRIVATE_KEY=" + serverKey.toUri(),
                 "--LOOMSPAN_ENGINE_TRUST_CERTIFICATE=" + issuer.pem().toUri(),
-                "--LOOMSPAN_CONSOLE_API_KEY=" + KEY);
+                "--LOOMSPAN_CONSOLE_API_KEY=" + KEY,
+                "--loomspan.execution-trace.directory=" + temporary.resolve("traces"));
         int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
-        base = URI.create("https://127.0.0.1:" + port);
+        base = URI.create("https://localhost:" + port);
     }
 
     @AfterAll
@@ -159,6 +165,32 @@ class EngineClientIdentityTest {
             }
         }
         assertThat(probe.dispatches.get()).isEqualTo(before + 2);
+    }
+
+    @Test
+    void readinessLeafCanReadOnlyTheLocalSnapshot() throws Exception {
+        try (var local = client(readiness); var management = client(authorized)) {
+            var snapshot = get(local, INSTANCE, KEY);
+            assertThat(snapshot.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(snapshot.body()).get("namespaces"))
+                    .allMatch(namespace -> namespace.get("publicationVersion").isNull());
+            assertThat(get(local, INSTANCE, null).statusCode()).isEqualTo(401);
+            assertThat(get(local, INSTANCE, KEY + "incorrect").statusCode()).isEqualTo(401);
+            for (String path : List.of(INSTANCE + "?sample=true", OBSERVABILITY + "/active-executions",
+                    INTERNAL, "/forward-probe", "/")) {
+                assertThat(get(local, path, KEY).statusCode()).isEqualTo(403);
+            }
+            var post = HttpRequest.newBuilder(base.resolve(INSTANCE)).timeout(Duration.ofSeconds(5))
+                    .header(KEY_HEADER, KEY).POST(HttpRequest.BodyPublishers.noBody()).build();
+            assertThat(local.send(post, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+            AvailabilityChangeEvent.publish(context, ReadinessState.REFUSING_TRAFFIC);
+            try {
+                assertThat(get(local, INSTANCE, KEY).statusCode()).isEqualTo(403);
+                assertThat(get(management, INSTANCE, KEY).statusCode()).isEqualTo(200);
+            } finally {
+                AvailabilityChangeEvent.publish(context, ReadinessState.ACCEPTING_TRAFFIC);
+            }
+        }
     }
 
     @Test
@@ -244,6 +276,7 @@ class EngineClientIdentityTest {
             return new String[]{"--server.port=0", "--server.address=127.0.0.1", "--server.shutdown=immediate",
                     "--spring.main.banner-mode=off", "--LOOMSPAN_ENGINE_CERTIFICATE=" + serverPem.toUri(),
                     "--LOOMSPAN_ENGINE_PRIVATE_KEY=" + serverKey.toUri(),
+                    "--loomspan.execution-trace.directory=" + serverKey.getParent().resolve("traces"),
                     "--LOOMSPAN_ENGINE_TRUST_CERTIFICATE=" + issuer.pem().toUri(), "--LOOMSPAN_CONSOLE_API_KEY=" + KEY};
         }
     }
@@ -266,7 +299,7 @@ class EngineClientIdentityTest {
         var ssl = SSLContext.getInstance("TLS");
         ssl.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
         return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                .sslContext(ssl).connectTimeout(Duration.ofSeconds(5)).build();
+                .proxy(HttpClient.Builder.NO_PROXY).sslContext(ssl).connectTimeout(Duration.ofSeconds(5)).build();
     }
 
     private static Authority authority(Path temporary, String name) throws Exception {

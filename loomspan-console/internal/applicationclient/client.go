@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -31,6 +32,13 @@ type NetworkPolicy struct {
 	ResponseHeaderTimeout time.Duration
 	RequestTimeout        time.Duration
 	CABundlePEM           []byte
+	CloudTLS              *CloudTLS
+}
+
+// CloudTLS is the credential and identity from one installation projection.
+type CloudTLS struct {
+	ServerName  string
+	Certificate tls.Certificate
 }
 
 type Client struct {
@@ -39,6 +47,7 @@ type Client struct {
 	requestTimeout  time.Duration
 	http            *http.Client
 	transport       *http.Transport
+	cloud           bool
 }
 
 type Instance struct {
@@ -46,6 +55,7 @@ type Instance struct {
 	ConsoleCompatibilityVersion string
 	ObservedAt                  time.Time
 	LiveMonitoringAvailable     bool
+	Namespaces                  NamespacePublications
 }
 
 func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client, error) {
@@ -55,13 +65,27 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 	if policy.ConnectTimeout <= 0 || policy.ResponseHeaderTimeout <= 0 || policy.RequestTimeout <= 0 {
 		return nil, fmt.Errorf("application client timeouts must be positive")
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
+	var roots *x509.CertPool
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cloud := policy.CloudTLS; cloud != nil {
+		target, _ := url.Parse(address.String())
+		if address.Unencrypted() || net.ParseIP(target.Hostname()) == nil || cloud.ServerName == "" ||
+			net.ParseIP(cloud.ServerName) != nil || len(policy.CABundlePEM) == 0 ||
+			len(cloud.Certificate.Certificate) == 0 || cloud.Certificate.PrivateKey == nil {
+			return nil, fmt.Errorf("Cloud application TLS requires an HTTPS Pod IP, a DNS identity, an installation CA and a client certificate")
+		}
+		tlsConfig.ServerName = cloud.ServerName
+		tlsConfig.Certificates = []tls.Certificate{cloud.Certificate}
+	} else {
+		roots, _ = x509.SystemCertPool()
+	}
+	if roots == nil {
 		roots = x509.NewCertPool()
 	}
 	if len(policy.CABundlePEM) > 0 && !roots.AppendCertsFromPEM(policy.CABundlePEM) {
 		return nil, fmt.Errorf("application CA bundle contains no certificates")
 	}
+	tlsConfig.RootCAs = roots
 	transport := &http.Transport{
 		Proxy:                  nil,
 		DialContext:            (&net.Dialer{Timeout: policy.ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -74,7 +98,7 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 		ExpectContinueTimeout:  time.Second,
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: 64 * 1024,
-		TLSClientConfig:        &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:        tlsConfig,
 	}
 	httpClient := &http.Client{
 		Transport:     transport,
@@ -83,6 +107,7 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 	return &Client{
 		address: address, expectedVersion: expectedVersion,
 		requestTimeout: policy.RequestTimeout, http: httpClient, transport: transport,
+		cloud: policy.CloudTLS != nil,
 	}, nil
 }
 
@@ -101,6 +126,10 @@ func (client *Client) Get(parent context.Context, endpoint string, maxBytes int6
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, endpoint, nil)
 	if err != nil {
+		return nil, "", protocolFailure()
+	}
+	if client.cloud && (request.URL.Scheme != client.address.Scheme() ||
+		request.URL.Host != client.address.Authority() || request.URL.User != nil) {
 		return nil, "", protocolFailure()
 	}
 	request.Header.Set("Accept", "application/json")
@@ -214,22 +243,29 @@ func (client *Client) decodeInstance(headers []string, body []byte) (Instance, e
 		}
 	}
 	var wire struct {
-		InstanceID                  string    `json:"instanceId"`
-		ConsoleCompatibilityVersion string    `json:"consoleCompatibilityVersion"`
-		ObservedAt                  time.Time `json:"observedAt"`
-		LiveMonitoringAvailable     *bool     `json:"liveMonitoringAvailable"`
+		InstanceID                  string                `json:"instanceId"`
+		ConsoleCompatibilityVersion string                `json:"consoleCompatibilityVersion"`
+		ObservedAt                  time.Time             `json:"observedAt"`
+		LiveMonitoringAvailable     *bool                 `json:"liveMonitoringAvailable"`
+		Namespaces                  NamespacePublications `json:"namespaces"`
 	}
 	if err := decodeOne(body, &wire); err != nil || len(headers) != 1 ||
 		wire.InstanceID == "" || headers[0] != wire.InstanceID ||
-		wire.ObservedAt.IsZero() || wire.LiveMonitoringAvailable == nil {
+		wire.ObservedAt.IsZero() || wire.LiveMonitoringAvailable == nil || wire.Namespaces == nil {
 		return Instance{}, protocolFailure()
 	}
 	if _, err := parseUUID(wire.InstanceID); err != nil {
 		return Instance{}, protocolFailure()
 	}
+	for _, row := range wire.Namespaces {
+		if row.PublicationVersion != nil && strings.TrimSpace(*row.PublicationVersion) == "" {
+			return Instance{}, protocolFailure()
+		}
+	}
 	return Instance{
 		InstanceID: wire.InstanceID, ConsoleCompatibilityVersion: wire.ConsoleCompatibilityVersion,
 		ObservedAt: wire.ObservedAt, LiveMonitoringAvailable: *wire.LiveMonitoringAvailable,
+		Namespaces: wire.Namespaces,
 	}, nil
 }
 

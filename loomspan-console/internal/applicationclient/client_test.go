@@ -82,12 +82,49 @@ func TestClientConsumesCommittedInstanceFixtureOnlyAfterExactCompatibility(t *te
 	if instance.InstanceID != "11111111-1111-4111-8111-111111111111" || !instance.LiveMonitoringAvailable {
 		t.Fatalf("unexpected instance: %#v", instance)
 	}
+	if len(instance.Namespaces) != 3 || instance.Namespaces[0].PublicationVersion != nil ||
+		instance.Namespaces[1].GenerationID != "generation-empty" || *instance.Namespaces[1].PublicationVersion != "P7" ||
+		instance.Namespaces[1].TracePersistencePolicy != "ALWAYS" {
+		t.Fatal("pinned snapshot publication identity was lost")
+	}
 	value["consoleCompatibilityVersion"] = "0.1.0"
 	value["instanceId"] = 4
 	mismatch, _ := json.Marshal(value)
 	failure := serveFailure(t, mismatch, expected)
 	if failure.Kind != FailureIncompatible || failure.Observed != "0.1.0" {
 		t.Fatalf("unexpected mismatch: %#v", failure)
+	}
+}
+
+func TestInstancePreservesNamespacePublicationIdentity(t *testing.T) {
+	const jvm = "11111111-1111-4111-8111-111111111111"
+	const validRow = `{"namespace":"sales","generationId":"opaque generation","publicationVersion":"P7:opaque","tracePersistencePolicy":"ONERROR"}`
+	const field = `,"namespaces":[]`
+	client := &Client{expectedVersion: "locked"}
+	decode := func(namespaces string) (Instance, error) {
+		return client.decodeInstance([]string{jvm}, []byte(strings.Replace(string(validInstanceBody("locked")), field, namespaces, 1)))
+	}
+	snapshot, err := decode(`,"namespaces":[` + validRow + `]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := snapshot.Namespaces[0]
+	if row.Namespace != "sales" || row.GenerationID != "opaque generation" || *row.PublicationVersion != "P7:opaque" ||
+		row.TracePersistencePolicy != "ONERROR" {
+		t.Fatal("snapshot discarded opaque publication fields")
+	}
+	for _, invalid := range []string{
+		"", `,"namespaces":null`, `,"namespaces":{}`, `,"namespaces":[null]`,
+		`,"namespaces":[` + validRow + "," + validRow + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `"publicationVersion":"P7:opaque",`, "", 1) + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `"P7:opaque"`, `42`, 1) + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `"P7:opaque"`, `" "`, 1) + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `"opaque generation"`, "null", 1) + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `"ONERROR"`, `"UNKNOWN"`, 1) + "]",
+	} {
+		if _, err := decode(invalid); err == nil {
+			t.Fatalf("invalid namespaces accepted: %s", invalid)
+		}
 	}
 }
 
@@ -277,5 +314,5 @@ func serveFailure(t *testing.T, body []byte, expected string) *Failure {
 }
 
 func validInstanceBody(version string) []byte {
-	return []byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"` + version + `","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`)
+	return []byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"` + version + `","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`)
 }

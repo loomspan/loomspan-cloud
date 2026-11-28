@@ -1,8 +1,10 @@
 package ai.loomspan.cloud.engine;
 
 import ai.loomspan.api.SkillException;
+import ai.loomspan.api.SkillAccessDeniedException;
 import ai.loomspan.api.SkillExecutionView;
 import ai.loomspan.api.SkillExecutor;
+import ai.loomspan.api.SkillInvocationResult;
 import ai.loomspan.api.SkillTemplate;
 import ai.loomspan.api.extensions.v1.SkillExecutorInvocation;
 import ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration.MilestoneExecutor;
@@ -42,12 +44,15 @@ class InvocationControllerTest {
     }
 
     @Test
-    void originalPackReturnsFirstPing() throws Exception {
+    void viewsOffReturnsFrameworkSessionIdentity() throws Exception {
         try (var engine = new InvocationTestEngine(tls)) {
             engine.publishLeaf("first");
             var response = engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", CALLER, false));
             assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-            assertThat(JSON.readTree(response.body())).isEqualTo(JSON.readTree("{\"result\":\"first/ping\"}"));
+            var body = JSON.readTree(response.body());
+            assertThat(body.path("result").stringValue()).isEqualTo("first/ping");
+            assertThat(body.path("sessionId").stringValue()).isNotBlank();
+            assertThat(body.has("executionView")).isFalse();
         }
     }
 
@@ -66,6 +71,7 @@ class InvocationControllerTest {
                 assertThat(response.headers().firstValue("Content-Type")).hasValueSatisfying(
                         contentType -> assertThat(contentType).startsWith("application/json"));
                 assertThat(JSON.readTree(response.body()).has("debug")).isTrue();
+                assertThat(JSON.readTree(response.body()).has("sessionId")).isFalse();
             }
             assertThat(engine.invoke(invocation(SKILL, "{}", CALLER, false) + " {}").statusCode()).isEqualTo(400);
             assertThat(engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", CALLER, false)).statusCode())
@@ -77,7 +83,7 @@ class InvocationControllerTest {
                 assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
                 var body = JSON.readTree(response.body());
                 assertThat(body.get("result").stringValue()).isEqualTo("restricted/ping");
-                assertThat(body.at("/executionView/sessionId").stringValue()).isNotBlank();
+                assertThat(body.path("sessionId").stringValue()).isEqualTo(body.at("/executionView/sessionId").stringValue()).isNotBlank();
                 assertThat(body.at("/executionView/events").size()).isPositive();
             }
             var caller = CALLER.replace("[]", "[\"reviewer\"]");
@@ -88,9 +94,11 @@ class InvocationControllerTest {
             assertThat(failed.path("debug").stringValue()).contains("SkillException", "Caused by:",
                     "Milestone executor received fail");
             assertThat(failed.at("/executionView/events").size()).isPositive();
+            assertThat(failed.path("sessionId").stringValue()).isEqualTo(failed.at("/executionView/sessionId").stringValue()).isNotBlank();
             var noObserver = JSON.readTree(engine.invoke(invocation(SKILL, "{\"text\":\"fail\"}", caller, false)).body());
             assertThat(noObserver.path("message")).isEqualTo(failed.path("message"));
             assertThat(noObserver.has("executionView")).isFalse();
+            assertThat(noObserver.path("sessionId").stringValue()).isNotBlank();
 
             var invalid = engine.invoke(invocation(SKILL, "{}", caller, true));
             assertThat(invalid.statusCode()).as(invalid.body()).isEqualTo(400);
@@ -110,13 +118,17 @@ class InvocationControllerTest {
             assertThat(JSON.readTree(provider.body()).path("debug").stringValue()).contains("503", "Provider unavailable");
             var encoded = engine.invoke(invocation("probe", "{\"text\":\"json\"}", CALLER, false));
             assertThat(encoded.statusCode()).isEqualTo(200);
-            assertThat(JSON.readTree(encoded.body()).get("result").stringValue()).isEqualTo("{\"inner\":true}");
+            var body = JSON.readTree(encoded.body());
+            assertThat(body.get("result").stringValue()).isEqualTo("  {\"inner\":true}  ");
+            assertThat(body.path("sessionId").stringValue()).isNotBlank();
+            assertThat(body.has("executionView")).isFalse();
             var gates = engine.context.getBean(ProbeExecutor.class);
             try (var transit = engine.sendInTransit(invocation("probe", "{\"text\":\"hold\"}", CALLER, true))) {
                 engine.context.getBean(FrameworkExecutionLifecycle.class).closeAdmission();
                 var dropped = transit.deliver();
                 assertThat(dropped.statusCode()).as(dropped.body()).isEqualTo(503);
                 assertThat(JSON.readTree(dropped.body()).path("executionView").isNull()).isTrue();
+                assertThat(JSON.readTree(dropped.body()).has("sessionId")).isFalse();
                 assertThat(gates.entered.getCount()).isEqualTo(1);
             }
         }
@@ -163,20 +175,28 @@ class InvocationControllerTest {
             assertThat(auth.getPrincipal()).isEqualTo(new InvocationService.InvocationPrincipal(caller.issuer(), caller.subject()));
             assertThat(auth.getAuthorities()).extracting(org.springframework.security.core.GrantedAuthority::getAuthority)
                     .containsExactlyInAnyOrder("ROLE_reader", "ROLE_owner");
-        }, view);
+        }, view, new SkillException("fixture failure", null, null, "failure-session"));
         var service = new InvocationService(template, new StaticListableBeanFactory(Map.of("strategy", strategy))
                 .getBeanProvider(SecurityContextHolderStrategy.class));
         var before = strategy.getContext();
         strategy.setContext(prior);
         try {
-            assertThat(service.invoke("exact", "local", input, caller, false).result()).isEqualTo("{\"inner\":true}");
+            var result = service.invoke("exact", "local", input, caller, false);
+            assertThat(result.result()).isEqualTo("{\"inner\":true}");
+            assertThat(result.sessionId()).isEqualTo("fixture-session");
             assertThat(strategy.getContext()).isSameAs(prior);
             var failure = service.invoke("exact", "local", input, caller, true);
             assertThat(failure.view()).isSameAs(view);
             assertThat(failure.failure()).hasMessage("fixture failure");
+            assertThat(failure.sessionId()).isEqualTo("failure-session");
             assertThat(strategy.getContext()).isSameAs(prior);
             assertThat(template.withoutObserver).isEqualTo(1);
             assertThat(template.withObserver).isEqualTo(1);
+            var denied = new SkillAccessDeniedException("fixture denied", null, "denied-session");
+            var denyService = new InvocationService(new RecordingTemplate(() -> {}, view, denied),
+                    new StaticListableBeanFactory(Map.of("strategy", strategy))
+                            .getBeanProvider(SecurityContextHolderStrategy.class));
+            assertThat(denyService.invoke("exact", "local", input, caller, true).sessionId()).isEqualTo("denied-session");
         } finally {
             strategy.setContext(before);
         }
@@ -185,42 +205,44 @@ class InvocationControllerTest {
     private static final class RecordingTemplate implements SkillTemplate {
         private final Runnable inspect;
         private final SkillExecutionView view;
+        private final RuntimeException failure;
         private int withObserver;
         private int withoutObserver;
 
-        private RecordingTemplate(Runnable inspect, SkillExecutionView view) {
+        private RecordingTemplate(Runnable inspect, SkillExecutionView view, RuntimeException failure) {
             this.inspect = inspect;
             this.view = view;
+            this.failure = failure;
         }
 
         @Override
-        public String invoke(String namespace, String skill, Map<String, Object> input) {
+        public SkillInvocationResult invoke(String namespace, String skill, Map<String, Object> input) {
             assertThat(namespace).isEqualTo("exact");
             assertThat(skill).isEqualTo("local");
             assertThat(input).containsExactlyEntriesOf(Map.of("text", "ping"));
             inspect.run();
             withoutObserver++;
-            return "{\"inner\":true}";
+            return new SkillInvocationResult("{\"inner\":true}", "fixture-session");
         }
 
         @Override
-        public String invoke(String namespace, String skill, Map<String, Object> input, Consumer<SkillExecutionView> observer) {
+        public SkillInvocationResult invoke(String namespace, String skill, Map<String, Object> input, Consumer<SkillExecutionView> observer) {
             assertThat(namespace).isEqualTo("exact");
             assertThat(skill).isEqualTo("local");
             assertThat(input).containsExactlyEntriesOf(Map.of("text", "ping"));
             inspect.run();
             withObserver++;
             observer.accept(view);
-            throw new IllegalStateException("fixture failure");
+            throw failure;
         }
 
         @Override
-        public String invoke(String namespace, String skill, Object input) {
+        public SkillInvocationResult invoke(String namespace, String skill, Object input) {
             throw new AssertionError("Unexpected object overload");
         }
 
         @Override
-        public String invoke(String namespace, String skill, Object input, Consumer<SkillExecutionView> observer) {
+        public SkillInvocationResult invoke(String namespace, String skill, Object input, Consumer<SkillExecutionView> observer) {
             throw new AssertionError("Unexpected object overload");
         }
 
@@ -274,7 +296,7 @@ class InvocationControllerTest {
                         "Provider unavailable");
             }
             if ("json".equals(text)) {
-                return "{\"inner\":true}";
+                return "  {\"inner\":true}  ";
             }
             if ("decimal".equals(text)) {
                 return invocation.input().get("amount").toString();

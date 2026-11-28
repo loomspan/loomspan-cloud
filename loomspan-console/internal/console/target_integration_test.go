@@ -29,7 +29,7 @@ func TestApplicationCredentialNeverAppearsOutsideSelectedRequestHeader(t *testin
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		received = append(received, request.Header.Values(applicationclient.APIKeyHeader)...)
 		response.Header().Set(applicationclient.InstanceIDHeader, "11111111-1111-4111-8111-111111111111")
-		_, _ = response.Write([]byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`))
+		_, _ = response.Write([]byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`))
 	}))
 	defer server.Close()
 	policy := applicationclient.NetworkPolicy{
@@ -100,7 +100,7 @@ func (r *scopeOwnerRecorder) InvalidateTargetScope(previous target.ScopeID, canc
 func TestTargetContextNotifiesScopeOwnersOnActivationAndRotation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set(applicationclient.InstanceIDHeader, "11111111-1111-4111-8111-111111111111")
-		_, _ = response.Write([]byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`))
+		_, _ = response.Write([]byte(`{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`))
 	}))
 	defer server.Close()
 	policy := applicationclient.NetworkPolicy{
@@ -135,7 +135,7 @@ func TestTargetContextNotifiesScopeOwnersOnActivationAndRotation(t *testing.T) {
 	// Rotate by re-selecting with a different instance.
 	server2 := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set(applicationclient.InstanceIDHeader, "22222222-2222-4222-8222-222222222222")
-		_, _ = response.Write([]byte(`{"instanceId":"22222222-2222-4222-8222-222222222222","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`))
+		_, _ = response.Write([]byte(`{"instanceId":"22222222-2222-4222-8222-222222222222","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`))
 	}))
 	defer server2.Close()
 	if err := targetContext.Select(server2.URL); err != nil {

@@ -48,7 +48,7 @@ func setupTargetWithOwner(t *testing.T, sse string, owner target.ScopeOwner) (*t
 		}
 		response.Header().Set(applicationclient.InstanceIDHeader, testInstanceID)
 		response.Header().Set("Content-Type", "application/json")
-		_, _ = response.Write([]byte(`{"instanceId":"` + testInstanceID + `","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`))
+		_, _ = response.Write([]byte(`{"instanceId":"` + testInstanceID + `","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`))
 	}))
 	address, _ := applicationclient.NormalizeAddress(server.URL)
 	client, _ := applicationclient.New(address, testPolicy(), "1.0.0-beta.10-SNAPSHOT")
@@ -136,7 +136,7 @@ func TestServiceRebaselinesAndReconnectsAfterStaleCursor(t *testing.T) {
 		}
 		response.Header().Set(applicationclient.InstanceIDHeader, testInstanceID)
 		response.Header().Set("Content-Type", "application/json")
-		_, _ = response.Write([]byte(`{"instanceId":"` + testInstanceID + `","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true}`))
+		_, _ = response.Write([]byte(`{"instanceId":"` + testInstanceID + `","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"namespaces":[]}`))
 	}))
 	defer server.Close()
 	ctx, cancel := context.WithCancel(context.Background())

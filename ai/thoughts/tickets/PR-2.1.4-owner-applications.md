@@ -45,6 +45,8 @@ Use [PR 2.1.1](PR-2.1.1-console-home.md) and [PR 2.1.2](PR-2.1.2-backend-readine
 
 ## Pipeline notes
 
+The [PR 2.1.3 deployment handoff](../implementation/PR-2.1.3-engine-observation.md#pending-designated-environment-verification) lists the deferred live commands and prerequisites, including the inherited PR 2.1.2 TLS-dependent checks. Keep each check open and record its actual result when the developer designates the fixture and its prerequisites are available.
+
 At pickup, read the prerequisite tickets’ implementation handoffs and check this ticket for incoming notes. If a check carries over, record its command, observed failure, reason and receiving ticket in the existing implementation artifact. Link that artifact under the receiving ticket’s Pipeline notes so a fresh context can find it. The recipient reruns the check and records the result.
 
 The developer commits between tickets locally. Use the current checkout and its local history as the integration baseline; no push, remote PR, or merge is required between tickets. An intermediate build may be broken where integration belongs to a later Phase 1 ticket. Exercise the checks that can run now. In the handoff, record the affected build or check, the cause, and which ticket will complete and verify it. Skip temporary compatibility code whose only purpose would be to make this checkpoint build.

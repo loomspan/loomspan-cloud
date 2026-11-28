@@ -46,6 +46,24 @@ type ActivityStream struct {
 	mu            sync.Mutex
 }
 
+// ActivityCursor reads the current baseline for a new stream on the observed JVM.
+func (client *Client) ActivityCursor(ctx context.Context, instanceID string, credential Credential) (string, error) {
+	body, actual, err := client.Get(ctx, client.address.ActiveExecutionsEndpoint()+"?pageSize=1", maxSSEDataBytes, credential)
+	if actual != "" && actual != instanceID {
+		return "", &InstanceMismatch{Actual: actual}
+	}
+	if err != nil {
+		return "", err
+	}
+	var wire struct {
+		ResumeCursor string `json:"resumeCursor"`
+	}
+	if err := decodeOne(body, &wire); err != nil || !validActivityCursor(wire.ResumeCursor) {
+		return "", protocolFailure()
+	}
+	return wire.ResumeCursor, nil
+}
+
 func (client *Client) OpenActivity(parent context.Context, instanceID, afterCursor string, credential Credential) (streamResult *ActivityStream, result error) {
 	defer func() {
 		if result != nil {
@@ -323,11 +341,15 @@ func validateHandshakeData(instanceID, afterCursor string, data []byte) error {
 	if err != nil || observedAt.IsZero() {
 		return protocolFailure()
 	}
-	cursor, err := strconv.ParseUint(handshake.AfterCursor, 10, 64)
-	if err != nil || strconv.FormatUint(cursor, 10) != handshake.AfterCursor {
+	if !validActivityCursor(handshake.AfterCursor) {
 		return protocolFailure()
 	}
 	return nil
+}
+
+func validActivityCursor(value string) bool {
+	cursor, err := strconv.ParseUint(value, 10, 64)
+	return err == nil && strconv.FormatUint(cursor, 10) == value
 }
 
 func validateActivityData(instanceID, id string, data []byte) error {

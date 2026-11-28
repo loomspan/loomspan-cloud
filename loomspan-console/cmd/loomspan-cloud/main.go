@@ -25,20 +25,16 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, cloudbackend.StartupDependencies{}); err != nil {
+	if err := run(ctx, cloudbackend.NewInCluster(), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, cloudbackend.StartupDependencies{}); err != nil {
 		slog.Error("Full Cloud server stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, address, configPath string, deps cloudbackend.StartupDependencies) error {
+func run(ctx context.Context, backend *cloudbackend.Backend, address, configPath string, deps cloudbackend.StartupDependencies) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("open Full Cloud listener: %w", err)
 	}
-	return serve(ctx, listener, configPath, deps)
-}
-
-func serve(ctx context.Context, listener net.Listener, configPath string, deps cloudbackend.StartupDependencies) error {
-	return cloudbackend.New().Serve(ctx, listener, configPath, slog.Default(), deps)
+	return backend.Serve(ctx, listener, configPath, slog.Default(), deps)
 }
