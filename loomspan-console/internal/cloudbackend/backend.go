@@ -30,6 +30,8 @@ func New() *Backend {
 	}
 	backend.api.routes.HandleFunc("POST "+createApplicationPath, backend.createApplication)
 	backend.api.routes.HandleFunc("POST "+stageApplicationPath, backend.stageApplication)
+	backend.api.routes.HandleFunc("POST "+publishApplicationPath, backend.publishApplication)
+	backend.api.routes.HandleFunc("GET "+publicationRequestPath, backend.publicationRequest)
 	return backend
 }
 

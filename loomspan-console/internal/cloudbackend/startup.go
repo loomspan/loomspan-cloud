@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudauth"
 	"github.com/loomspan/loomspan-cloud/loomspan-console/internal/cloudconfig"
 	"github.com/pressly/goose/v3"
@@ -24,6 +25,7 @@ type RuntimeState struct {
 	Verifier     *cloudauth.Verifier
 	Applications *ApplicationOperations
 	staging      *stagingOperations
+	publications *publicationOperations
 	logger       *slog.Logger
 }
 
@@ -49,6 +51,7 @@ type startupLoop struct {
 	logger    *slog.Logger
 	deps      StartupDependencies
 	placement func() (EngineTarget, bool, bool)
+	refresh   func(context.Context, EngineIdentity) (applicationclient.Instance, error)
 }
 
 const configPollInterval = 2 * time.Second
@@ -87,6 +90,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		packRoot = cloudconfig.PackRoot
 	}
 	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.logger)
+	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.refresh, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)
 	for loop.deps.Wait(ctx, configPollInterval) {

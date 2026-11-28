@@ -8,11 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
+	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // PublicationDeadline applies independently to each outbound Validate and Install exchange.
@@ -130,6 +135,96 @@ func (client *Client) Validate(ctx context.Context, namespace string, data []byt
 func publicationRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	requestCtx, cancel := context.WithTimeout(ctx, PublicationDeadline)
 	return context.WithValue(requestCtx, publicationContextKey{}, requestCtx), cancel
+}
+
+type InstallDisposition uint8
+
+const (
+	InstallUnsent InstallDisposition = iota
+	InstallAcknowledged
+	InstallRejected
+	InstallAmbiguous
+)
+
+type InstallResult struct {
+	Disposition InstallDisposition
+	Status      int
+	Message     string
+	ObservedAt  time.Time
+}
+
+type installMetadata struct {
+	Namespace          string            `json:"namespace"`
+	PublicationVersion string            `json:"publicationVersion"`
+	RuntimeSettings    RuntimeSettings   `json:"runtimeSettings"`
+	VariableValues     map[string]string `json:"variableValues"`
+}
+
+// Install sends exactly one request on a fresh authenticated connection.
+func (client *Client) Install(ctx context.Context, namespace, version string, data []byte,
+	settings RuntimeSettings, values map[string]string,
+) InstallResult {
+	if client.publicationHTTP == nil {
+		return InstallResult{Disposition: InstallUnsent}
+	}
+	if values == nil {
+		values = map[string]string{}
+	}
+	payload, contentType, err := publicationBody(data, installMetadata{namespace, version, settings, values})
+	if err != nil {
+		return InstallResult{Disposition: InstallUnsent}
+	}
+	transport := publicationTransport(client.transport)
+	transport.DisableKeepAlives = true
+	transport.ForceAttemptHTTP2 = false
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	defer transport.CloseIdleConnections()
+
+	requestCtx, cancel := publicationRequestContext(ctx)
+	defer cancel()
+	var handedOff atomic.Bool
+	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { handedOff.Store(true) }}
+	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(requestCtx, trace), http.MethodPost,
+		client.address.String()+"/internal/v1/publish", payload)
+	if err != nil {
+		return InstallResult{Disposition: InstallUnsent}
+	}
+	request.GetBody = nil
+	request.Header.Set("Content-Type", contentType)
+	request.Header.Set("Accept", "text/plain")
+	httpClient := &http.Client{Transport: transport, CheckRedirect: client.publicationHTTP.CheckRedirect}
+	ambiguous := func() InstallResult {
+		observedAt := time.Now()
+		if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+			observedAt, _ = requestCtx.Deadline()
+		}
+		return InstallResult{Disposition: InstallAmbiguous, ObservedAt: observedAt}
+	}
+	response, err := httpClient.Do(request)
+	if err != nil {
+		if !handedOff.Load() {
+			return InstallResult{Disposition: InstallUnsent}
+		}
+		return ambiguous()
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNoContent {
+		return InstallResult{Disposition: InstallAcknowledged, ObservedAt: time.Now()}
+	}
+	mediaType, parameters, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	charset := parameters["charset"]
+	encoding := response.Header.Get("Content-Encoding")
+	if response.StatusCode < 400 || response.StatusCode > 599 || err != nil || mediaType != "text/plain" ||
+		(charset != "" && !strings.EqualFold(charset, "utf-8")) || (encoding != "" && !strings.EqualFold(encoding, "identity")) {
+		return ambiguous()
+	}
+	data, err = io.ReadAll(response.Body)
+	if err != nil || !utf8.Valid(data) {
+		return ambiguous()
+	}
+	return InstallResult{Disposition: InstallRejected, Status: response.StatusCode, Message: string(data)}
 }
 
 func publicationBody(data []byte, metadata any) (*bytes.Buffer, string, error) {

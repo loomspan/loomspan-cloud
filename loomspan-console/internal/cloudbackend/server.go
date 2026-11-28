@@ -21,7 +21,10 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	defer cancel()
 	var workers sync.WaitGroup
 	workers.Go(func() {
-		startupLoop{path: configPath, logger: logger, deps: dependencies, placement: backend.publicationTarget}.run(ctx, &backend.runtime)
+		startupLoop{
+			path: configPath, logger: logger, deps: dependencies,
+			placement: backend.publicationTarget, refresh: backend.RefreshEngine,
+		}.run(ctx, &backend.runtime)
 	})
 	if observer := &backend.proxy.observer; observer.source != nil {
 		workers.Go(func() { observer.run(ctx, logger) })
@@ -55,6 +58,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	var closeErr error
 	if state := backend.runtime.Swap(nil); state != nil {
 		state.staging.waitForShutdown()
+		state.publications.waitForShutdown()
 		closeErr = state.DB.Close()
 	}
 	return errors.Join(serveErr, shutdownErr, closeErr)
@@ -77,7 +81,9 @@ func (backend *Backend) servingHandler() http.Handler {
 		}
 		if !ready {
 			_, pattern := backend.api.routes.Handler(request)
-			if pattern != "POST "+createApplicationPath && pattern != "POST "+stageApplicationPath {
+			switch pattern {
+			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + publishApplicationPath, "GET " + publicationRequestPath:
+			default:
 				http.Error(writer, "service unavailable", http.StatusServiceUnavailable)
 				return
 			}

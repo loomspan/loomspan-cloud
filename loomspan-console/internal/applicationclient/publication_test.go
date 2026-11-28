@@ -14,11 +14,166 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestInstallPublicationWire(t *testing.T) {
+	const dns = "execution-engine.loomspan-engine.svc"
+	const managementURI = "spiffe://loomspan-cloud/management/backend"
+	const diagnostic = "  Échec\x00\r\n original\t\n"
+	pack := []byte("PK\x03\x04 original ZIP\x00binary\xff")
+	settings := RuntimeSettings{
+		Session:        SessionSettings{"60s", 32, AttachmentSettings{"20971520B"}, RuntimeQuotas{64, 128, 32, 64, 192, 200000}},
+		ExecutionTrace: TraceSettings{"ALWAYS"},
+	}
+	ca := newCloudTestAuthority(t, 220)
+	certificate := ca.issue(t, 221, x509.ExtKeyUsageServerAuth, dns, "")
+	management := ca.issue(t, 222, x509.ExtKeyUsageClientAuth, "", managementURI)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.certificate)
+	var requests, redirected atomic.Int32
+	var mode atomic.Value
+	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-target" {
+			redirected.Add(1)
+			return
+		}
+		requests.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/internal/v1/publish" || r.ProtoMajor != 1 ||
+			r.TLS.ServerName != dns || len(r.TLS.PeerCertificates) == 0 ||
+			len(r.TLS.PeerCertificates[0].URIs) != 1 || r.TLS.PeerCertificates[0].URIs[0].String() != managementURI ||
+			r.Header.Get(APIKeyHeader) != "" {
+			t.Errorf("Install management boundary got %s %s %s SNI %q with %d certificates", r.Method, r.URL.Path, r.Proto,
+				r.TLS.ServerName, len(r.TLS.PeerCertificates))
+		}
+		drop := func() {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			} else {
+				t.Error(err)
+			}
+		}
+		if mode.Load() == "partial upload" {
+			_, _ = io.CopyN(io.Discard, r.Body, 10)
+			drop()
+			return
+		}
+		if err := r.ParseMultipartForm(2 << 20); err != nil {
+			t.Error(err)
+			return
+		}
+		file, header, err := r.FormFile("pack")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		if err != nil || !bytes.Equal(pack, data) || header.Header.Get("Content-Type") != "application/zip" || header.Filename != "pack.zip" {
+			t.Errorf("Install changed ZIP bytes or part metadata: %v", err)
+		}
+		var got installMetadata
+		if err := json.Unmarshal([]byte(r.FormValue("metadata")), &got); err != nil ||
+			got.Namespace != "u1-sales" || got.PublicationVersion != "version" || got.RuntimeSettings != settings ||
+			got.VariableValues == nil || len(got.VariableValues) != 0 {
+			t.Errorf("Install metadata = %+v, %v", got, err)
+		}
+		switch mode.Load() {
+		case "ack":
+			w.WriteHeader(http.StatusNoContent)
+		case "rejection":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			fmt.Fprint(w, diagnostic)
+		case "empty rejection":
+			w.Header().Set("Content-Type", "text/plain;charset=UTF-8")
+			w.WriteHeader(http.StatusForbidden)
+		case "drop":
+			drop()
+		case "partial diagnostic":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Length", strconv.Itoa(len(diagnostic)+5))
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, diagnostic)
+		case "noncontract status":
+			w.WriteHeader(http.StatusOK)
+		case "noncontract body":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"unexpected"}`)
+		case "bad UTF-8":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "\xff")
+		case "redirect":
+			w.Header().Set("Location", "/redirect-target")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		}
+	}))
+	peer.TLS = &tls.Config{
+		Certificates: []tls.Certificate{certificate}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert,
+	}
+	peer.StartTLS()
+	t.Cleanup(peer.Close)
+	clientAt := func(address, server string) *Client {
+		t.Helper()
+		normalized, err := NormalizeAddress(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := testPolicy()
+		policy.CABundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.certificate.Raw})
+		policy.CloudTLS = &CloudTLS{ServerName: server, Certificate: management}
+		client, err := New(normalized, policy, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		return client
+	}
+	client := clientAt(peer.URL, dns)
+	for _, tc := range []struct {
+		mode        string
+		disposition InstallDisposition
+		status      int
+		message     string
+	}{
+		{"ack", InstallAcknowledged, 0, ""},
+		{"rejection", InstallRejected, 422, diagnostic},
+		{"empty rejection", InstallRejected, 403, ""},
+		{"drop", InstallAmbiguous, 0, ""},
+		{"partial upload", InstallAmbiguous, 0, ""},
+		{"partial diagnostic", InstallAmbiguous, 0, ""},
+		{"noncontract status", InstallAmbiguous, 0, ""},
+		{"noncontract body", InstallAmbiguous, 0, ""},
+		{"bad UTF-8", InstallAmbiguous, 0, ""},
+		{"redirect", InstallAmbiguous, 0, ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			mode.Store(tc.mode)
+			before := requests.Load()
+			got := client.Install(t.Context(), "u1-sales", "version", pack, settings, map[string]string{})
+			if got.Disposition != tc.disposition || got.Status != tc.status || got.Message != tc.message ||
+				requests.Load()-before != 1 || redirected.Load() != 0 {
+				t.Fatalf("Install = %+v, sends %d, redirect calls %d", got, requests.Load()-before, redirected.Load())
+			}
+		})
+	}
+	before := requests.Load()
+	untrusted := clientAt(peer.URL, "wrong.fixture.test")
+	if got := untrusted.Install(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != InstallUnsent || requests.Load() != before {
+		t.Fatalf("unverified SNI connected or dispatched Install: %+v", got)
+	}
+	peer.Close()
+	if got := client.Install(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != InstallUnsent || requests.Load() != before {
+		t.Fatalf("refused connection dispatched Install: %+v", got)
+	}
+}
 
 func TestValidateCancelsPendingTLSHandshake(t *testing.T) {
 	const dns = "execution-engine.loomspan-engine.svc"

@@ -69,7 +69,7 @@ func lockOwnedApplication(ctx context.Context, tx *sql.Tx, namespace, actor stri
 
 func lookupStagedRevision(ctx context.Context, query stagingQuery, key revisionKey) (stagedRevision, error) {
 	revision := stagedRevision{Namespace: key.namespace, ID: key.id}
-	var digest string
+	var digest storedDigest
 	var report []byte
 	err := query.QueryRowContext(ctx, "SELECT digest, format_version, staged_by, staged_at, completed_report, checked_at"+
 		" FROM cloud_staged_revisions WHERE namespace = $1 AND revision_id = $2", key.namespace, key.id).
@@ -77,12 +77,23 @@ func lookupStagedRevision(ctx context.Context, query stagingQuery, key revisionK
 	if err != nil {
 		return stagedRevision{}, err
 	}
-	n, err := hex.Decode(revision.Digest[:], []byte(digest))
-	if err != nil || n != len(revision.Digest) {
-		return stagedRevision{}, errors.New("invalid stored pack digest")
-	}
+	revision.Digest = [sha256.Size]byte(digest)
 	revision.Report, err = decodeSavedValidation(report)
 	return revision, err
+}
+
+type storedDigest [sha256.Size]byte
+
+func (digest *storedDigest) Scan(source any) error {
+	value, ok := source.(string)
+	if !ok {
+		return errors.New("invalid stored pack digest type")
+	}
+	n, err := hex.Decode(digest[:], []byte(value))
+	if err != nil || n != len(digest) {
+		return errors.New("invalid stored pack digest")
+	}
+	return nil
 }
 
 func decodeSavedValidation(raw []byte) (*CompletedValidation, error) {

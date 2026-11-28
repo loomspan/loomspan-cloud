@@ -34,7 +34,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 55*time.Second)
 	defer cancel()
 	isolate := postgresIsolate(t, ctx, postgresFixtureSettings(t))
-	t.Run("upgrade a v2 app and retain publication", func(t *testing.T) {
+	t.Run("upgrade a v2 app", func(t *testing.T) {
 		db := openFixture(t, ctx, isolate(t, "stage_upgrade"))
 		defer db.Close()
 		prior := fstest.MapFS{}
@@ -49,12 +49,12 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
-		sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug, current_publication) VALUES ($1,1,'sales','serving')", stageNamespace)
+		sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 		if err := migratePostgres(ctx, db); err != nil {
 			t.Fatal(err)
 		}
 		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, stageNamespace)
-		if err != nil || app.CurrentPublication == nil || *app.CurrentPublication != "serving" || app.CurrentStagedRevision != nil {
+		if err != nil || app.CurrentPublication != nil || app.CurrentStagedRevision != nil {
 			t.Fatalf("upgraded application = %+v, %v", app, err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id = 3 AND is_applied", 1)
@@ -125,7 +125,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 		bearer := issuer.bearer(t, testissuer.OwnerEmail)
 		namespace := createStageApplication(t, ctx, base, bearer, "sales")
 		otherNamespace := createStageApplication(t, ctx, base, bearer, "other")
-		sqlExec(t, db, "UPDATE cloud_applications SET current_publication='serving', trace_persistence='ALWAYS' WHERE namespace=$1", namespace)
+		sqlExec(t, db, "UPDATE cloud_applications SET trace_persistence='ALWAYS' WHERE namespace=$1", namespace)
 		data := func(label string) []byte {
 			return stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label})
 		}
@@ -157,6 +157,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			revisionA.CheckedAt != nil || currentStage(t, db, namespace) != keyA.id || engineCalls.Load() != 0 {
 			t.Fatalf("offline durable revision = %+v, %v", revisionA, err)
 		}
+		seedConfirmedPublication(t, db, namespace, keyA.id, "serving")
 		retained, err := (packStore{root}).read(namespace, revisionA.Digest)
 		if err != nil || !bytes.Equal(retained, packA) {
 			t.Fatalf("selected verified ZIP read differs from original: %v", err)

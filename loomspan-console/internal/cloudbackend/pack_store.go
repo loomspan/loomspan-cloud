@@ -17,6 +17,8 @@ import (
 
 type packStore struct{ root string }
 
+var errPackMissing = errors.New("retained pack is missing")
+
 // openNamespace returns confined handles; an archive member name never reaches the filesystem.
 func (store packStore) openNamespace(namespace string, create bool) (*os.Root, *os.Root, error) {
 	if !cloudidentity.ValidApplicationNamespace(namespace) {
@@ -35,6 +37,9 @@ func (store packStore) openNamespace(namespace string, create bool) (*os.Root, *
 	info, err := packs.Lstat(namespace)
 	if err != nil {
 		packs.Close()
+		if !create && errors.Is(err, os.ErrNotExist) {
+			return nil, nil, errors.Join(errPackMissing, err)
+		}
 		return nil, nil, err
 	}
 	if !info.IsDir() {
@@ -66,7 +71,11 @@ func (store packStore) read(namespace string, digest [sha256.Size]byte) ([]byte,
 	}
 	defer packs.Close()
 	defer app.Close()
-	return readStoredPack(app, packFilename(digest), digest)
+	data, err := readStoredPack(app, packFilename(digest), digest)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(errPackMissing, err)
+	}
+	return data, err
 }
 
 func packFilename(digest [sha256.Size]byte) string { return hex.EncodeToString(digest[:]) + ".zip" }

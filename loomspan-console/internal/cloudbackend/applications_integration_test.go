@@ -192,8 +192,10 @@ func TestPostgresOwnerApplicationsIntegration(t *testing.T) {
 		}
 	}
 	seeded := time.Unix(1_600_000_000, 0).UTC()
+	exec("INSERT INTO cloud_staged_revisions (namespace, revision_id, digest, format_version, staged_by) VALUES ($1,'fixture-revision',repeat('a',64),1,$2)", namespace, testissuer.OwnerEmail)
+	seedConfirmedPublication(t, state.DB, namespace, "fixture-revision", "fixture-version")
 	exec(`UPDATE cloud_applications SET created_at=$2, requests_enabled=false,
-		current_publication='fixture-version', execution_views_enabled=true, trace_persistence='ALWAYS' WHERE namespace=$1`, namespace, seeded)
+		execution_views_enabled=true, trace_persistence='ALWAYS' WHERE namespace=$1`, namespace, seeded)
 	before := owned(owner, namespace, CallerPermission)
 	if !before.CreatedAt.Equal(seeded) || before.RequestsEnabled || before.CurrentPublication == nil || *before.CurrentPublication != "fixture-version" ||
 		!before.ExecutionViewsEnabled || before.TracePersistence != "ALWAYS" {

@@ -28,7 +28,7 @@ func (backend *Backend) stageApplication(writer http.ResponseWriter, request *ht
 		return
 	}
 	if app.State == ApplicationDeleting {
-		writeStageDeleting(writer)
+		writeApplicationDeleting(writer)
 		return
 	}
 	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
@@ -58,7 +58,7 @@ func (backend *Backend) stageApplication(writer http.ResponseWriter, request *ht
 	case errors.As(err, &preflight):
 		writeJSON(writer, http.StatusBadRequest, preflight)
 	case errors.Is(err, errApplicationDeleting):
-		writeStageDeleting(writer)
+		writeApplicationDeleting(writer)
 	case errors.Is(err, errStageUnavailable):
 		state.logger.Warn("Cloud staging unavailable", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not stage the ZIP. Retry the request.")
@@ -73,7 +73,7 @@ func writeStageTooLarge(writer http.ResponseWriter) {
 	writeMessage(writer, http.StatusRequestEntityTooLarge, "The ZIP exceeds 1,000,000 bytes.")
 }
 
-func writeStageDeleting(writer http.ResponseWriter) {
+func writeApplicationDeleting(writer http.ResponseWriter) {
 	writeJSON(writer, http.StatusConflict, struct {
 		Reason  ApplicationState `json:"reason"`
 		Message string           `json:"message"`
