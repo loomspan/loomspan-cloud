@@ -48,6 +48,8 @@ final class PublicationZipAdapter {
     private static final MediaType ZIP_MEDIA_TYPE = MediaType.valueOf("application/zip");
     static final LoadSettings YAML_SETTINGS = LoadSettings.builder()
             .setCodePointLimit(MAX_EXPANDED_BYTES)
+            // Framework checks logical expansion on the composed graph.
+            .setMaxAliasesForCollections(Integer.MAX_VALUE)
             .setAllowNonScalarKeys(true)
             .setSchema(new CoreSchema())
             .build();
@@ -252,7 +254,8 @@ final class PublicationZipAdapter {
                     throw invalidPath(path, "expected lowercase skill path component '" + component + "'");
                 }
             }
-            if (entry.directory() || (components.length >= 3 && path.endsWith(".yaml"))) {
+            if (components[0].equals("loomspan") && components[1].equals("skills")
+                    && (entry.directory() || (components.length >= 3 && path.endsWith(".yaml")))) {
                 return;
             }
         }

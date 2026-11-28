@@ -63,6 +63,17 @@ class PublicationZipAdapterTest {
     }
 
     @Test
+    void acceptsFrameworkConfigurationWithRepeatedCollectionAliases() throws IOException {
+        var authored = new StringBuilder("loomspan:\n  connections:\n    primary: &shared {driver: GEMINI}\n");
+        for (int index = 0; index < 51; index++) {
+            authored.append("    replica-").append(index).append(": *shared\n");
+        }
+        String execution = authored.toString();
+        var result = adapter.adapt(NAMESPACE, part(zip(Zip64Mode.AsNeeded, entry(CONFIG_PATH, execution))));
+        assertThat(result.executionYaml()).isEqualTo(execution);
+    }
+
+    @Test
     void enforcesZipBytesWhileReading() throws IOException {
         int max = PublicationZipAdapter.MAX_ZIP_BYTES;
         assertThat(adapter.adapt(NAMESPACE, part(archiveWithSize(max))).executionYaml()).isEqualTo(CONFIG);
@@ -198,6 +209,7 @@ class PublicationZipAdapterTest {
             "milestone/loomspan/random.yaml, invalid execution layout",
             "milestone/loomspan/skills, invalid execution layout",
             "milestone/loomspan/skills/order.yml, invalid execution layout",
+            "milestone/loomspan/ſkills/order.yaml, invalid execution layout",
             "milestone/loomspan/skills/Orders/find-order.yaml, Orders",
             "milestone/Loomspan/skills/orders/find-order.yaml, Loomspan"
     })

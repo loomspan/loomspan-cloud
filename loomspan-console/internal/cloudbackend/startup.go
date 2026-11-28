@@ -23,6 +23,7 @@ type RuntimeState struct {
 	DB           *sql.DB
 	Verifier     *cloudauth.Verifier
 	Applications *ApplicationOperations
+	staging      *stagingOperations
 	logger       *slog.Logger
 }
 
@@ -37,14 +38,17 @@ type StartupDependencies struct {
 	Connect         func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
 	Migrate         func(context.Context, *sql.DB) error
 	IssuerTransport http.RoundTripper
+	// PackRoot overrides the deployed pack mount for disposable fixtures.
+	PackRoot string
 	// Wait controls background work timing in tests. It returns false on cancellation.
 	Wait func(context.Context, time.Duration) bool
 }
 
 type startupLoop struct {
-	path   string
-	logger *slog.Logger
-	deps   StartupDependencies
+	path      string
+	logger    *slog.Logger
+	deps      StartupDependencies
+	placement func() (EngineTarget, bool, bool)
 }
 
 const configPollInterval = 2 * time.Second
@@ -78,6 +82,11 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	}
 	state.Verifier = cloudauth.New(state.Startup.Issuer, loop.deps.IssuerTransport)
 	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}}
+	packRoot := loop.deps.PackRoot
+	if packRoot == "" {
+		packRoot = cloudconfig.PackRoot
+	}
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)
 	for loop.deps.Wait(ctx, configPollInterval) {

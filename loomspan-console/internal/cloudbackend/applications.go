@@ -27,6 +27,7 @@ type Application struct {
 	State                 ApplicationState
 	RequestsEnabled       bool
 	CurrentPublication    *string
+	CurrentStagedRevision *string
 	ExecutionViewsEnabled bool
 	TracePersistence      string
 }
@@ -86,7 +87,7 @@ func (operations *ApplicationOperations) RequireApplication(ctx context.Context,
 type postgresApplicationStore struct{ db *sql.DB }
 
 const applicationColumns = `a.namespace, a.owner_id, a.slug, a.created_at, a.lifecycle_state,
-	a.requests_enabled, a.current_publication, a.execution_views_enabled, a.trace_persistence`
+	a.requests_enabled, a.current_publication, a.current_staged_revision, a.execution_views_enabled, a.trace_persistence`
 
 func (store postgresApplicationStore) findOwned(ctx context.Context, email, namespace string) (Application, error) {
 	return scanApplication(store.db.QueryRowContext(ctx, `SELECT `+applicationColumns+`
@@ -152,6 +153,6 @@ func getOrCreateOwner(ctx context.Context, tx *sql.Tx, email string) (int64, err
 func scanApplication(row *sql.Row) (Application, error) {
 	var app Application
 	err := row.Scan(&app.Namespace, &app.OwnerID, &app.Slug, &app.CreatedAt, &app.State,
-		&app.RequestsEnabled, &app.CurrentPublication, &app.ExecutionViewsEnabled, &app.TracePersistence)
+		&app.RequestsEnabled, &app.CurrentPublication, &app.CurrentStagedRevision, &app.ExecutionViewsEnabled, &app.TracePersistence)
 	return app, err
 }

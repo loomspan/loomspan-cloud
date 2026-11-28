@@ -42,6 +42,8 @@ Use the storage, engine and access boundaries from [PR 2.1.2](PR-2.1.2-backend-r
 
 ## Pipeline notes
 
+The developer approved an inclusive 32 MiB limit on the encoded Go-generated missing-variable diagnostics for one pack. Count the diagnostics before staging, preserve every authored location within the limit, and return a specific HTTP 400 above the limit with the previous staging and feedback intact. The raw Java Validate response has a separate inclusive 16 MiB limit through EOF. If it exceeds the limit, keep the accepted revision staged and return validation unavailable without partial findings or a saved completed report.
+
 At pickup, read the prerequisite tickets’ implementation handoffs and check this ticket for incoming notes. If a check carries over, record its command, observed failure, reason and receiving ticket in the existing implementation artifact. Link that artifact under the receiving ticket’s Pipeline notes so a fresh context can find it. The recipient reruns the check and records the result.
 
 The developer commits between tickets locally. Use the current checkout and its local history as the integration baseline; no push, remote PR, or merge is required between tickets. An intermediate build may be broken where integration belongs to a later Phase 1 ticket. Exercise the checks that can run now. In the handoff, record the affected build or check, the cause, and which ticket will complete and verify it. Skip temporary compatibility code whose only purpose would be to make this checkpoint build.

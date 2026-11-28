@@ -265,7 +265,10 @@ func TestCreateApplicationAuthentication(t *testing.T) {
 	}{
 		{http.MethodGet, createApplicationPath, 405},
 		{http.MethodPost, createApplicationPath + "/", 404},
-		{http.MethodPost, createApplicationPath + "/u1-sales/staging", 404},
+		{http.MethodPost, createApplicationPath + "/u1-sales/staging", 409},
+		{http.MethodPost, createApplicationPath + "/u1-sales/publish", 404},
+		{http.MethodGet, createApplicationPath + "/u1-sales/requests/sample", 404},
+		{http.MethodPost, createApplicationPath + "/u1-sales/invoke", 404},
 	} {
 		res := httptest.NewRecorder()
 		backend.servingHandler().ServeHTTP(res, createRequest(tc.method, tc.path, good, `{"slug":"sales"}`))

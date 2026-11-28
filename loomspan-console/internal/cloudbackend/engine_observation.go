@@ -114,35 +114,46 @@ func cloneInstance(instance applicationclient.Instance) applicationclient.Instan
 }
 
 func (backend *Backend) PlacementTarget() (EngineTarget, bool) {
+	target, admitted, _ := backend.publicationTarget()
+	return target, admitted
+}
+
+func (backend *Backend) publicationTarget() (EngineTarget, bool, bool) {
 	return backend.placement.proxy.observer.target(false, "")
 }
 
 func (backend *Backend) InvokeTarget(namespace string) (EngineTarget, bool) {
-	return backend.router.proxy.observer.target(true, namespace)
+	target, admitted, _ := backend.router.proxy.observer.target(true, namespace)
+	return target, admitted
 }
 
-func (observer *engineObserver) target(invoke bool, namespace string) (EngineTarget, bool) {
+func (observer *engineObserver) target(invoke bool, namespace string) (target EngineTarget, admitted, shuttingDown bool) {
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
 	worker := observer.worker
+	if observer.synchronized {
+		for _, pod := range observer.pods {
+			shuttingDown = shuttingDown || pod.Terminating
+		}
+	}
 	if !observer.synchronized || len(observer.pods) != 1 || worker == nil || worker.session == nil ||
 		worker.session.ctx.Err() != nil {
-		return EngineTarget{}, false
+		return EngineTarget{}, false, shuttingDown
 	}
 	pod := observer.pods[worker.pod.UID]
 	if !pod.samePeer(worker.pod) || pod.IP == "" || pod.Terminating {
-		return EngineTarget{}, false
+		return EngineTarget{}, false, shuttingDown
 	}
 	session := worker.session
 	if invoke && (!pod.Ready || !slices.ContainsFunc(session.snapshot.Namespaces, func(row applicationclient.NamespacePublication) bool {
 		return row.Namespace == namespace
 	})) {
-		return EngineTarget{}, false
+		return EngineTarget{}, false, false
 	}
 	return EngineTarget{
 		Identity: EngineIdentity{PodUID: pod.UID, InstanceID: session.snapshot.InstanceID},
 		Pod:      pod, Client: session.client, Credential: session.credential,
-	}, true
+	}, true, false
 }
 
 // RefreshEngine reads an instance snapshot to confirm work on an observed

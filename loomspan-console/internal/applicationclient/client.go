@@ -47,6 +47,7 @@ type Client struct {
 	requestTimeout  time.Duration
 	http            *http.Client
 	transport       *http.Transport
+	publicationHTTP *http.Client
 	cloud           bool
 }
 
@@ -104,14 +105,23 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 		Transport:     transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	var publicationHTTP *http.Client
+	if policy.CloudTLS != nil {
+		publicationHTTP = &http.Client{Transport: publicationTransport(transport), CheckRedirect: httpClient.CheckRedirect}
+	}
 	return &Client{
 		address: address, expectedVersion: expectedVersion,
 		requestTimeout: policy.RequestTimeout, http: httpClient, transport: transport,
-		cloud: policy.CloudTLS != nil,
+		cloud: policy.CloudTLS != nil, publicationHTTP: publicationHTTP,
 	}, nil
 }
 
-func (client *Client) Close() { client.transport.CloseIdleConnections() }
+func (client *Client) Close() {
+	client.transport.CloseIdleConnections()
+	if client.publicationHTTP != nil {
+		client.publicationHTTP.CloseIdleConnections()
+	}
+}
 
 func (client *Client) Get(parent context.Context, endpoint string, maxBytes int64, credential Credential) (bodyResult []byte, instanceResult string, result error) {
 	defer func() {

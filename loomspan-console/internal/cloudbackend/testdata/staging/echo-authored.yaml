@@ -1,0 +1,9 @@
+name: echo
+description: Echo the publication label and input
+executor: milestone-host:echo-release
+input_schema:
+  type: object
+  required: [text]
+  properties:
+    text: {type: string}
+config: {release: staged}

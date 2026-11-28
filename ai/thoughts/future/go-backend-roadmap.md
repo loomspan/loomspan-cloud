@@ -174,6 +174,8 @@ Use one Go pack inspection routine to check archive and layout and Cloud naming 
 
 Variable discovery runs on the authored ZIP before staging and requires no application values. On a discovery failure such as `blank-name`, Go rejects the candidate locally with the corpus reason and each pack-relative source and authored YAML path in diagnostic order. The previous staged revision and its validation feedback stay intact. A valid marker with a missing or blank application value passes discovery and proceeds to ordinary staged validation. An effective mapping-key collision that depends on a supplied value also passes discovery. Java diagnoses that collision if substitution during installation produces it.
 
+Go checks the inclusive 32 MiB budget for the encoded missing-variable diagnostics across the entire pack during discovery. If the complete occurrence array would exceed that budget, Go rejects the pack before writing any bytes or changing the current revision. It retains every authored location for a pack within the budget.
+
 Before staging an upload or promotion, Go checks each skill’s local name against the [qualified name length limit](publication-package-format.md#namespace-and-skill-names) using the destination namespace. A total of 64 ASCII characters, including the two separator characters, passes this check. If the total exceeds 64, Go rejects the pack and identifies the offending skill and its pack-relative source file. The destination keeps its current staged revision and validation results. Go performs this check locally even when the engine is offline.
 
 ### Staging revisions and validation

@@ -24,6 +24,8 @@ Stage accepts up to 1,000,000 ZIP bytes inclusive. Oversize ZIP bodies return 41
 
 If variable discovery fails (for example, a marker has a blank name), Stage returns 400 with the discovery reason and ordered pack-relative source and authored YAML path for each location. It creates no revision, preserves prior validation feedback and makes zero Java calls. An otherwise acceptable ZIP with a valid marker whose value is missing or blank follows the ordinary 200 staging and validation rules above. A mapping-key collision that arises only after substitution also passes discovery.
 
+Stage limits the encoded `missingVariables` array for a pack to 32 MiB inclusive. The count includes JSON escaping and array framing. Stage returns 400 with `reason: "variable-diagnostics-too-large"` when the diagnostics would exceed that limit. The previous revision and its feedback remain intact. If the Java Validate response exceeds its separate 16 MiB limit, Stage returns the accepted revision with `status: "unavailable"` and withholds partial findings.
+
 If an identical upload arrives for the current revision while its validation is in progress, both Stage requests return 200 with the same `stagedRevisionId` and `validation` from that single attempt.
 
 ## Publish and request lookup

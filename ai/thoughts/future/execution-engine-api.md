@@ -98,6 +98,8 @@ Go uses one fixed V1 deadline of 30 seconds per outbound Validate or Install HTT
 
 For staged validation, Java runs the independent wrapper and Framework checks and returns a completed report as `200 OK` with `valid`, `issues`, and `skills`. An authored Vertex credential-policy violation is a structured issue. Java continues checking unrelated skill references when they can be validated. Each issue carries `severity`, `sourceName`, and `message`, plus `skillName` and `fieldPath` when available. Each validated skill carries `namespace`, `localName`, and `kind`. Warnings alone leave `valid` true. Any `ERROR` yields `valid: false` and an empty `skills` array.
 
+Go accepts a Validate response body up to 16 MiB inclusive. The limit covers all raw response body bytes through EOF, including JSON whitespace. An oversized response is incomplete. Go leaves an accepted revision staged and returns validation unavailable without partial findings or a saved completed report.
+
 After Framework's `publish` method returns successfully, Java responds with `204 No Content`. [Go publication handling](go-backend-roadmap.md#publishing-a-reviewed-revision)
 
 If Java cannot complete validation or rejects the ZIP or request metadata before validation can begin, it returns a non-success HTTP status with the failure message as `text/plain`. Go handles this as an [incomplete validation attempt](go-backend-roadmap.md#staging-revisions-and-validation).

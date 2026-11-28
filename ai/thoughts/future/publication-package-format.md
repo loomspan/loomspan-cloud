@@ -61,6 +61,8 @@ A mapping with exactly one entry such as `{ $var: app.region }` refers to a case
 
 In `loomspan/execution.yaml`, scan each immediate value under `loomspan.connections` and `loomspan.executor-config`. In each skill document whose root declares `executor`, scan its top-level `config` when it is a mapping. Within these sections, markers can occur in mapping keys, values, and sequence elements. The connection names and namespace selector keys sit outside the scan. A name used only by a skill still belongs in the install map. [Discovery examples and conformance checks](application-variable-conformance.md)
 
+Go allows up to 32 MiB of encoded missing-variable diagnostic JSON per pack, measuring the complete occurrence array with each name, pack-relative source, and authored YAML path. The limit is inclusive and applies during preflight before the pack is stored.
+
 ## Client-only export
 
 The client-only form contains the named directory and every entry at its original relative path except the top-level `loomspan/` subtree. Treat all other material, including `README.md`, scripts, references, assets, and custom folders, as distributable to invited users. Keep private maintenance notes outside the publication ZIP.
