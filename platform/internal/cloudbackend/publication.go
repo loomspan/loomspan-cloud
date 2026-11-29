@@ -320,7 +320,8 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		return noPlacement(shutdown)
 	}
 	values := map[string]string{}
-	report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables, values)
+	report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables,
+		func(name string) bool { return !publicationpack.BlankValue(values[name]) })
 	if err != nil {
 		return fail(http.StatusServiceUnavailable, "Fresh validation was unavailable. Retry Publish.")
 	}

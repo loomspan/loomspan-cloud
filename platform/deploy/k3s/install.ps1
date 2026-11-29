@@ -23,6 +23,7 @@ $longhorn = 'longhorn-system'
 $passphraseName = 'loomspan-volume-passphrase'
 $consoleSecretName = 'loomspan-console-api-key'
 $consoleKeyStateName = 'loomspan-console-key-initialized'
+$variableKeySecretName = 'loomspan-variable-encryption-key'
 $storageClassName = 'loomspan-encrypted-rwx'
 $claimName = 'loomspan-data'
 $traceName = 'loomspan-engine-traces'
@@ -261,6 +262,48 @@ function Set-ConsoleKeys {
     }
 }
 
+function Test-VariableKey([string]$Value) {
+    if ($Value -cnotmatch '\A[A-Za-z0-9+/]{43}=\z') { return $false }
+    $bytes = [Convert]::FromBase64String($Value)
+    return $bytes.Length -eq 32 -and [Convert]::ToBase64String($bytes) -ceq $Value
+}
+
+function New-VariableKeySecret([string]$Value) {
+    Create-Manifest (New-ObjectDocument 'Secret' $variableKeySecretName $management @{
+        immutable = $true
+        type = 'Opaque'
+        stringData = @{ key = $Value }
+    })
+}
+
+function Confirm-VariableKeySecret {
+    $secret = Read-Kube 'secret' $variableKeySecretName $management
+    $value = ''
+    if ($secret -and $secret.immutable -and $secret.type -ceq 'Opaque' -and $secret.data.Count -eq 1) {
+        try { $value = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($secret.data['key'])) }
+        catch { $value = '' }
+    }
+    if (!(Test-VariableKey $value)) {
+        throw "Secret/$variableKeySecretName is missing or invalid. Restore the original variable key from the protected operator recovery copy before retrying."
+    }
+}
+
+function Restore-VariableKeySecret {
+    $pod = 'loomspan-variable-key-recovery-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    Create-Manifest (Render 'variable-key-recovery' @{ NAME = $pod; IMAGE = "'$Image'" })
+    try {
+        $null = Invoke-Kube @('wait', '--for=condition=Ready', '--timeout=90s', "pod/$pod", '-n', $management)
+        $read = 'set -eu; p=/recovery/variable-encryption-key; test ! -L /recovery; test "$(stat -c %u:%g:%a /recovery)" = 0:0:700; test ! -L "$p"; test -f "$p"; test "$(stat -c %u:%g:%a:%s "$p")" = 0:0:400:44; head -c 45 "$p"'
+        $value = Invoke-Kube @('exec', '-n', $management, $pod, '--', '/bin/sh', '-c', $read)
+        if (!(Test-VariableKey $value)) {
+            throw 'The protected variable encryption recovery copy is invalid. Restore the original key before retrying.'
+        }
+        New-VariableKeySecret $value
+    } finally {
+        $null = Invoke-Kube @('delete', 'pod', $pod, '-n', $management, '--ignore-not-found', '--timeout=30s')
+    }
+}
+
 function Assert-EngineBoundary {
     $namespace = Require-Kube 'namespace' $engine
     if ($namespace.metadata.labels['pod-security.kubernetes.io/enforce'] -ne 'restricted') {
@@ -377,6 +420,7 @@ function Assert-FreshStorage {
     foreach ($resource in @(
         @('configmap', $stateName, $management), @('secret', $passphraseName, $management),
         @('configmap', $consoleKeyStateName, $management),
+        @('secret', $variableKeySecretName, $management),
         @('storageclass', $storageClassName, ''), @('pvc', $claimName, $management), @('pvc', $traceName, $engine),
         @('job', 'loomspan-storage-bootstrap', $management), @('configmap', 'loomspan-initial-config', $management),
         @('deployment', 'loomspan-storage-keepalive', $management), @('deployment', 'loomspan-cloud', $management),
@@ -405,9 +449,9 @@ if ($Mode -eq 'Prepare') {
 if (!$Hostname -or !$Image -or !$EngineImage -or !$ClusterIssuer -or !$IngressTlsSecret -or !$PostgresSecret) {
     throw 'Hostname, Image, EngineImage, ClusterIssuer, IngressTlsSecret and PostgresSecret are required.'
 }
-$ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', $consoleSecretName)
+$ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', $consoleSecretName, $variableKeySecretName)
 if ($IngressTlsSecret -in $ownedSecrets -or $PostgresSecret -in ($ownedSecrets + $IngressTlsSecret)) {
-    throw 'Postgres, ingress TLS, Console key, engine client TLS and volume passphrase must use distinct Secrets.'
+    throw 'Postgres, ingress TLS, Console key, engine client TLS, variable key and volume passphrase must use distinct Secrets.'
 }
 if (($isRecovery -and !$RecoveredVolume) -or (!$isRecovery -and $RecoveredVolume) -or ($Mode -ne 'Initialize' -and $InitialConfig)) {
     throw 'Recover requires a restored -RecoveredVolume and Initialize alone accepts -InitialConfig.'
@@ -443,6 +487,7 @@ if ($Mode -eq 'Reconcile') {
     foreach ($pair in ($storage + $endpoint + $projection).GetEnumerator()) {
         Assert-Storage ($state.immutable -and $state.data[$pair.Key] -ceq [string]$pair.Value -and $pair.Value) "ConfigMap/$stateName" "$($pair.Key) must match the installed resource"
     }
+    Confirm-VariableKeySecret
 } else {
     $recoveryBinding = ''
     $claimCapacity = $Capacity
@@ -460,13 +505,22 @@ if ($Mode -eq 'Reconcile') {
     if ($isRecovery) {
         Create-Manifest (Render 'recovered-volume' @{ RECOVERED_VOLUME = "'$RecoveredVolume'"; CAPACITY = "'$claimCapacity'" })
     } else {
+        New-VariableKeySecret ([Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
         Create-Manifest (New-ObjectDocument 'ConfigMap' 'loomspan-initial-config' $management @{ immutable = $true; data = @{ 'cloud.yaml' = $initialYaml } })
     }
     Create-Manifest (Render 'storage' @{ CAPACITY = "'$claimCapacity'"; RECOVERY_BINDING = $recoveryBinding })
     $null = Invoke-Kube @('wait', '--for=jsonpath={.status.phase}=Bound', '--timeout=180s', "pvc/$claimName", '-n', $management)
     $storage = Read-LonghornStorage
     Create-Manifest (Render 'storage-bootstrap' @{ IMAGE = "'$Image'"; RECOVERY = "$isRecovery".ToLowerInvariant() })
-    $null = Invoke-Kube @('wait', '--for=condition=complete', '--timeout=320s', 'job/loomspan-storage-bootstrap', '-n', $management)
+    try {
+        $null = Invoke-Kube @('wait', '--for=condition=complete', '--timeout=320s', 'job/loomspan-storage-bootstrap', '-n', $management)
+    } catch {
+        if ($isRecovery) {
+            throw 'Restored storage bootstrap did not finish. Verify restored config and the protected variable key copy before retrying.'
+        }
+        throw
+    }
+    if ($isRecovery) { Restore-VariableKeySecret }
     Apply-Manifest (Render 'storage-keepalive' @{ IMAGE = "'$Image'" })
     $null = Invoke-Kube @('rollout', 'status', 'deployment/loomspan-storage-keepalive', '-n', $management, '--timeout=180s')
     $endpoint = Read-TraceEndpoint $storage.volumeHandle

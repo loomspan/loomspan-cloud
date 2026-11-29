@@ -19,7 +19,7 @@ const (
 	publicationBodyLimit   = 64 << 10
 )
 
-func (backend *Backend) authorizePublication(writer http.ResponseWriter, request *http.Request) (*RuntimeState, cloudauth.Caller, Application, bool) {
+func (backend *Backend) authorizeManager(writer http.ResponseWriter, request *http.Request) (*RuntimeState, cloudauth.Caller, Application, bool) {
 	state := backend.runtime.Load()
 	if state == nil {
 		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
@@ -39,7 +39,7 @@ func (backend *Backend) authorizePublication(writer http.ResponseWriter, request
 }
 
 func (backend *Backend) publishApplication(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizePublication(writer, request)
+	state, caller, app, ok := backend.authorizeManager(writer, request)
 	if !ok {
 		return
 	}
@@ -85,7 +85,7 @@ func (backend *Backend) publishApplication(writer http.ResponseWriter, request *
 }
 
 func (backend *Backend) publicationRequest(writer http.ResponseWriter, request *http.Request) {
-	state, _, app, ok := backend.authorizePublication(writer, request)
+	state, _, app, ok := backend.authorizeManager(writer, request)
 	if !ok {
 		return
 	}

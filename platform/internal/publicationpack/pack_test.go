@@ -101,32 +101,32 @@ func TestPackLimits(t *testing.T) {
 	t.Run("variable diagnostics", func(t *testing.T) {
 		const source = "loomspan/skills/size.yaml"
 		const repeated = 128
-		paths := []VariableOccurrence{{Source: source, Path: "config.base"}}
+		paths := []VariableOccurrence{{Name: "v", Source: source, Path: "config.base."}}
 		for i := range repeated - 1 {
-			paths = append(paths, VariableOccurrence{Source: source, Path: fmt.Sprintf("config.item-%d", i)})
+			paths = append(paths, VariableOccurrence{Name: "v", Source: source, Path: fmt.Sprintf("config.item-%d.", i)})
 		}
-		paths = append(paths, VariableOccurrence{Source: source, Path: "config.final"})
+		paths = append(paths, VariableOccurrence{Name: "w", Source: source, Path: "config."})
 		framing, err := json.Marshal(paths)
 		if err != nil {
 			t.Fatal(err)
 		}
-		nameBudget := MaxVariableDiagnosticsBytes - len(framing)
-		repeatedLength := nameBudget/repeated - 1
-		finalLength := nameBudget - repeatedLength*repeated
+		pathBudget := MaxVariableDiagnosticsBytes - len(framing)
+		repeatedLength := pathBudget/repeated - 1
+		finalLength := pathBudget - repeatedLength*repeated
 		var authored strings.Builder
-		fmt.Fprintf(&authored, "name: echo\nexecutor: echo\nconfig:\n  base: &reference {$var: '%s'}\n", strings.Repeat("v", repeatedLength))
+		fmt.Fprintf(&authored, "name: echo\nexecutor: echo\nconfig:\n  base: &reference\n    ? %s\n    : {$var: v}\n", strings.Repeat("v", repeatedLength))
 		for i := range repeated - 1 {
 			fmt.Fprintf(&authored, "  item-%d: *reference\n", i)
 		}
-		authored.WriteString("  final: {$var: " + strings.Repeat("w", finalLength))
+		authored.WriteString("  ? " + strings.Repeat("w", finalLength))
 		inspect := func(extra string) (Pack, error) {
-			skill := fixtureEntry{path: namespace + "/" + source, content: authored.String() + extra + "}\n"}
+			skill := fixtureEntry{path: namespace + "/" + source, content: authored.String() + extra + "\n  : {$var: w}\n"}
 			return Inspect(namespace, fixtureArchive(t, withRequired(skill)...))
 		}
 		pack, err := inspect("")
 		if err != nil || len(pack.Variables.Occurrences) != repeated+1 ||
-			len(pack.Variables.Occurrences[0].Name) != repeatedLength ||
-			len(pack.Variables.Occurrences[repeated].Name) != finalLength {
+			len(pack.Variables.Occurrences[0].Path) != len("config.base.")+repeatedLength ||
+			len(pack.Variables.Occurrences[repeated].Path) != len("config.")+finalLength {
 			t.Fatalf("valid ZIP at diagnostic limit returned %d occurrences, %v", len(pack.Variables.Occurrences), err)
 		}
 		_, err = inspect("w")
@@ -135,6 +135,44 @@ func TestPackLimits(t *testing.T) {
 			t.Fatalf("one byte over diagnostic limit returned %v", err)
 		}
 	})
+}
+
+func TestVariableNameByteLimit(t *testing.T) {
+	const source = "loomspan/skills/name.yaml"
+	for _, tt := range []struct {
+		name string
+		want string
+	}{
+		{strings.Repeat("x", 256), ""},
+		{strings.Repeat("x", 257), "name-too-long"},
+		{strings.Repeat("é", 128), ""},
+		{strings.Repeat("é", 128) + "x", "name-too-long"},
+		{"A\x00B C", ""},
+	} {
+		skill := fixtureEntry{path: namespace + "/" + source,
+			content: fmt.Sprintf("name: echo\nexecutor: echo\nconfig: {value: {$var: %s}}\n", mustJSONName(t, tt.name))}
+		pack, err := Inspect(namespace, fixtureArchive(t, withRequired(skill)...))
+		if tt.want == "" {
+			if err != nil || len(pack.Variables.Names) != 1 || pack.Variables.Names[0] != tt.name {
+				t.Fatalf("discovery of %d-byte name failed: %v", len(tt.name), err)
+			}
+		} else {
+			var failure *PreflightError
+			if !errors.As(err, &failure) || failure.Reason != tt.want || len(failure.Locations) != 1 ||
+				failure.Locations[0].Source != source || failure.Locations[0].Path != "config.value" {
+				t.Fatalf("discovery of %d-byte name = %v, want %s at authored path", len(tt.name), err, tt.want)
+			}
+		}
+	}
+}
+
+func mustJSONName(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := json.Marshal(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 func TestPackLayout(t *testing.T) {

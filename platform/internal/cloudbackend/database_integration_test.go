@@ -82,8 +82,8 @@ func TestPostgresMigrationIntegration(t *testing.T) {
 	t.Run("locked baseline, offline recovery and restart", func(t *testing.T) {
 		fixture := isolate(t, "baseline")
 		contents, err := fs.ReadDir(migrationFiles, "migrations")
-		if err != nil || len(contents) != 5 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
-			contents[4].Name() != "00005_publication_operation_identity.sql" {
+		if err != nil || len(contents) != 6 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
+			contents[4].Name() != "00005_publication_operation_identity.sql" || contents[5].Name() != "00006_application_variables.sql" {
 			t.Fatal("production migration inventory is incorrect")
 		}
 		gate := loopback(t)
@@ -293,6 +293,10 @@ func assertCount(t *testing.T, db *sql.DB, statement string, want int) {
 
 func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger, issuer ...string) (string, func()) {
 	t.Helper()
+	if deps.VariableKeyFile == "" {
+		deps.VariableKeyFile = filepath.Join(t.TempDir(), "variable-key")
+		writeFixtureVariableKey(t, deps.VariableKeyFile, 1)
+	}
 	issuerURL := "https://offline.invalid/auth/v1"
 	if len(issuer) > 0 {
 		issuerURL = issuer[0]

@@ -3,6 +3,7 @@ package cloudbackend
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
+
+func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { return nil, nil }
 
 const startupConfig = `startup:
   issuer: https://first.invalid/auth/v1
@@ -56,7 +59,8 @@ func TestStartupRereadsInvalidPostgresFileSetting(t *testing.T) {
 			}
 			return sql.Open("pgx", "")
 		},
-		Migrate: func(context.Context, *sql.DB) error { return nil },
+		Migrate:               func(context.Context, *sql.DB) error { return nil },
+		InitializeVariableKey: fakeVariableKey,
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -118,8 +122,9 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := StartupDependencies{
-		Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return db, nil },
-		Migrate: func(context.Context, *sql.DB) error { return nil },
+		Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return db, nil },
+		Migrate:               func(context.Context, *sql.DB) error { return nil },
+		InitializeVariableKey: fakeVariableKey,
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -280,6 +285,7 @@ func TestReadyFailureAndCancellation(t *testing.T) {
 				}
 			}
 			deps := StartupDependencies{
+				InitializeVariableKey: fakeVariableKey,
 				Wait: func(ctx context.Context, _ time.Duration) bool {
 					if stage != "active request" {
 						signal()

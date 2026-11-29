@@ -22,11 +22,38 @@ spec:
                 chown 0:10001 "/data/$name"
                 chmod 2770 "/data/$name"
               done
-              mkdir -p /data/config /data/operator-recovery
+              recovery=/data/operator-recovery
+              test ! -L "$recovery"
+              if [ "__RECOVERY__" = "false" ]; then
+                mkdir -p "$recovery"
+                chown 0:0 "$recovery"
+                chmod 0700 "$recovery"
+              fi
+              test -d "$recovery"
+              test "$(stat -c %u:%g:%a "$recovery")" = 0:0:700
+              key="$recovery/variable-encryption-key"
+              test ! -L "$key"
+              if [ "__RECOVERY__" = "false" ]; then
+                test -f /variable-key/key
+                test "$(stat -Lc %s /variable-key/key)" = 44
+                if [ ! -e "$key" ]; then
+                  (
+                    tmp="$(mktemp "$recovery/.key.XXXXXX")"
+                    trap 'rm -f "$tmp"' EXIT
+                    install -m 0400 -o 0 -g 0 /variable-key/key "$tmp"
+                    ln -T "$tmp" "$key"
+                  )
+                fi
+              fi
+              test ! -L "$key"
+              test -f "$key"
+              test "$(stat -c %u:%g:%a:%s "$key")" = 0:0:400:44
+              if [ "__RECOVERY__" = "false" ]; then
+                cmp -s /variable-key/key "$key"
+              fi
+              mkdir -p /data/config
               chown 0:10001 /data/config
               chmod 2750 /data/config
-              chown 0:0 /data/operator-recovery
-              chmod 0700 /data/operator-recovery
               if [ ! -f /data/config/cloud.yaml ]; then
                 test -f /initial/cloud.yaml || { printf '%s\n' 'Restored config/cloud.yaml is missing' >&2; exit 1; }
                 tmp="$(mktemp /data/config/.bootstrap.XXXXXX)"
@@ -49,6 +76,9 @@ spec:
             - name: initial-config
               mountPath: /initial
               readOnly: true
+            - name: variable-key
+              mountPath: /variable-key
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -57,3 +87,10 @@ spec:
           configMap:
             name: loomspan-initial-config
             optional: __RECOVERY__
+        - name: variable-key
+          secret:
+            secretName: loomspan-variable-encryption-key
+            defaultMode: 256
+            optional: __RECOVERY__
+            items:
+              - {key: key, path: key}

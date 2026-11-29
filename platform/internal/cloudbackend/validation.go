@@ -54,7 +54,7 @@ func effectivePublicationSettings(app Application) applicationclient.RuntimeSett
 
 // validatePack is shared with fresh validation of a selected revision at Publish.
 func validatePack(ctx context.Context, target EngineTarget, namespace string, data []byte,
-	settings applicationclient.RuntimeSettings, variables publicationpack.Discovery, values map[string]string,
+	settings applicationclient.RuntimeSettings, variables publicationpack.Discovery, configured func(string) bool,
 ) (*CompletedValidation, error) {
 	report, err := target.Client.Validate(ctx, namespace, data, settings)
 	if err != nil {
@@ -62,7 +62,7 @@ func validatePack(ctx context.Context, target EngineTarget, namespace string, da
 	}
 	missing := make([]publicationpack.VariableOccurrence, 0)
 	for _, occurrence := range variables.Occurrences {
-		if publicationpack.BlankValue(values[occurrence.Name]) {
+		if !configured(occurrence.Name) {
 			missing = append(missing, occurrence)
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,8 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
+
+func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { return nil, nil }
 
 func TestCreateApplicationRouteRequiresBearer(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -43,8 +46,9 @@ func TestCreateApplicationRouteRequiresBearer(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- cloudbackend.New().Serve(ctx, listener, path, slog.Default(), cloudbackend.StartupDependencies{
-			Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
-			Migrate: func(context.Context, *sql.DB) error { return nil },
+			Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
+			Migrate:               func(context.Context, *sql.DB) error { return nil },
+			InitializeVariableKey: fakeVariableKey,
 		})
 	}()
 	t.Cleanup(func() {
@@ -114,6 +118,7 @@ func TestFullCloudReadinessRecoversOnSameListener(t *testing.T) {
 	write("startup: [")
 	go func() {
 		done <- cloudbackend.New().Serve(ctx, listener, path, slog.Default(), cloudbackend.StartupDependencies{
+			InitializeVariableKey: fakeVariableKey,
 			Wait: func(ctx context.Context, delay time.Duration) bool {
 				select {
 				case pause <- delay:

@@ -248,7 +248,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 
 		beforeDiagnosticsLimit := readStagedFeedback(t, db, namespace, restaged.RevisionID)
 		var diagnosticSkill strings.Builder
-		fmt.Fprintf(&diagnosticSkill, "name: echo\nexecutor: echo\nconfig:\n  base: &reference {$var: '%s'}\n", strings.Repeat("v", 256<<10))
+		fmt.Fprintf(&diagnosticSkill, "name: echo\nexecutor: echo\nconfig:\n  base: &reference\n    ? %s\n    : {$var: v}\n", strings.Repeat("v", 256<<10))
 		for i := range 127 {
 			fmt.Fprintf(&diagnosticSkill, "  item-%d: *reference\n", i)
 		}

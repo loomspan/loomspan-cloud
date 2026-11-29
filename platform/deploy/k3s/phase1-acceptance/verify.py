@@ -268,6 +268,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         for namespace in (MANAGEMENT, ENGINE):
             self.secret(namespace, "loomspan-console-api-key", {"api-key": console_key})
         self.secret(MANAGEMENT, "phase1-postgres", {"password": secrets.token_hex(32).encode()})
+        self.secret(MANAGEMENT, "loomspan-variable-encryption-key", {"key": base64.b64encode(secrets.token_bytes(32))})
         self.deploy_dependencies()
         self.deploy_storage()
         self.deploy_product()

@@ -89,7 +89,7 @@ func TestStagePlacement(t *testing.T) {
 	}
 	issuer := newRESTIssuer(t)
 	state := routeRuntime(backend, issuer, immutableStageApplication{Application{Namespace: stageNamespace, State: ApplicationActive}})
-	state.staging = newStagingOperations(t.Context(), makeMemoryStagingStore(), backend.publicationTarget, state.logger)
+	state.staging = newStagingOperations(t.Context(), makeMemoryStagingStore(), emptyFixtureVariableNames, backend.publicationTarget, state.logger)
 	t.Cleanup(state.staging.waitForShutdown)
 	server := httptest.NewServer(backend.servingHandler())
 	t.Cleanup(server.Close)

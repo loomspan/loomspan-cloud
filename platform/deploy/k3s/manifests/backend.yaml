@@ -67,6 +67,9 @@ spec:
             - name: console-key
               mountPath: /etc/loomspan/console
               readOnly: true
+            - name: variable-key
+              mountPath: /etc/loomspan/variable-encryption
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -94,6 +97,12 @@ spec:
             defaultMode: 292
             items:
               - {key: api-key, path: api-key}
+        - name: variable-key
+          secret:
+            secretName: loomspan-variable-encryption-key
+            defaultMode: 292
+            items:
+              - {key: key, path: key}
 ---
 apiVersion: v1
 kind: Service

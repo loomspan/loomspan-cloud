@@ -289,10 +289,11 @@ func TestCreateApplicationIssuerRecovery(t *testing.T) {
 	address, stop := serveFixture(t, ctx, backend, cloudconfig.Postgres{
 		Host: "127.0.0.1", Port: 5432, Database: "fixture", User: "fixture", TLSMode: "disable", PasswordFile: "/fixture/password",
 	}, StartupDependencies{
-		Connect:         func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
-		Migrate:         func(context.Context, *sql.DB) error { return nil },
-		IssuerTransport: issuer.server.Client().Transport,
-		Wait:            func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false },
+		Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
+		Migrate:               func(context.Context, *sql.DB) error { return nil },
+		InitializeVariableKey: fakeVariableKey,
+		IssuerTransport:       issuer.server.Client().Transport,
+		Wait:                  func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false },
 	}, slog.New(slog.DiscardHandler), issuer.url)
 	defer stop()
 	waitForStatus(t, ctx, address, http.StatusOK)

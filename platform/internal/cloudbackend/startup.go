@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ type RuntimeState struct {
 	Applications *ApplicationOperations
 	staging      *stagingOperations
 	publications *publicationOperations
+	variables    variableSettingsStore
 	logger       *slog.Logger
 }
 
@@ -42,6 +44,10 @@ type StartupDependencies struct {
 	IssuerTransport http.RoundTripper
 	// PackRoot overrides the deployed pack mount for disposable fixtures.
 	PackRoot string
+	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
+	VariableKeyFile string
+	// InitializeVariableKey supplies a startup double when fixtures do not use SQL.
+	InitializeVariableKey func(context.Context, *sql.DB, string) (cipher.AEAD, error)
 	// Wait controls background work timing in tests. It returns false on cancellation.
 	Wait func(context.Context, time.Duration) bool
 }
@@ -83,13 +89,19 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		}
 		return
 	}
+	key, ok := loop.waitForVariableKey(ctx, db)
+	if !ok {
+		db.Close()
+		return
+	}
 	state.Verifier = cloudauth.New(state.Startup.Issuer, loop.deps.IssuerTransport)
 	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}}
 	packRoot := loop.deps.PackRoot
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot
 	}
-	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.logger)
+	state.variables = postgresVariableStore{db: db, key: key}
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, state.variables.configuredNames, loop.placement, loop.logger)
 	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.refresh, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)
@@ -104,6 +116,28 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		next.Reloadable = reloadable
 		current.Store(&next)
 	}
+}
+
+func (loop startupLoop) waitForVariableKey(ctx context.Context, db *sql.DB) (cipher.AEAD, bool) {
+	path := loop.deps.VariableKeyFile
+	if path == "" {
+		path = variableKeyPath
+	}
+	initialize := loop.deps.InitializeVariableKey
+	if initialize == nil {
+		initialize = initializeVariableKey
+	}
+	for ctx.Err() == nil {
+		key, err := initialize(ctx, db, path)
+		if err == nil {
+			return key, ctx.Err() == nil
+		}
+		loop.logger.Warn("Cloud startup waiting for application variable encryption", "stage", "variable-key", "reason", err)
+		if !loop.deps.Wait(ctx, configPollInterval) {
+			break
+		}
+	}
+	return nil, false
 }
 
 func (loop startupLoop) prepare(ctx context.Context) *RuntimeState {

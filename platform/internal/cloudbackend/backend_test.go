@@ -88,8 +88,9 @@ func TestEngineWorkerFailureLeavesDatabaseReadinessIndependent(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- backend.Serve(ctx, listener, path, slog.New(slog.NewTextHandler(io.Discard, nil)), StartupDependencies{
-			Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
-			Migrate: func(context.Context, *sql.DB) error { return nil },
+			Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
+			Migrate:               func(context.Context, *sql.DB) error { return nil },
+			InitializeVariableKey: fakeVariableKey,
 		})
 	}()
 	endpoint := "http://" + listener.Addr().String() + ReadinessPath

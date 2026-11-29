@@ -190,10 +190,11 @@ type stageAttempt struct {
 }
 
 type stagingOperations struct {
-	store     stagingStore
-	ctx       context.Context
-	placement func() (target EngineTarget, admitted, shuttingDown bool)
-	logger    *slog.Logger
+	store           stagingStore
+	configuredNames func(context.Context, string) ([]string, error)
+	ctx             context.Context
+	placement       func() (target EngineTarget, admitted, shuttingDown bool)
+	logger          *slog.Logger
 
 	mu      sync.Mutex
 	active  map[revisionKey]*stageAttempt
@@ -202,10 +203,11 @@ type stagingOperations struct {
 }
 
 func newStagingOperations(ctx context.Context, store stagingStore,
+	configuredNames func(context.Context, string) ([]string, error),
 	placement func() (EngineTarget, bool, bool), logger *slog.Logger,
 ) *stagingOperations {
 	return &stagingOperations{
-		ctx: ctx, store: store, placement: placement, logger: logger, active: make(map[revisionKey]*stageAttempt),
+		ctx: ctx, store: store, configuredNames: configuredNames, placement: placement, logger: logger, active: make(map[revisionKey]*stageAttempt),
 	}
 }
 
@@ -273,7 +275,19 @@ func (operations *stagingOperations) validate(key revisionKey, app Application, 
 	if !admitted {
 		return unavailableFeedback(shuttingDown)
 	}
-	report, err = validatePack(operations.ctx, target, key.namespace, data, effectivePublicationSettings(app), variables, nil)
+	namesCtx, stopNames := context.WithTimeout(operations.ctx, reportSQLTimeout)
+	names, err := operations.configuredNames(namesCtx, key.namespace)
+	stopNames()
+	if err != nil {
+		operations.logger.Warn("Could not load configured variable names for staged validation", "reason", databaseReason(err))
+		return unavailableFeedback(false)
+	}
+	configured := make(map[string]bool, len(names))
+	for _, name := range names {
+		configured[name] = true
+	}
+	report, err = validatePack(operations.ctx, target, key.namespace, data, effectivePublicationSettings(app), variables,
+		func(name string) bool { return configured[name] })
 	if err != nil {
 		return unavailableFeedback(false)
 	}

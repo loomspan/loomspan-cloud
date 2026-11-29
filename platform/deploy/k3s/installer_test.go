@@ -30,15 +30,17 @@ const (
 	engineNS       = "loomspan-engine"
 	longhornNS     = "longhorn-system"
 	consoleSecret  = "loomspan-console-api-key"
+	variableSecret = "loomspan-variable-encryption-key"
 )
 
 type document = map[string]any
 
 type fixture struct {
-	Objects map[string]document
-	Devices map[string]document
-	Forbid  string
-	Fail    string
+	Objects     map[string]document
+	Devices     map[string]document
+	Forbid      string
+	Fail        string
+	RecoveryKey string
 }
 
 type kubeEvent struct {
@@ -180,6 +182,137 @@ func TestInstallerContract(t *testing.T) {
 	}
 }
 
+func TestInstallerApplicationVariableKey(t *testing.T) {
+	keyRef := "secret/" + managementNS + "/" + variableSecret
+	jobRef := "job/" + managementNS + "/loomspan-storage-bootstrap"
+	backendRef := "deployment/" + managementNS + "/loomspan-cloud"
+	encoding := func(f fixture) string {
+		key, _ := child(f.Objects[keyRef], "data")["key"].(string)
+		return key
+	}
+	initialize := setupInstaller(t)
+	initialize.run(t, "Initialize", "")
+	installed := initialize.fixture(t)
+	decoded, err := base64.StdEncoding.Strict().DecodeString(installed.RecoveryKey)
+	if err != nil || len(decoded) != 32 || encoding(installed) != base64.StdEncoding.EncodeToString([]byte(installed.RecoveryKey)) {
+		t.Fatal("bootstrap did not preserve the original canonical key")
+	}
+	job := child(child(child(installed.Objects[jobRef], "spec"), "template"), "spec")
+	bootstrap := job["containers"].([]any)[0].(map[string]any)
+	command := bootstrap["command"].([]any)[2].(string)
+	for _, marker := range []string{"test ! -L", "chmod 0700", "install -m 0400 -o 0 -g 0", "ln -T", "cmp -s", "0:0:400:44"} {
+		if !strings.Contains(command, marker) {
+			t.Fatalf("bootstrap is missing protection %s", marker)
+		}
+	}
+	if strings.Contains(command, installed.RecoveryKey) {
+		t.Fatal("bootstrap embeds the key in its command")
+	}
+	for _, target := range []string{"deployment/" + managementNS + "/loomspan-storage-keepalive", "deployment/" + engineNS + "/execution-engine"} {
+		encoded, err := json.Marshal(installed.Objects[target])
+		if err != nil || strings.Contains(string(encoded), "operator-recovery") || strings.Contains(string(encoded), variableSecret) {
+			t.Fatal("an unrelated workload can access variable key material")
+		}
+	}
+	initialEvents := readEvents(t, initialize.dir)
+	initialize.run(t, "Reconcile", "")
+	reconciled := initialize.fixture(t)
+	if encoding(reconciled) != encoding(installed) || reconciled.RecoveryKey != installed.RecoveryKey {
+		t.Fatal("closed-stdin reconcile changed variable key material")
+	}
+	for _, event := range readEvents(t, initialize.dir)[len(initialEvents):] {
+		if slices.Contains([]string{"create", "exec"}, event.Args[2]) {
+			t.Fatal("reconcile recreated credentials or ran recovery")
+		}
+	}
+	delete(reconciled.Objects, keyRef)
+	initialize.write(t, reconciled)
+	before := len(readEvents(t, initialize.dir))
+	initialize.run(t, "Reconcile", "Restore the original variable key")
+	for _, event := range readEvents(t, initialize.dir)[before:] {
+		if event.Args[2] == "apply" && !slices.Contains(event.Args, "--dry-run=server") {
+			t.Fatal("missing key allowed workload changes")
+		}
+	}
+
+	for _, tc := range []struct{ name, key, wantError string }{
+		{"original", installed.RecoveryKey, ""},
+		{"missing", "", "protected variable key"},
+		{"invalid", strings.Repeat("z", 44), "protected variable encryption recovery copy is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recovery := setupInstaller(t)
+			restored := recovery.fixture(t)
+			restored.RecoveryKey = tc.key
+			volume := restored.Devices["volumes.longhorn.io/"+longhornNS+"/pvc-fixture"]
+			restored.Objects["volumes.longhorn.io/"+longhornNS+"/pvc-fixture"] = document{
+				"spec":   document{"encrypted": true, "accessMode": "rwx", "size": "10737418240"},
+				"status": document{"state": "detached"},
+			}
+			if volume == nil {
+				t.Fatal("restored share fixture missing")
+			}
+			claim := restored.Devices["pvc/"+managementNS+"/loomspan-data"]
+			child(claim, "spec")["volumeName"] = "loomspan-recovered-data"
+			pv := restored.Devices["pv//pvc-fixture"]
+			child(pv, "metadata")["name"] = "loomspan-recovered-data"
+			restored.Devices["pv//loomspan-recovered-data"] = pv
+			recovery.write(t, restored)
+			recovery.run(t, "Recover", tc.wantError)
+			after := recovery.fixture(t)
+			for key := range after.Objects {
+				if strings.HasPrefix(key, "pod/"+managementNS+"/loomspan-variable-key-recovery-") {
+					t.Fatal("temporary recovery Pod was left behind")
+				}
+			}
+			keyCreate, backendApply, read := -1, -1, -1
+			for i, event := range readEvents(t, recovery.dir) {
+				if event.Args[2] == "exec" {
+					read = i
+					if !strings.Contains(event.Args[len(event.Args)-1], "0:0:400:44") {
+						t.Fatal("recovery key read did not verify ownership, mode and bounded size")
+					}
+				}
+				for _, obj := range event.Documents {
+					name := child(obj, "metadata")["name"]
+					switch obj["kind"] {
+					case "Pod":
+						spec := child(obj, "spec")
+						container := spec["containers"].([]any)[0].(map[string]any)
+						mount := container["volumeMounts"].([]any)[0].(map[string]any)
+						if spec["automountServiceAccountToken"] != false || spec["activeDeadlineSeconds"] != float64(120) ||
+							mount["subPath"] != "operator-recovery" || mount["readOnly"] != true ||
+							child(container, "securityContext")["readOnlyRootFilesystem"] != true {
+							t.Fatal("recovery Pod capacity or mount scope did not match the protected contract")
+						}
+					case "Secret":
+						if name == variableSecret {
+							keyCreate = i
+							if obj["immutable"] != true || child(obj, "stringData")["key"] != true || event.Args[2] != "create" {
+								t.Fatal("key Secret was not created through immutable stdin input")
+							}
+						}
+					case "Deployment":
+						if name == "loomspan-cloud" {
+							backendApply = i
+						}
+					}
+				}
+			}
+			if tc.wantError != "" {
+				if after.Objects[keyRef] != nil || after.Objects[backendRef] != nil || keyCreate != -1 || backendApply != -1 {
+					t.Fatal("invalid recovery applied a key Secret or backend")
+				}
+				return
+			}
+			if read < 0 || !(read < keyCreate && keyCreate < backendApply) || encoding(after) != encoding(installed) ||
+				after.RecoveryKey != installed.RecoveryKey {
+				t.Fatal("replacement cluster did not provision the original key before deploying Go")
+			}
+		})
+	}
+}
+
 func TestInstallerRejectsStorageDrift(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -218,6 +351,7 @@ func TestInstallerRejectsStorageDrift(t *testing.T) {
 			for key, obj := range f.Devices {
 				f.Objects[key] = obj
 			}
+			f.seedVariableKey()
 			tc.edit(&f)
 			test.write(t, f)
 			mode := "Reconcile"
@@ -249,6 +383,7 @@ func TestInstallerMaintainsSharedConsoleCredential(t *testing.T) {
 	for name, obj := range legacy.Devices {
 		legacy.Objects[name] = obj
 	}
+	legacy.seedVariableKey()
 	legacy.Objects["deployment/"+managementNS+"/loomspan-cloud"] = document{"spec": document{
 		"template": document{"spec": document{"volumes": []document{{"name": "engine-tls"}}}},
 	}}
@@ -333,7 +468,7 @@ func assertBackendManifest(t *testing.T, obj document) {
 		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
 		"/var/lib/loomspan/catalogs": "catalogs", "/etc/loomspan/config": "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
-		"/etc/loomspan/console": "",
+		"/etc/loomspan/console": "", "/etc/loomspan/variable-encryption": "",
 	}
 	for _, value := range container["volumeMounts"].([]any) {
 		mount := value.(map[string]any)
@@ -370,6 +505,11 @@ func assertBackendManifest(t *testing.T, obj document) {
 			item := secret["items"].([]any)[0].(map[string]any)
 			if secret["secretName"] != consoleSecret || item["key"] != "api-key" || item["path"] != "api-key" {
 				t.Fatal("Cloud Console key must use the installation projection")
+			}
+		case "variable-key":
+			item := secret["items"].([]any)[0].(map[string]any)
+			if secret["secretName"] != variableSecret || item["key"] != "key" || item["path"] != "key" {
+				t.Fatal("Cloud variable key must use its exclusive Secret projection")
 			}
 		}
 	}
@@ -471,21 +611,22 @@ func (test installerFixture) run(t *testing.T, mode, wantError string) {
 		"-EngineImage", "example.invalid/engine:fixture", "-ClusterIssuer", "fixture-issuer",
 	}
 	script := test.installer
-	if mode == "Initialize" {
+	if mode == "Initialize" || mode == "Recover" {
 		script = filepath.Join(test.dir, "initialize.ps1")
-		body := `param([string]$Installer, [string]$InitialConfig)
+		body := `param([string]$Installer, [string]$InitialConfig, [string]$Mode)
 $ErrorActionPreference = 'Stop'
 function global:Read-Host {
     param([string]$Prompt, [switch]$AsSecureString)
     if (!$AsSecureString) { throw 'Installer failed to use the hidden input form.' }
     ConvertTo-SecureString 'synthetic fixture passphrase 🔐' -AsPlainText -Force
 }
-& $Installer -Mode Initialize -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -EngineImage example.invalid/engine:fixture -ClusterIssuer fixture-issuer -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres -InitialConfig $InitialConfig
+$inputFile = if ($Mode -eq 'Initialize') { @{ InitialConfig = $InitialConfig } } else { @{ RecoveredVolume = 'pvc-fixture' } }
+& $Installer -Mode $Mode -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -EngineImage example.invalid/engine:fixture -ClusterIssuer fixture-issuer -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres @inputFile
 `
 		if err := os.WriteFile(script, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		common = []string{test.installer, test.sample}
+		common = []string{test.installer, test.sample, mode}
 	}
 	cmd := exec.Command(test.pwsh, append([]string{"-NoLogo", "-NoProfile", "-File", script}, common...)...)
 	cmd.Env = append(os.Environ(), "LOOMSPAN_KUBE_FIXTURE="+test.dir, "PATH="+test.dir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -501,6 +642,11 @@ function global:Read-Host {
 				t.Fatal("installer wrote Console credentials to its output")
 			}
 		}
+	}
+	variable := test.fixture(t).RecoveryKey
+	if variable != "" && (strings.Contains(string(result), variable) ||
+		strings.Contains(string(result), base64.StdEncoding.EncodeToString([]byte(variable)))) {
+		t.Fatal("installer wrote the variable key to its output")
 	}
 	if wantError == "" && err != nil {
 		t.Fatalf("%s failed: %v\n%s", mode, err, result)
@@ -523,6 +669,14 @@ func (test installerFixture) write(t *testing.T, f fixture) {
 	t.Helper()
 	if err := writeFixture(test.dir, f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func (f *fixture) seedVariableKey() {
+	f.RecoveryKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	f.Objects["secret/"+managementNS+"/"+variableSecret] = document{
+		"type": "Opaque", "immutable": true,
+		"data": document{"key": base64.StdEncoding.EncodeToString([]byte(f.RecoveryKey))},
 	}
 }
 
@@ -583,6 +737,7 @@ func runFakeKube(dir string, args []string) error {
 	}
 	event := kubeEvent{Args: args}
 	var rawConsoleKey string
+	var rawVariableKey string
 	decoder := yaml.NewDecoder(strings.NewReader(string(raw)))
 	for {
 		var obj document
@@ -596,6 +751,11 @@ func runFakeKube(dir string, args []string) error {
 			data := child(obj, "stringData")
 			rawConsoleKey, _ = data["api-key"].(string)
 			data["api-key"] = len(rawConsoleKey) == 64
+		} else if obj["kind"] == "Secret" && child(obj, "metadata")["name"] == variableSecret {
+			data := child(obj, "stringData")
+			rawVariableKey, _ = data["key"].(string)
+			decoded, err := base64.StdEncoding.Strict().DecodeString(rawVariableKey)
+			data["key"] = err == nil && len(decoded) == 32 && base64.StdEncoding.EncodeToString(decoded) == rawVariableKey
 		} else if obj["kind"] == "Secret" {
 			data := child(obj, "stringData")
 			data["CRYPTO_KEY_VALUE"] = data["CRYPTO_KEY_VALUE"] == fakePassphrase
@@ -644,7 +804,7 @@ func runFakeKube(dir string, args []string) error {
 		return nil
 	case "create":
 		kinds := map[string]string{"Secret": "secret", "ConfigMap": "configmap", "StorageClass": "storageclass",
-			"PersistentVolumeClaim": "pvc", "PersistentVolume": "pv", "Job": "job"}
+			"PersistentVolumeClaim": "pvc", "PersistentVolume": "pv", "Job": "job", "Pod": "pod"}
 		for _, obj := range event.Documents {
 			meta := child(obj, "metadata")
 			namespace, _ := meta["namespace"].(string)
@@ -661,6 +821,10 @@ func runFakeKube(dir string, args []string) error {
 				delete(obj, "stringData")
 				obj["data"] = document{"api-key": base64.StdEncoding.EncodeToString([]byte(rawConsoleKey))}
 			}
+			if name == variableSecret {
+				delete(obj, "stringData")
+				obj["data"] = document{"key": base64.StdEncoding.EncodeToString([]byte(rawVariableKey))}
+			}
 			if device := f.Devices[key]; device != nil && name != "loomspan-storage-state" {
 				f.Objects[key] = device
 			}
@@ -672,6 +836,13 @@ func runFakeKube(dir string, args []string) error {
 		}
 	case "delete":
 		delete(f.Objects, args[3]+"/"+args[6]+"/"+args[4])
+	case "exec":
+		pod := f.Objects["pod/"+args[4]+"/"+args[5]]
+		if pod == nil || f.RecoveryKey == "" {
+			return fmt.Errorf("NotFound")
+		}
+		_, err := io.WriteString(os.Stdout, f.RecoveryKey)
+		return err
 	case "apply":
 		if f.Fail != "" && slices.Contains(args, f.Fail) {
 			return fmt.Errorf("Conflict")
@@ -686,7 +857,21 @@ func runFakeKube(dir string, args []string) error {
 				}
 			}
 		}
-	case "wait", "rollout":
+	case "wait":
+		if slices.Contains(args, "job/loomspan-storage-bootstrap") {
+			key := f.Objects["secret/"+managementNS+"/"+variableSecret]
+			if key != nil {
+				encoded, _ := child(key, "data")["key"].(string)
+				data, err := base64.StdEncoding.DecodeString(encoded)
+				if err != nil || len(data) != 44 {
+					return fmt.Errorf("invalid variable key projection")
+				}
+				f.RecoveryKey = string(data)
+			} else if f.RecoveryKey == "" {
+				return fmt.Errorf("missing protected variable key")
+			}
+		}
+	case "rollout":
 	default:
 		return fmt.Errorf("unsupported fixture command")
 	}

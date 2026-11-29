@@ -1,0 +1,176 @@
+package cloudbackend
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"io"
+	"os"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
+)
+
+const variableKeyPath = "/etc/loomspan/variable-encryption/key"
+const variableKeyCheckText = "loomspan variable encryption key check v1"
+const variableKeyCheckContext = "loomspan variable key check v1"
+
+var (
+	errInvalidVariableName  = errors.New("Use a nonblank variable name with no surrounding whitespace and at most 256 UTF-8 bytes.")
+	errInvalidVariableValue = errors.New("Supply a nonblank variable value.")
+	errVariableCiphertext   = errors.New("could not authenticate stored application variable")
+)
+
+type variableSettingsStore interface {
+	configuredNames(context.Context, string) ([]string, error)
+	readValues(context.Context, string, []string) (map[string]string, error)
+	set(context.Context, string, string, string, string) error
+	remove(context.Context, string, string, string) error
+}
+
+type postgresVariableStore struct {
+	db  *sql.DB
+	key cipher.AEAD
+}
+
+func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher.AEAD, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, errors.New("cannot read the mounted application variable key")
+	}
+	defer file.Close()
+	keyLength := base64.StdEncoding.EncodedLen(32)
+	encoded, err := io.ReadAll(io.LimitReader(file, int64(keyLength+1)))
+	if err != nil || len(encoded) != keyLength {
+		return nil, errors.New("mounted application variable key must contain a canonical base64-encoded 32-byte key")
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(string(encoded))
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != string(encoded) {
+		return nil, errors.New("mounted application variable key must contain a canonical base64-encoded 32-byte key")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, errors.New("cannot initialize application variable encryption")
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, errors.New("cannot initialize application variable encryption")
+	}
+	if err := verifyVariableKey(ctx, db, aead); err != nil {
+		return nil, err
+	}
+	return aead, nil
+}
+
+func verifyVariableKey(ctx context.Context, db *sql.DB, aead cipher.AEAD) error {
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	authentication := []byte(variableKeyCheckContext)
+	sealed := aead.Seal(nil, nil, []byte(variableKeyCheckText), authentication)
+	if _, err := db.ExecContext(ctx, `INSERT INTO cloud_variable_key_check (singleton, ciphertext)
+		SELECT TRUE, $1 WHERE NOT EXISTS (SELECT 1 FROM cloud_application_variables)
+		ON CONFLICT (singleton) DO NOTHING`, sealed); err != nil {
+		return errors.New("cannot initialize the application variable key check: " + databaseReason(err))
+	}
+	var existing []byte
+	err := db.QueryRowContext(ctx, "SELECT ciphertext FROM cloud_variable_key_check WHERE singleton").Scan(&existing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("application variable key check is missing from initialized data")
+	}
+	if err != nil {
+		return errors.New("cannot read the application variable key check: " + databaseReason(err))
+	}
+	plain, err := aead.Open(nil, nil, existing, authentication)
+	if err != nil || string(plain) != variableKeyCheckText {
+		return errors.New("mounted application variable key does not match PostgreSQL; restore the original key")
+	}
+	return nil
+}
+
+func variableContext(namespace, name string) []byte {
+	return []byte("loomspan application variable v1\x00" + namespace + "\x00" + name)
+}
+
+func (store postgresVariableStore) configuredNames(ctx context.Context, namespace string) ([]string, error) {
+	rows, err := store.db.QueryContext(ctx, "SELECT name FROM cloud_application_variables WHERE namespace = $1 ORDER BY name", namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name []byte
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, string(name))
+	}
+	return names, rows.Err()
+}
+
+func (store postgresVariableStore) readValues(ctx context.Context, namespace string, names []string) (map[string]string, error) {
+	values := make(map[string]string, len(names))
+	if len(names) == 0 {
+		return values, nil
+	}
+	keys := make([][]byte, len(names))
+	for i, name := range names {
+		keys[i] = []byte(name)
+	}
+	rows, err := store.db.QueryContext(ctx, `SELECT name, ciphertext FROM cloud_application_variables
+		WHERE namespace = $1 AND name = ANY($2::bytea[])`, namespace, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, sealed []byte
+		if err := rows.Scan(&name, &sealed); err != nil {
+			return nil, err
+		}
+		plain, err := store.key.Open(nil, nil, sealed, variableContext(namespace, string(name)))
+		if err != nil {
+			return nil, errVariableCiphertext
+		}
+		values[string(name)] = string(plain)
+	}
+	return values, rows.Err()
+}
+
+func (store postgresVariableStore) set(ctx context.Context, namespace, actor, name, value string) error {
+	if publicationpack.VariableNameError(name) != "" {
+		return errInvalidVariableName
+	}
+	if publicationpack.BlankValue(value) {
+		return errInvalidVariableValue
+	}
+	sealed := store.key.Seal(nil, nil, []byte(value), variableContext(namespace, name))
+	return store.edit(ctx, namespace, actor, `INSERT INTO cloud_application_variables (namespace, name, ciphertext)
+		VALUES ($1, $2, $3) ON CONFLICT (namespace, name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext`,
+		namespace, []byte(name), sealed)
+}
+
+func (store postgresVariableStore) remove(ctx context.Context, namespace, actor, name string) error {
+	if publicationpack.VariableNameError(name) != "" {
+		return errInvalidVariableName
+	}
+	return store.edit(ctx, namespace, actor, "DELETE FROM cloud_application_variables WHERE namespace = $1 AND name = $2",
+		namespace, []byte(name))
+}
+
+func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, query string, args ...any) error {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := lockOwnedApplication(ctx, tx, namespace, actor); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

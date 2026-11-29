@@ -246,20 +246,33 @@ type variableName struct {
 
 func readVariableName(node *yaml.Node) variableName {
 	name, ok := yamlString(node)
+	if !ok {
+		return variableName{reason: "name-must-be-string"}
+	}
+	if reason := VariableNameError(name); reason != "" {
+		return variableName{reason: reason}
+	}
+	return variableName{text: name, jsonBytes: jsonStringContentBytes(name)}
+}
+
+const maxVariableNameBytes = 256
+
+// VariableNameError returns the diagnostic reason shared by ZIP discovery and edits.
+func VariableNameError(name string) string {
 	first, _ := utf8.DecodeRuneInString(name)
 	last, _ := utf8.DecodeLastRuneInString(name)
-	var reason string
 	switch {
-	case !ok:
-		reason = "name-must-be-string"
+	case !utf8.ValidString(name):
+		return "invalid-name-encoding"
 	case blank(name):
-		reason = "blank-name"
+		return "blank-name"
 	case frameworkWhitespace(first) || frameworkWhitespace(last):
-		reason = "padded-name"
+		return "padded-name"
+	case len(name) > maxVariableNameBytes:
+		return "name-too-long"
 	default:
-		return variableName{text: name, jsonBytes: jsonStringContentBytes(name)}
+		return ""
 	}
-	return variableName{reason: reason}
 }
 
 func field(node *yaml.Node, name string) *yaml.Node {

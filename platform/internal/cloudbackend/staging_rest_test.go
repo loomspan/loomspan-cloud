@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -35,7 +36,7 @@ func TestStageAdmission(t *testing.T) {
 	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
 	state := routeRuntime(backend, issuer, app)
 	store := makeMemoryStagingStore()
-	state.staging = newStagingOperations(t.Context(), store, func() (EngineTarget, bool, bool) {
+	state.staging = newStagingOperations(t.Context(), store, emptyFixtureVariableNames, func() (EngineTarget, bool, bool) {
 		return EngineTarget{}, false, false
 	}, state.logger)
 	t.Cleanup(state.staging.waitForShutdown)
@@ -128,4 +129,8 @@ func TestStageAdmission(t *testing.T) {
 	if after := upload(request(bytes.NewReader(namePack(name))), 200).revision(t, "unavailable"); after.RevisionID != at64.RevisionID {
 		t.Fatal("rejecting a length-65 skill replaced the current revision")
 	}
+}
+
+func emptyFixtureVariableNames(context.Context, string) ([]string, error) {
+	return nil, nil
 }
