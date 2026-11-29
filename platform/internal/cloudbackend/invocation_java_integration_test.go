@@ -165,7 +165,7 @@ func TestInvokeRealJavaIntegration(t *testing.T) {
 	t.Log("Java completed the admitted fourth Invoke once after the Go caller disconnected")
 }
 
-func authoredStageSample(t *testing.T, namespace string) []byte {
+func authoredStageSample(t *testing.T, namespace string, extra ...stageEntry) []byte {
 	t.Helper()
 	read := func(name string) string {
 		t.Helper()
@@ -175,9 +175,10 @@ func authoredStageSample(t *testing.T, namespace string) []byte {
 		}
 		return string(data)
 	}
-	return stageZIPEntries(t, namespace, []stageEntry{
+	entries := []stageEntry{
 		{"SKILL.md", strings.Replace(read("SKILL.md"), "APPLICATION_NAMESPACE", namespace, 1)},
 		{"loomspan/execution.yaml", read("execution.yaml")},
 		{"loomspan/skills/echo-authored.yaml", read("echo-authored.yaml")},
-	})
+	}
+	return stageZIPEntries(t, namespace, append(entries, extra...))
 }

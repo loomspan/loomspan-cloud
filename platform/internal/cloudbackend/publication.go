@@ -23,12 +23,13 @@ const (
 )
 
 type publicationOperations struct {
-	ctx       context.Context
-	store     publicationStore
-	placement func() (EngineTarget, bool, bool)
-	refresh   func(context.Context, EngineIdentity) (applicationclient.Instance, error)
-	exchange  func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
-	logger    *slog.Logger
+	ctx        context.Context
+	store      publicationStore
+	readValues func(context.Context, string, []string) (map[string]string, error)
+	placement  func() (EngineTarget, bool, bool)
+	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
+	exchange   func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
+	logger     *slog.Logger
 
 	mu      sync.Mutex
 	queues  map[string]*publicationQueue
@@ -58,11 +59,12 @@ type publicationAttempt struct {
 }
 
 func newPublicationOperations(ctx context.Context, store publicationStore,
+	readValues func(context.Context, string, []string) (map[string]string, error),
 	placement func() (EngineTarget, bool, bool),
 	refresh func(context.Context, EngineIdentity) (applicationclient.Instance, error), logger *slog.Logger,
 ) *publicationOperations {
 	ops := &publicationOperations{
-		ctx: ctx, store: store, placement: placement, refresh: refresh, logger: logger,
+		ctx: ctx, store: store, readValues: readValues, placement: placement, refresh: refresh, logger: logger,
 		queues: make(map[string]*publicationQueue),
 	}
 	ops.exchange = ops.dispatchPublish
@@ -315,11 +317,15 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 	if err != nil {
 		return fail(http.StatusUnprocessableEntity, invalidPublicationPack(err))
 	}
+	values, valueErr := ops.resolveValues(intent.key.namespace, pack.Variables)
 	target, admitted, shutdown := ops.placement()
 	if !admitted {
 		return noPlacement(shutdown)
 	}
-	values := map[string]string{}
+	if valueErr != nil {
+		ops.logger.Warn("Could not resolve publication variables", "reason", databaseReason(valueErr))
+		return fail(http.StatusServiceUnavailable, "Could not read the application variables for the selected ZIP. Retry Publish.")
+	}
 	report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables,
 		func(name string) bool { return !publicationpack.BlankValue(values[name]) })
 	if err != nil {
@@ -362,6 +368,15 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		outcome.message = "Could not connect to the execution engine. No Publish request was sent."
 	}
 	return outcome, result
+}
+
+func (ops *publicationOperations) resolveValues(namespace string, variables publicationpack.Discovery) (map[string]string, error) {
+	if len(variables.Names) == 0 {
+		return map[string]string{}, nil
+	}
+	ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
+	defer cancel()
+	return ops.readValues(ctx, namespace, variables.Names)
 }
 
 func invalidPublicationPack(err error) string {

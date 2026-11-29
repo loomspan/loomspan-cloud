@@ -153,7 +153,9 @@ class TenantVertexPolicyTest {
             var selected = vertex("        ? { $var: vertex.field }\n        : not-consulted\n");
             assertThat(POLICY.checkAuthored(selected)).isEmpty();
             assertThatThrownBy(() -> POLICY.requireEffective("milestone", selected, Map.of("vertex.field", option)))
-                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining(CONNECTION + ".gemini{key#3}");
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(CONNECTION + ".gemini{key#3}")
+                    .hasMessageNotContaining(option);
         }
     }
 

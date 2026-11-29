@@ -60,15 +60,19 @@ func validatePack(ctx context.Context, target EngineTarget, namespace string, da
 	if err != nil {
 		return nil, err
 	}
+	return &CompletedValidation{
+		EngineReport:     report,
+		CloudIssues:      []applicationclient.ValidationIssue{},
+		MissingVariables: missingVariables(variables, configured),
+	}, nil
+}
+
+func missingVariables(variables publicationpack.Discovery, configured func(string) bool) []publicationpack.VariableOccurrence {
 	missing := make([]publicationpack.VariableOccurrence, 0)
 	for _, occurrence := range variables.Occurrences {
 		if !configured(occurrence.Name) {
 			missing = append(missing, occurrence)
 		}
 	}
-	return &CompletedValidation{
-		EngineReport:     report,
-		CloudIssues:      []applicationclient.ValidationIssue{},
-		MissingVariables: missing,
-	}, nil
+	return missing
 }

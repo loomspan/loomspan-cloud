@@ -18,7 +18,7 @@ func TestPublishREST(t *testing.T) {
 	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
 	state := routeRuntime(backend, issuer, app)
 	store := &publishRouteStore{}
-	state.publications = newPublicationOperations(t.Context(), store, nil, nil, state.logger)
+	state.publications = newPublicationOperations(t.Context(), store, nil, nil, nil, state.logger)
 	owner := issuer.bearer(t, testissuer.OwnerEmail)
 	post := func(bearer, body, media string) *httptest.ResponseRecorder {
 		t.Helper()

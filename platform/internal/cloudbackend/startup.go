@@ -102,7 +102,8 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	}
 	state.variables = postgresVariableStore{db: db, key: key}
 	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, state.variables.configuredNames, loop.placement, loop.logger)
-	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}}, loop.placement, loop.refresh, loop.logger)
+	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}},
+		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)
 	for loop.deps.Wait(ctx, configPollInterval) {

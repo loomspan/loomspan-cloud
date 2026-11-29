@@ -36,6 +36,7 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("GET "+applicationVariablesPath, backend.listApplicationVariables)
 	backend.api.routes.HandleFunc("PUT "+applicationVariablesPath, backend.setApplicationVariable)
 	backend.api.routes.HandleFunc("DELETE "+applicationVariablesPath, backend.removeApplicationVariable)
+	backend.api.routes.HandleFunc("PUT "+tracePolicyPath, backend.setApplicationTracePolicy)
 	return backend
 }
 

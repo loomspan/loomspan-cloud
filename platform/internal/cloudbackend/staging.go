@@ -271,13 +271,27 @@ func (operations *stagingOperations) validate(key revisionKey, app Application, 
 	if report != nil {
 		return completedFeedback(report)
 	}
+	feedback := operations.validateConfiguredNames(app, data, variables)
+	if feedback.CompletedValidation == nil {
+		return feedback
+	}
+	saveCtx, cancel := context.WithTimeout(operations.ctx, reportSQLTimeout)
+	defer cancel()
+	if err := operations.store.saveReport(saveCtx, key, feedback.CompletedValidation); err != nil {
+		operations.logger.Warn("Could not save staged validation feedback", "reason", databaseReason(err))
+		return unavailableFeedback(false)
+	}
+	return feedback
+}
+
+func (operations *stagingOperations) validateConfiguredNames(app Application, data []byte, variables publicationpack.Discovery) stageValidation {
+	namesCtx, stopNames := context.WithTimeout(operations.ctx, reportSQLTimeout)
+	names, err := operations.configuredNames(namesCtx, app.Namespace)
+	stopNames()
 	target, admitted, shuttingDown := operations.placement()
 	if !admitted {
 		return unavailableFeedback(shuttingDown)
 	}
-	namesCtx, stopNames := context.WithTimeout(operations.ctx, reportSQLTimeout)
-	names, err := operations.configuredNames(namesCtx, key.namespace)
-	stopNames()
 	if err != nil {
 		operations.logger.Warn("Could not load configured variable names for staged validation", "reason", databaseReason(err))
 		return unavailableFeedback(false)
@@ -286,15 +300,9 @@ func (operations *stagingOperations) validate(key revisionKey, app Application, 
 	for _, name := range names {
 		configured[name] = true
 	}
-	report, err = validatePack(operations.ctx, target, key.namespace, data, effectivePublicationSettings(app), variables,
+	report, err := validatePack(operations.ctx, target, app.Namespace, data, effectivePublicationSettings(app), variables,
 		func(name string) bool { return configured[name] })
 	if err != nil {
-		return unavailableFeedback(false)
-	}
-	saveCtx, cancel := context.WithTimeout(operations.ctx, reportSQLTimeout)
-	defer cancel()
-	if err := operations.store.saveReport(saveCtx, key, report); err != nil {
-		operations.logger.Warn("Could not save staged validation feedback", "reason", databaseReason(err))
 		return unavailableFeedback(false)
 	}
 	return completedFeedback(report)

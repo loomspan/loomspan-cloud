@@ -90,6 +90,41 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 	if javaValidateCalls(logDir) != 2 || javaPublishCalls(logDir) != 1 {
 		t.Fatal("no-op called Java")
 	}
+	readGeneration := func() applicationclient.NamespacePublication {
+		t.Helper()
+		snapshot, err := engine.Probe(ctx, consoleKey(stageKey))
+		if err != nil || snapshot.InstanceID != original.InstanceID {
+			t.Fatalf("could not authenticate snapshot from original JVM: %v", err)
+		}
+		for _, row := range snapshot.Namespaces {
+			if row.Namespace == namespace {
+				return row
+			}
+		}
+		t.Fatal("published namespace is absent from fresh snapshot")
+		return applicationclient.NamespacePublication{}
+	}
+	first := readGeneration()
+	edit := func(input string) publishHTTPResult {
+		return settingRequest(t, ctx, base, namespace, bearer, "/settings/trace-policy", input)
+	}
+	edit(`{"tracePersistencePolicy":"ALWAYS"}`).want(t, http.StatusNoContent)
+	edit(`{"tracePersistencePolicy":"incorrect"}`).want(t, http.StatusBadRequest)
+	app, err := (postgresApplicationStore{stateOf(t, backend).DB}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+	active := readGeneration()
+	if err != nil || app.TracePersistence != "ALWAYS" || !matchesJavaPublication(active, namespace, confirmed.Version) ||
+		active.GenerationID != first.GenerationID || javaValidateCalls(logDir) != 2 || javaPublishCalls(logDir) != 1 {
+		t.Fatalf("saving trace policy changed the active generation or failed to persist: %v", err)
+	}
+	updated := authoredStageSample(t, namespace, stageEntry{"asset", "new revision to apply saved trace policy"})
+	newStage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), bearer, bytes.NewReader(updated))).revision(t, "completed")
+	newReceipt := publicationCall(ctx, http.MethodPost, base, namespace, bearer, newStage.RevisionID).
+		receipt(t, http.StatusOK, publicationSucceeded)
+	active = readGeneration()
+	if active.PublicationVersion == nil || *active.PublicationVersion != newReceipt.TargetVersion ||
+		active.GenerationID == first.GenerationID || active.TracePersistencePolicy != "ALWAYS" {
+		t.Fatal("new successful Publish did not apply saved trace policy")
+	}
 	t.Logf("confirmed %s version %s for request %s and retained original ZIP SHA-256 %x", namespace,
 		receipt.TargetVersion, receipt.RequestID, confirmed.Digest)
 }

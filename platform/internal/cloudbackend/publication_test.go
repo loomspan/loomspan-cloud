@@ -77,7 +77,7 @@ func memoryPublicationOps(t *testing.T, refresh func(context.Context, EngineIden
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	store := &memoryPublicationJournal{receipts: make(map[string]publicationReceipt)}
-	ops := newPublicationOperations(ctx, store, nil, refresh, slog.New(slog.DiscardHandler))
+	ops := newPublicationOperations(ctx, store, nil, nil, refresh, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { cancel(); ops.waitForShutdown() })
 	return ops, store
 }

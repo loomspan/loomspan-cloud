@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -154,21 +155,29 @@ func TestPostgresApplicationVariablesIntegration(t *testing.T) {
 
 	// Stage observes row presence even when the value cannot be authenticated.
 	sqlExec(t, db, "UPDATE cloud_application_variables SET ciphertext=$1 WHERE namespace=$2 AND name=$3", []byte("corrupted synthetic ciphertext"), namespace, []byte("place"))
-	stage := func(label string, expectedDispatch bool, missing []string) string {
-		t.Helper()
-		data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label},
+	pack := func(label string) []byte {
+		return stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label},
 			stageEntry{"loomspan/skills/echo.yaml", "name: echo\nexecutor: fixture\nconfig: {a: {$var: place}, b: [{$var: missing}, {$var: place}, {$var: missing}]}\n"})
-		reply := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), owner, bytes.NewReader(data))).revision(t, "completed")
-		if reply.Validation.EngineReport.Valid || len(reply.Validation.EngineReport.Issues) != 1 {
-			t.Fatal("Stage must return independent engine feedback")
+	}
+	assertFeedback := func(report *CompletedValidation, missing []string) {
+		t.Helper()
+		if report == nil || report.EngineReport.Valid || len(report.EngineReport.Issues) != 1 ||
+			report.EngineReport.Issues[0].Message != "Unknown executor" {
+			t.Fatal("validation must return independent engine feedback")
 		}
 		var paths []string
-		for _, occurrence := range reply.Validation.MissingVariables {
+		for _, occurrence := range report.MissingVariables {
+			if occurrence.Source != "loomspan/skills/echo.yaml" {
+				t.Fatal("validation lost the pack-relative authored source")
+			}
 			paths = append(paths, occurrence.Path)
 		}
 		if !reflect.DeepEqual(paths, missing) {
 			t.Fatalf("missing occurrence paths = %v, want %v", paths, missing)
 		}
+	}
+	assertExchange := func(data []byte, expectedDispatch bool) {
+		t.Helper()
 		select {
 		case sent := <-packs:
 			if !expectedDispatch || !bytes.Equal(sent, data) {
@@ -176,13 +185,37 @@ func TestPostgresApplicationVariablesIntegration(t *testing.T) {
 			}
 		default:
 			if expectedDispatch {
-				t.Fatal("Stage did not send Validate")
+				t.Fatal("validation did not send Validate")
 			}
 		}
+	}
+	stage := func(label string, expectedDispatch bool, missing []string) string {
+		t.Helper()
+		data := pack(label)
+		reply := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), owner, bytes.NewReader(data))).revision(t, "completed")
+		assertFeedback(reply.Validation.CompletedValidation, missing)
+		assertExchange(data, expectedDispatch)
 		return reply.RevisionID
 	}
 	original := stage("original", true, []string{"config.b[0]", "config.b[2]"})
+	originalPack := pack("original")
+	inspected, err := publicationpack.Inspect(namespace, originalPack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func(missing []string) {
+		t.Helper()
+		report := state.staging.validateConfiguredNames(app, originalPack, inspected.Variables)
+		assertFeedback(report.CompletedValidation, missing)
+		assertExchange(originalPack, true)
+	}
+	fresh([]string{"config.b[0]", "config.b[2]"})
 	must(remove(namespace, "place"), 204)
+	fresh([]string{"config.a", "config.b[0]", "config.b[1]", "config.b[2]"})
 	list = send("GET", namespace, owner, "", "")
 	must(list, 200)
 	if strings.Contains(string(list.body), `"place"`) || currentStage(t, db, namespace) != original {
