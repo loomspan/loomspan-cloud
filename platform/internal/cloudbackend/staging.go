@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
 
@@ -191,6 +192,7 @@ type stageAttempt struct {
 
 type stagingOperations struct {
 	store           stagingStore
+	missionTimeout  cloudconfig.MissionTimeoutPolicy
 	configuredNames func(context.Context, string) ([]string, error)
 	ctx             context.Context
 	placement       func() (target EngineTarget, admitted, shuttingDown bool)
@@ -202,12 +204,13 @@ type stagingOperations struct {
 	workers sync.WaitGroup
 }
 
-func newStagingOperations(ctx context.Context, store stagingStore,
+func newStagingOperations(ctx context.Context, store stagingStore, missionTimeout cloudconfig.MissionTimeoutPolicy,
 	configuredNames func(context.Context, string) ([]string, error),
 	placement func() (EngineTarget, bool, bool), logger *slog.Logger,
 ) *stagingOperations {
 	return &stagingOperations{
-		ctx: ctx, store: store, configuredNames: configuredNames, placement: placement, logger: logger, active: make(map[revisionKey]*stageAttempt),
+		ctx: ctx, store: store, missionTimeout: missionTimeout, configuredNames: configuredNames,
+		placement: placement, logger: logger, active: make(map[revisionKey]*stageAttempt),
 	}
 }
 
@@ -300,7 +303,7 @@ func (operations *stagingOperations) validateConfiguredNames(app Application, da
 	for _, name := range names {
 		configured[name] = true
 	}
-	report, err := validatePack(operations.ctx, target, app.Namespace, data, effectivePublicationSettings(app), variables,
+	report, err := validatePack(operations.ctx, target, app.Namespace, data, effectivePublicationSettings(app, operations.missionTimeout), variables,
 		func(name string) bool { return configured[name] })
 	if err != nil {
 		return unavailableFeedback(false)

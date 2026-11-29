@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
 
@@ -33,10 +34,10 @@ func unavailableFeedback(shuttingDown bool) stageValidation {
 	return stageValidation{Status: "unavailable", Message: message}
 }
 
-func effectivePublicationSettings(app Application) applicationclient.RuntimeSettings {
+func effectivePublicationSettings(app Application, policy cloudconfig.MissionTimeoutPolicy) applicationclient.RuntimeSettings {
 	return applicationclient.RuntimeSettings{
 		Session: applicationclient.SessionSettings{
-			MissionTimeout: "60s",
+			MissionTimeout: missionTimeoutString(effectiveMissionTimeout(policy, app.MissionTimeoutOverride)),
 			MaxDepth:       32,
 			Attachments:    applicationclient.AttachmentSettings{MaxSize: "20971520B"},
 			Quotas: applicationclient.RuntimeQuotas{

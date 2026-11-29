@@ -31,7 +31,7 @@ func addTraceTools(server *mcp.Server, options ServerOptions) {
 	})
 	getSchema := traceInputSchema[getTraceInput]()
 	nonblankBoundedString(getSchema, "traceId", maxTraceTokenLength)
-	get := &mcp.Tool{Name: GetTraceToolName, Description: "Trace counts, outcome and Framework-accounted usage/completeness. Only native calls count; executor requests/retries and diagnostic usage do not. Zero does not measure executor usage.", InputSchema: getSchema}
+	get := &mcp.Tool{Name: GetTraceToolName, Description: "Trace counts, outcome, completeness and Framework-accounted usage (native only). Excludes executor requests/retries and diagnostic usage.", InputSchema: getSchema}
 	add(get)
 	addValidatedTool(server, get, traceSummaryOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input getTraceInput) (*mcp.CallToolResult, toolEnvelope[getTraceResult], error) {
 		return handleGetTrace(ctx, options, input)

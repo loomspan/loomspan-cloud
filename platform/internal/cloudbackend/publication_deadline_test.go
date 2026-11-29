@@ -98,7 +98,7 @@ func TestPublishOutboundDeadline(t *testing.T) {
 					}
 				}
 				if version := observedVersion.Load(); version != nil {
-					return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR"}]`,
+					return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
 						stageNamespace, *version)
 				}
 				return "[]"

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -63,7 +64,7 @@ func TestStageOutboundDeadline(t *testing.T) {
 			backend := New()
 			state := routeRuntime(backend, issuer, immutableStageApplication{Application{Namespace: stageNamespace, State: ApplicationActive}})
 			engine := tls.client(t, address, backend.proxy.expectedVersion)
-			state.staging = newStagingOperations(t.Context(), stageWaitStore{makeMemoryStagingStore()}, emptyFixtureVariableNames,
+			state.staging = newStagingOperations(t.Context(), stageWaitStore{makeMemoryStagingStore()}, cloudconfig.DefaultMissionTimeoutPolicy(), emptyFixtureVariableNames,
 				func() (EngineTarget, bool, bool) { return EngineTarget{Client: engine}, true, false }, state.logger)
 			t.Cleanup(state.staging.waitForShutdown)
 			handler := backend.servingHandler()

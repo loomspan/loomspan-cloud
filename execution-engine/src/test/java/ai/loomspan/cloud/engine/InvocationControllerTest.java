@@ -60,7 +60,7 @@ class InvocationControllerTest {
     void validatesCallerAndPreservesDiagnosticsFromRealInvocations() throws Exception {
         try (var engine = new InvocationTestEngine(tls)) {
             engine.publish("roles", "loomspan: {}", Map.of(
-                    "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf("restricted") + "rbac_roles: [reviewer]\n"));
+                    "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf("restricted") + "rbac_roles: [reviewer]\n"), "60s");
             for (String invalidCaller : List.of("null", "{}", "{\"issuer\":\"\",\"subject\":\"user\",\"roles\":[]}",
                     "{\"issuer\":\"cloud\",\"subject\":\" \",\"roles\":[]}",
                     "{\"issuer\":\"cloud\",\"subject\":\"user\",\"roles\":null}",
@@ -272,7 +272,7 @@ class InvocationControllerTest {
     private static void installProbe(InvocationTestEngine engine) throws Exception {
         String yaml = InvocationTestEngine.leaf("unused").replace("name: echo-release", "name: probe")
                 .replace("executor: milestone-host:echo-release", "executor: milestone-host:signal");
-        engine.publish("probe", "loomspan: {}", Map.of("loomspan/skills/probe.yaml", yaml));
+        engine.publish("probe", "loomspan: {}", Map.of("loomspan/skills/probe.yaml", yaml), "60s");
     }
 
     @TestConfiguration(proxyBeanMethods = false)

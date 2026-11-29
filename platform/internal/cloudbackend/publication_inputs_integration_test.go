@@ -154,11 +154,10 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 			return publicationWireInputs{}
 		}
 	}
-	stage := func(namespace, bearer string, data []byte) string {
+	stage := func(namespace, bearer string, data []byte) (string, publicationWireInputs) {
 		t.Helper()
 		reply := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), bearer, bytes.NewReader(data))).revision(t, "completed")
-		next("/internal/v1/validate", namespace, data)
-		return reply.RevisionID
+		return reply.RevisionID, next("/internal/v1/validate", namespace, data)
 	}
 	values := map[string]string{
 		"provider.key": "synthetic key", "app.region": " west ", "records.url": "https://records.example.test",
@@ -179,11 +178,11 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 			t.Fatal("publication did not read its referenced variables")
 		}
 	}
-	assertSettings := func(wire publicationWireInputs, policy string) {
+	assertSettings := func(wire publicationWireInputs, policy, timeout string) {
 		t.Helper()
 		want := applicationclient.RuntimeSettings{
 			Session: applicationclient.SessionSettings{
-				MissionTimeout: "60s",
+				MissionTimeout: timeout,
 				MaxDepth:       32,
 				Attachments:    applicationclient.AttachmentSettings{MaxSize: "20971520B"},
 				Quotas: applicationclient.RuntimeQuotas{MaxSkillInvocations: 64, MaxToolInvocations: 128,
@@ -195,37 +194,45 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 			t.Fatal("engine received unexpected runtime settings")
 		}
 	}
-	assertPublish := func(namespace string, data []byte, response publishHTTPResult, policy string, values map[string]string) publicationReceipt {
+	assertPublish := func(namespace string, data []byte, response publishHTTPResult, policy, timeout string, values map[string]string) publicationReceipt {
 		t.Helper()
 		receipt := response.receipt(t, http.StatusOK, publicationSucceeded)
 		publish := next("/internal/v1/publish", namespace, data)
-		assertSettings(publish, policy)
+		assertSettings(publish, policy, timeout)
 		if publish.metadata.PublicationVersion != receipt.TargetVersion || !maps.Equal(publish.metadata.VariableValues, values) {
 			t.Fatal("Publish did not reuse exact captured inputs")
 		}
 		return receipt
 	}
-	revision := stage(namespace, owner, pack)
+	editTimeout := func(input string) {
+		t.Helper()
+		settingRequest(t, ctx, base, namespace, owner, "/settings/mission-timeout", input).want(t, http.StatusNoContent)
+	}
+	editTimeout(`{"override":"1m10.125s"}`)
+	revision, staged := stage(namespace, owner, pack)
+	assertSettings(staged, "ONERROR", "70125ms")
 	release := make(chan struct{})
 	validateGate.Store(&release)
 	inFlight := make(chan publishHTTPResult, 1)
 	go func() { inFlight <- publicationCall(ctx, http.MethodPost, base, namespace, owner, revision) }()
-	assertSettings(next("/internal/v1/validate", namespace, pack), "ONERROR")
+	assertSettings(next("/internal/v1/validate", namespace, pack), "ONERROR", "70125ms")
 	assertRead(namespace)
 	const replacement = " edited region "
 	edit(namespace, owner, "app.region", replacement)
 	settingRequest(t, ctx, base, namespace, owner, "/settings/trace-policy", `{"tracePersistencePolicy":"ALWAYS"}`).
 		want(t, http.StatusNoContent)
+	editTimeout(`{"override":"80s"}`)
 	close(release)
-	assertPublish(namespace, pack, <-inFlight, "ONERROR", values)
+	assertPublish(namespace, pack, <-inFlight, "ONERROR", "70125ms", values)
 
 	values["app.region"] = replacement
 	pack = archive(namespace, "edited")
-	revision = stage(namespace, owner, pack)
+	revision, staged = stage(namespace, owner, pack)
+	assertSettings(staged, "ALWAYS", "80s")
 	response := publicationCall(ctx, http.MethodPost, base, namespace, owner, revision)
-	assertSettings(next("/internal/v1/validate", namespace, pack), "ALWAYS")
+	assertSettings(next("/internal/v1/validate", namespace, pack), "ALWAYS", "80s")
 	assertRead(namespace)
-	current := assertPublish(namespace, pack, response, "ALWAYS", values)
+	current := assertPublish(namespace, pack, response, "ALWAYS", "80s", values)
 
 	otherOwner := issuer.bearer(t, "other@example.test")
 	other := createStageApplication(t, ctx, base, otherOwner, "west")
@@ -237,14 +244,16 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 		edit(other, otherOwner, name, value)
 	}
 	otherPack := archive(other, "other")
-	otherRevision := stage(other, otherOwner, otherPack)
+	otherRevision, staged := stage(other, otherOwner, otherPack)
+	assertSettings(staged, "ONERROR", "60s")
 	response = publicationCall(ctx, http.MethodPost, base, other, otherOwner, otherRevision)
-	assertSettings(next("/internal/v1/validate", other, otherPack), "ONERROR")
+	assertSettings(next("/internal/v1/validate", other, otherPack), "ONERROR", "60s")
 	assertRead(other)
-	assertPublish(other, otherPack, response, "ONERROR", otherValues)
+	assertPublish(other, otherPack, response, "ONERROR", "60s", otherValues)
 
 	pack = archive(namespace, "rejected")
-	revision = stage(namespace, owner, pack)
+	revision, staged = stage(namespace, owner, pack)
+	assertSettings(staged, "ALWAYS", "80s")
 	variables := state.variables.(postgresVariableStore)
 	remove, err := http.NewRequestWithContext(ctx, http.MethodDelete, base+createApplicationPath+"/"+namespace+"/variables?name=app.region", nil)
 	if err != nil {
@@ -258,7 +267,7 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 		t.Helper()
 		response := publicationCall(ctx, http.MethodPost, base, namespace, owner, revision)
 		receipt := response.receipt(t, http.StatusUnprocessableEntity, publicationFailed)
-		assertSettings(next("/internal/v1/validate", namespace, pack), "ALWAYS")
+		assertSettings(next("/internal/v1/validate", namespace, pack), "ALWAYS", "80s")
 		assertRead(namespace)
 		if receipt.Message == nil {
 			t.Fatal("failed receipt has no validation message")

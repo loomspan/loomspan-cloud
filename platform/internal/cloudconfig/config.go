@@ -18,8 +18,18 @@ const (
 )
 
 type Startup struct {
-	Issuer   string
-	Postgres Postgres
+	Issuer         string
+	Postgres       Postgres
+	MissionTimeout MissionTimeoutPolicy
+}
+
+type MissionTimeoutPolicy struct {
+	Default time.Duration
+	Maximum time.Duration
+}
+
+func DefaultMissionTimeoutPolicy() MissionTimeoutPolicy {
+	return MissionTimeoutPolicy{Default: 60 * time.Second, Maximum: 120 * time.Second}
 }
 
 type Postgres struct {

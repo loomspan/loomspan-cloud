@@ -1,4 +1,6 @@
 startup:
+  mission-timeout-default: 60s
+  mission-timeout-maximum: 120s
   issuer: https://project-ref.supabase.co/auth/v1
   postgres:
     host: db.project-ref.supabase.co

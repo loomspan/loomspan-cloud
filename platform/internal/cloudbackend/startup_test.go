@@ -159,11 +159,13 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 		t.Fatal("bad startup entry did not skip its application")
 	}
 	nextStartup := strings.ReplaceAll(startupConfig, "first.invalid", "second.invalid")
+	nextStartup = strings.Replace(nextStartup, "  issuer:", "  mission-timeout-default: 90s\n  mission-timeout-maximum: 100s\n  issuer:", 1)
 	replaceConfig(t, config, nextStartup+second)
 	reload <- struct{}{}
 	wait()
 	next := stateOf(t, backend)
-	if next.Startup.Issuer != old.Startup.Issuer || next.Reloadable.SubscriptionPermissionCheckInterval() != 50*time.Second || next.DB != db {
+	if next.Startup.Issuer != old.Startup.Issuer || next.Startup.MissionTimeout != old.Startup.MissionTimeout ||
+		next.Reloadable.SubscriptionPermissionCheckInterval() != 50*time.Second || next.DB != db {
 		t.Fatalf("wrong retained startup or changed interval: %+v", next)
 	}
 	if old.Verifier == nil || next.Verifier != old.Verifier || old.Applications == nil || next.Applications != old.Applications {
@@ -262,6 +264,77 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	}
 	if startup, _, err := cloudconfig.ReadStartup(config); err != nil || startup.Issuer != "https://second.invalid/auth/v1" {
 		t.Fatalf("fresh startup did not observe the new issuer: %v", err)
+	}
+}
+
+func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "cloud.yaml")
+	write := func(limit string) {
+		t.Helper()
+		replaceConfig(t, config, strings.Replace(startupConfig, "  issuer:",
+			"  mission-timeout-maximum: "+limit+"\n  issuer:", 1))
+	}
+	write("45s")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	backend, listener := New(), loopback(t)
+	var log bytes.Buffer
+	waiting, corrected := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	attempt := make(chan struct{}, 1)
+	retried := false
+	deps := StartupDependencies{
+		Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) {
+			attempt <- struct{}{}
+			return sql.Open("pgx", "")
+		},
+		Migrate:               func(context.Context, *sql.DB) error { return nil },
+		InitializeVariableKey: fakeVariableKey,
+		Wait: func(ctx context.Context, _ time.Duration) bool {
+			if retried {
+				<-ctx.Done()
+				return false
+			}
+			retried = true
+			select {
+			case <-ctx.Done():
+				return false
+			case waiting <- struct{}{}:
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-corrected:
+				return true
+			}
+		},
+	}
+	go func() { done <- backend.Serve(ctx, listener, config, slog.New(slog.NewTextHandler(&log, nil)), deps) }()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("invalid timeout did not keep startup waiting")
+	}
+	address := "http://" + listener.Addr().String() + ReadinessPath
+	waitForStatus(t, ctx, address, http.StatusServiceUnavailable)
+	select {
+	case <-attempt:
+		t.Fatal("invalid timeout allowed a database connection attempt")
+	default:
+	}
+	write("80s")
+	close(corrected)
+	waitForStatus(t, ctx, address, http.StatusOK)
+	want := cloudconfig.MissionTimeoutPolicy{Default: time.Minute, Maximum: 80 * time.Second}
+	if state := stateOf(t, backend); state.Startup.MissionTimeout != want {
+		t.Fatalf("corrected policy = %+v, want %+v", state.Startup.MissionTimeout, want)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "startup.mission-timeout-maximum") {
+		t.Fatal("startup error did not identify the invalid timeout settings")
 	}
 }
 

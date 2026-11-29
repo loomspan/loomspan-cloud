@@ -54,7 +54,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, stageNamespace)
-		if err != nil || app.CurrentPublicationRequestID != nil || app.CurrentStagedRevision != nil {
+		if err != nil || app.CurrentPublicationRequestID != nil || app.CurrentStagedRevision != nil || app.MissionTimeoutOverride != nil {
 			t.Fatalf("upgraded application = %+v, %v", app, err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id = 3 AND is_applied", 1)

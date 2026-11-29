@@ -20,6 +20,43 @@ const validStartup = `startup:
       mode: verify-full
 `
 
+func TestMissionTimeoutStartupConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cloud.yaml")
+	for _, test := range []struct {
+		name, settings string
+		want           MissionTimeoutPolicy
+		field          string
+	}{
+		{"omitted", "", MissionTimeoutPolicy{60 * time.Second, 120 * time.Second}, ""},
+		{"default only", "  mission-timeout-default: 90s\n", MissionTimeoutPolicy{90 * time.Second, 120 * time.Second}, ""},
+		{"maximum only", "  mission-timeout-maximum: 80s\n", MissionTimeoutPolicy{60 * time.Second, 80 * time.Second}, ""},
+		{"equal", "  mission-timeout-default: 90s\n  mission-timeout-maximum: 1m30s\n", MissionTimeoutPolicy{90 * time.Second, 90 * time.Second}, ""},
+		{"mixed units", "  mission-timeout-default: 1250ms\n  mission-timeout-maximum: 1m10.125s\n", MissionTimeoutPolicy{1250 * time.Millisecond, 70125 * time.Millisecond}, ""},
+		{"maximum below default", "  mission-timeout-maximum: 45s\n", MissionTimeoutPolicy{}, "startup.mission-timeout-maximum"},
+		{"default above maximum", "  mission-timeout-default: 150s\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+		{"numeric", "  mission-timeout-default: 90\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+		{"quoted unitless", "  mission-timeout-default: '90'\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+		{"null", "  mission-timeout-default: null\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+		{"malformed", "  mission-timeout-maximum: tomorrow\n", MissionTimeoutPolicy{}, "startup.mission-timeout-maximum"},
+		{"zero", "  mission-timeout-default: 0s\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+		{"negative", "  mission-timeout-default: -1s\n", MissionTimeoutPolicy{}, "startup.mission-timeout-default"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeConfig(t, path, strings.Replace(validStartup, "  issuer:", test.settings+"  issuer:", 1))
+			startup, _, err := ReadStartup(path)
+			if test.field != "" {
+				if err == nil || !strings.Contains(err.Error(), test.field) {
+					t.Fatalf("error = %v, want reference to %s", err, test.field)
+				}
+				return
+			}
+			if err != nil || startup.MissionTimeout != test.want {
+				t.Fatalf("policy = %+v, %v; want %+v", startup.MissionTimeout, err, test.want)
+			}
+		})
+	}
+}
+
 func TestProductionExample(t *testing.T) {
 	startup, reloadable, err := ReadStartup("../../deploy/k3s/cloud.example.yaml")
 	if err != nil {
@@ -27,7 +64,8 @@ func TestProductionExample(t *testing.T) {
 	}
 	if startup.Issuer != "https://project-ref.supabase.co/auth/v1" ||
 		startup.Postgres.PasswordFile != PasswordPath || startup.Postgres.TLSMode != "verify-full" ||
-		startup.Postgres.Port != 5432 || reloadable.SubscriptionPermissionCheckInterval() != 60*time.Second {
+		startup.Postgres.Port != 5432 || startup.MissionTimeout != DefaultMissionTimeoutPolicy() ||
+		reloadable.SubscriptionPermissionCheckInterval() != 60*time.Second {
 		t.Fatalf("wrong example values: %+v", startup)
 	}
 	for namespace, want := range map[string]Quotas{"u42-sales": {0, 100000000, 100000000}, "u42-other": {100000000, 100000000, 100000000}} {

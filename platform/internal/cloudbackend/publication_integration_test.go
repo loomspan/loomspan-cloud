@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
@@ -108,7 +109,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		namespace := createStageApplication(t, ctx, base, bearer, "sales")
 		db := stateOf(t, backend).DB
 		packs := packStore{root}
-		store := postgresPublicationStore{db, packs}
+		store := postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
 		_, err := store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
 		var selection publicationSelection
 		if !errors.As(err, &selection) || selection.Code != "not_yet_published" {
@@ -274,7 +275,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='ambiguous-legacy'", 0)
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='recorded-legacy' AND pod_uid='phase-one-pod'", 1)
 		assertCount(t, db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id='phase-one-request'", 1)
-		store := postgresPublicationStore{db, packs}
+		store := postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
 		current, err := currentConfirmedPublication(ctx, db, stageNamespace)
 		if err != nil || current.Version != version || current.Digest != digest || current.RevisionID != revision {
 			t.Fatalf("upgraded current = %+v, %v", current, err)
@@ -302,7 +303,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
 		sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 		packs := packStore{t.TempDir()}
-		staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs}
+		staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
 		stage := func(label string) stagedRevision {
 			t.Helper()
 			data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
@@ -556,7 +557,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatalf("required variable faults called Publish, total installs %d", installs.Load())
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','unconfirmed')", 0)
-		missingMount := postgresPublicationStore{db, packStore{filepath.Join(root, "unmounted")}}
+		missingMount := postgresPublicationStore{db, packStore{filepath.Join(root, "unmounted")}, cloudconfig.DefaultMissionTimeoutPolicy()}
 		if _, err := missingMount.accept(ctx, namespace, testissuer.OwnerEmail, blankRevision.ID); !errors.Is(err, errPublicationUnavailable) {
 			t.Fatalf("missing pack mount was not reported as storage unavailable: %v", err)
 		}
@@ -639,7 +640,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 				sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
 				sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 				packs := packStore{t.TempDir()}
-				staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs}
+				staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
 				accept := func(label string) publicationIntent {
 					t.Helper()
 					data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
@@ -802,7 +803,7 @@ func TestPublishPlacement(t *testing.T) {
 		case matchingSnapshot <- time.Now():
 		default:
 		}
-		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR"}]`, stageNamespace, *version)
+		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, stageNamespace, *version)
 	}))
 	engine := tls.client(t, peer, backend.proxy.expectedVersion)
 	setStageObserver(backend, engine, source.run)

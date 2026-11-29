@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
 
 type publicationStatus string
@@ -100,8 +101,9 @@ type publicationStore interface {
 }
 
 type postgresPublicationStore struct {
-	db    *sql.DB
-	packs packStore
+	db             *sql.DB
+	packs          packStore
+	missionTimeout cloudconfig.MissionTimeoutPolicy
 }
 
 // ConfirmedPublication ties the current version to its original staged pack.
@@ -196,7 +198,7 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 		pack.Version = rand.Text()
 	}
 	intent := publicationIntent{
-		key: revisionKey{namespace, pack.RevisionID}, digest: pack.Digest, settings: effectivePublicationSettings(app),
+		key: revisionKey{namespace, pack.RevisionID}, digest: pack.Digest, settings: effectivePublicationSettings(app, store.missionTimeout),
 		receipt: publicationReceipt{RequestID: rand.Text(), Operation: operation, TargetVersion: pack.Version, Status: publicationPending},
 	}
 	if _, err := tx.ExecContext(attempt, `INSERT INTO cloud_publication_requests

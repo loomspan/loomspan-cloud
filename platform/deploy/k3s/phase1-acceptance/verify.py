@@ -22,7 +22,6 @@ MODULE = Path(__file__).resolve().parents[3]
 REPO = MODULE.parent
 MANIFESTS = MODULE / "deploy/k3s/manifests"
 SAMPLE = MODULE / "internal/cloudbackend/testdata/staging"
-FRAMEWORK_COMMIT = "4046cbcf5fb00df8967381706585336221b0aefc"
 HOST = "phase1-cloud.test"
 ENGINE_DNS = "execution-engine.loomspan-engine.svc"
 MANAGEMENT = "loomspan-management"
@@ -139,14 +138,14 @@ class Fixture:
         version = run("go", "run", "./internal/buildtool", "framework-inputs", "version").strip()
         run("go", "run", "./internal/buildtool", "framework-inputs", "verify")
         assert re.fullmatch(r"[\w.\-]+", version), f"unexpected pinned version {version!r}"
-        assert json.loads((MODULE / "framework-inputs.lock").read_text(encoding="utf-8"))["commit"] == FRAMEWORK_COMMIT
+        framework_commit = json.loads((MODULE / "framework-inputs.lock").read_text(encoding="utf-8"))["commit"]
         jar = self.args.engine_jar.read_bytes()
         with ZipFile(io.BytesIO(jar)) as archive:
             starter = archive.read(f"BOOT-INF/lib/loomspan-spring-boot-starter-{version}.jar")
             jslt_file = next(name for name in archive.namelist() if name.startswith("BOOT-INF/lib/jslt-"))
             jslt = archive.read(jslt_file)
         provenance = json.loads((self.args.engine_jar.parent / "pinned-framework.json").read_text(encoding="utf-8-sig"))
-        assert provenance == {"frameworkCommit": FRAMEWORK_COMMIT, "frameworkVersion": version,
+        assert provenance == {"frameworkCommit": framework_commit, "frameworkVersion": version,
                               "starterSha256": digest(starter), "wrapperSha256": digest(jar)}, "wrapper pin provenance differs"
         engine_context = self.dir / "engine-image"
         cloud_context = self.dir / "cloud-image"
@@ -164,7 +163,7 @@ class Fixture:
         linker = "-X github.com/loomspan/loomspan-cloud/platform/internal/release.productVersion=" + version
         run("go", "build", "-trimpath", "-ldflags", linker, "-o", cloud_context / "loomspan-cloud", "./cmd/loomspan-cloud", env=env)
         run("go", "build", "-trimpath", "-o", cloud_context / "loomspan-testissuer", "./deploy/k3s/testissuer", env=env)
-        emit("inputs", scope=self.scope, frameworkCommit=FRAMEWORK_COMMIT, version=version, images=IMAGES,
+        emit("inputs", scope=self.scope, frameworkCommit=framework_commit, version=version, images=IMAGES,
              wrapperSha256=digest(jar), starterSha256=digest(starter), jsltSha256=digest(jslt),
              fixtureClasses={path.name: digest(path.read_bytes()) for path in classes},
              cloudSha256=digest((cloud_context / "loomspan-cloud").read_bytes()))

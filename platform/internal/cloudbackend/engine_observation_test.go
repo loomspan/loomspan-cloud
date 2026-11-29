@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -214,7 +215,7 @@ func TestEngineObservationReconnectAndRefresh(t *testing.T) {
 			namespaces := rowJSON("p1")
 			switch n := probes.Add(1); n {
 			case 2:
-				namespaces = rowJSON("p2")
+				namespaces = strings.Replace(rowJSON("p2"), "60s", "70.125s", 1)
 			case 3:
 				close(refreshStarted)
 				if !waitSignal(r.Context(), hangRefresh) {
@@ -231,6 +232,11 @@ func TestEngineObservationReconnectAndRefresh(t *testing.T) {
 					return
 				}
 				namespaces = "[]"
+			case 7:
+				namespaces = "[]"
+			case 8:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
 			writeInstance(w, backend.proxy.expectedVersion, jvm, namespaces)
 		case root + "/active-executions":
@@ -279,18 +285,18 @@ func TestEngineObservationReconnectAndRefresh(t *testing.T) {
 	if !ok {
 		t.Fatal("initial namespace absent")
 	}
-	updated, err := backend.RefreshEngine(t.Context(), target.Identity)
-	if err != nil || *updated.Namespaces[0].PublicationVersion != "p2" || updated.Namespaces[0].GenerationID != "generation-p2" {
-		t.Fatalf("refresh did not update the publication: %v", err)
+	updated := backend.freshNamespacePublication(t.Context(), "sales")
+	if updated == nil || *updated.PublicationVersion != "p2" || updated.GenerationID != "generation-p2" ||
+		updated.MissionTimeout != "70.125s" {
+		t.Fatalf("fresh status did not supply the same-generation timeout and publication: %+v", updated)
 	}
-	*updated.Namespaces[0].PublicationVersion = "caller mutation"
+	*updated.PublicationVersion = "caller mutation"
 	if got := backend.EngineObservations().Current.Instance.Namespaces[0]; *got.PublicationVersion != "p2" || got.TracePersistencePolicy != "ONERROR" {
 		t.Fatal("caller changed the live snapshot")
 	}
-	pending := make(chan error, 1)
+	pending := make(chan *applicationclient.NamespacePublication, 1)
 	go func() {
-		_, err := backend.RefreshEngine(t.Context(), target.Identity)
-		pending <- err
+		pending <- backend.freshNamespacePublication(t.Context(), "sales")
 	}()
 	awaitSignal(t, refreshStarted)
 	close(endFirst)
@@ -299,11 +305,14 @@ func TestEngineObservationReconnectAndRefresh(t *testing.T) {
 		return connects.Load() == 2 && state.Current == nil && state.LastDisconnected != nil && !state.LastDisconnected.Connected
 	})
 	assertNoDispatch(t, backend)
+	if row := backend.freshNamespacePublication(t.Context(), "sales"); row != nil {
+		t.Fatal("disconnected status used a cached timeout")
+	}
 	close(hangRefresh)
 	select {
-	case err := <-pending:
-		if !errors.Is(err, ErrEngineObservationUnavailable) {
-			t.Fatalf("stale pending request returned %v", err)
+	case stale := <-pending:
+		if stale != nil {
+			t.Fatalf("stale pending request returned %+v", stale)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("stale refresh was not canceled")
@@ -326,6 +335,12 @@ func TestEngineObservationReconnectAndRefresh(t *testing.T) {
 	}
 	if _, ok := backend.InvokeTarget("sales"); ok {
 		t.Fatal("old namespace leaked across JVM identity")
+	}
+	if row := backend.freshNamespacePublication(t.Context(), "sales"); row != nil {
+		t.Fatal("a fresh snapshot missing the namespace yielded a timeout")
+	}
+	if row := backend.freshNamespacePublication(t.Context(), "sales"); row != nil {
+		t.Fatal("a failed fresh probe yielded a timeout")
 	}
 	if _, err := backend.RefreshEngine(t.Context(), target.Identity); !errors.Is(err, ErrEngineObservationUnavailable) {
 		t.Fatal("refresh changed the expected JVM identity")
@@ -460,7 +475,7 @@ func writeInstance(w http.ResponseWriter, version, jvm, namespaces string) {
 }
 
 func rowJSON(publication string) string {
-	return fmt.Sprintf(`[{"namespace":"sales","generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR"}]`, "generation-"+publication, publication)
+	return fmt.Sprintf(`[{"namespace":"sales","generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, "generation-"+publication, publication)
 }
 
 func writeHandshake(w http.ResponseWriter, jvm, cursor string) {

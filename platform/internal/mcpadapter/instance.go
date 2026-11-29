@@ -68,6 +68,7 @@ func instanceText(result instanceResult) string {
 		writer.quoted(prefix+"namespace", namespace.Namespace)
 		writer.quoted(prefix+"generationId", namespace.GenerationID)
 		writer.quoted(prefix+"tracePersistencePolicy", namespace.TracePersistencePolicy)
+		writer.quoted(prefix+"missionTimeout", namespace.MissionTimeout)
 		if namespace.PublicationVersion == nil {
 			writer.lines = append(writer.lines, prefix+"publicationVersion: null")
 		} else {
@@ -78,9 +79,10 @@ func instanceText(result instanceResult) string {
 }
 
 func instanceOutputSchema() *jsonschema.Schema {
-	namespace := compactObject([]string{"namespace", "generationId", "publicationVersion", "tracePersistencePolicy"}, map[string]*jsonschema.Schema{
+	namespace := compactObject([]string{"namespace", "generationId", "publicationVersion", "tracePersistencePolicy", "missionTimeout"}, map[string]*jsonschema.Schema{
 		"namespace": compactString(), "generationId": compactString(), "publicationVersion": {Types: []string{"string", "null"}},
 		"tracePersistencePolicy": {Enum: []any{"NEVER", "ONERROR", "ALWAYS"}},
+		"missionTimeout":         compactString(),
 	}, true)
 	return compactEnvelopeSchema(compactObject([]string{"observedAt", "instanceId", "namespaces"}, map[string]*jsonschema.Schema{
 		"observedAt": compactString(), "instanceId": compactString(), "namespaces": compactArray(namespace),

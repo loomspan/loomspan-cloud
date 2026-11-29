@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -35,7 +36,7 @@ func TestPublicationDispatchPersistence(t *testing.T) {
 	sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
 	sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 	packs := packStore{t.TempDir()}
-	staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs}
+	staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

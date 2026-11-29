@@ -92,6 +92,17 @@ The installer issues three cert-manager Certificate resources and creates two im
 
 To update configuration, use a temporary authorized management pod with the writable `config` subdirectory. Write a temporary file in that directory, set owner `0:10001` and mode `0640`, then atomically rename it to `cloud.yaml`. During startup, Go rereads invalid YAML settings, including an unreadable password file or invalid CA file reference. It retries an unavailable database with the validated configuration. Once ready, Go rereads `reloadable` every two seconds and takes startup edits on restart. When rotating a password, update the referenced Secret out of band, wait for projection and restart Go so runtime connections use the new credentials. For a replacement Postgres database, restore it, set the replacement Secret and any new startup values, then run Reconcile and restart the existing Go deployment if its pod template is unchanged. Goose checks the restored history before serving.
 
+Set the installation mission timeout in `startup.mission-timeout-default` and
+`startup.mission-timeout-maximum` in `cloud.yaml`. Each setting independently
+defaults to `60s` and `120s` respectively. Use positive durations with explicit
+units and keep the default at or below the maximum. The backend uses the
+startup values until the next installation restart.
+
+A Manager can set a positive application override below the maximum or clear
+it to inherit the installation default. The backend caps an existing override
+at a lowered maximum when preparing a generation and keeps the original
+saved value. A serving generation keeps the timeout captured at publication.
+
 ## Failure and volume recovery
 
 Preserve the passphrase Secret, state ConfigMap, both claims and both PVs, and the Longhorn volume while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.

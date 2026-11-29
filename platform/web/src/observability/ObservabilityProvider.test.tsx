@@ -224,7 +224,7 @@ test("a late instance response cannot overwrite the newly refreshed generation a
     observedAt: "2026-07-27T00:00:00Z", liveMonitoringAvailable: false,
     registeredSkillCount: 0, activeExecutionCount: 0, catalogedTraceCount: 0,
     tracePersistencePolicy: "PERSISTENT", completionGraceTtl: "PT2M", traceCatalogMetadataTtl: "PT168H",
-    namespaces: [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR" }],
+    namespaces: [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }],
   };
   vi.mocked(getObservabilityInstance)
     .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
@@ -242,7 +242,7 @@ test("a late instance response cannot overwrite the newly refreshed generation a
   await act(async () => { screen.getByText("read").click(); });
   expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR");
   await act(async () => {
-    resolveOld({ ...current, namespaces: [{ namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ONERROR" }] });
+    resolveOld({ ...current, namespaces: [{ namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }] });
   });
   expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR");
 });

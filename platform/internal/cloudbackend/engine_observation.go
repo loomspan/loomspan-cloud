@@ -127,6 +127,27 @@ func (backend *Backend) InvokeTarget(namespace string) (EngineTarget, bool) {
 	return target, admitted
 }
 
+func (backend *Backend) freshNamespacePublication(ctx context.Context, namespace string) *applicationclient.NamespacePublication {
+	target, eligible, _ := backend.publicationTarget()
+	if !eligible {
+		return nil
+	}
+	instance, err := backend.RefreshEngine(ctx, target.Identity)
+	if err != nil {
+		return nil
+	}
+	current, eligible, _ := backend.publicationTarget()
+	if !eligible || current.Identity != target.Identity {
+		return nil
+	}
+	for _, row := range instance.Namespaces {
+		if row.Namespace == namespace {
+			return &row
+		}
+	}
+	return nil
+}
+
 func (observer *engineObserver) target(invoke bool, namespace string) (target EngineTarget, admitted, shuttingDown bool) {
 	observer.mu.Lock()
 	defer observer.mu.Unlock()

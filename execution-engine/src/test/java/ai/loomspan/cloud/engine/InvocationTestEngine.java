@@ -57,13 +57,13 @@ final class InvocationTestEngine implements AutoCloseable {
                 """.formatted(release);
     }
 
-    void publish(String version, String configuration, Map<String, String> skills) throws Exception {
+    void publish(String version, String configuration, Map<String, String> skills, String missionTimeout) throws Exception {
         var metadata = JSON.createObjectNode();
         metadata.put("namespace", NAMESPACE);
         metadata.put("publicationVersion", version);
         metadata.putObject("variableValues");
         metadata.set("runtimeSettings", JSON.readTree(
-                PublicationControllerTest.RUNTIME_SETTINGS.replace("ONERROR", "NEVER")));
+                PublicationControllerTest.RUNTIME_SETTINGS.replace("ONERROR", "NEVER").replace("60s", missionTimeout)));
         var body = HttpRequest.BodyPublishers.concat(
                 HttpRequest.BodyPublishers.ofString("--" + BOUNDARY + "\r\n"
                         + "Content-Disposition: form-data; name=\"metadata\"\r\n"
@@ -78,7 +78,7 @@ final class InvocationTestEngine implements AutoCloseable {
     }
 
     void publishLeaf(String release) throws Exception {
-        publish(release, "loomspan: {}", Map.of("loomspan/skills/echo-release.yaml", leaf(release)));
+        publish(release, "loomspan: {}", Map.of("loomspan/skills/echo-release.yaml", leaf(release)), "60s");
     }
 
     static String invocation(String skill, String input, String caller, boolean view) {

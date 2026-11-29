@@ -15,12 +15,14 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static ai.loomspan.cloud.engine.InvocationTestEngine.CALLER;
 import static ai.loomspan.cloud.engine.InvocationTestEngine.JSON;
 import static ai.loomspan.cloud.engine.InvocationTestEngine.invocation;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InvocationCutoverTest {
     @Test
@@ -65,16 +67,16 @@ class InvocationCutoverTest {
             planner.start();
             try (var engine = new InvocationTestEngine(tls)) {
                 try {
-                    publish(engine, planner.getAddress().getPort(), "first");
+                    publish(engine, planner.getAddress().getPort(), "first", "60s");
                     var payload = invocation("parent", "{\"text\":\"ping\"}", CALLER, false);
                     var old = engine.client.sendAsync(engine.invokeRequest(HttpRequest.BodyPublishers.ofString(payload)),
                             HttpResponse.BodyHandlers.ofString());
                     assertThat(plannerReached.await(10, TimeUnit.SECONDS)).isTrue();
                     try (var transit = engine.sendInTransit(payload)) {
-                        publish(engine, planner.getAddress().getPort(), "restored");
+                        publish(engine, planner.getAddress().getPort(), "restored", "5s");
                         assertResult(transit.deliver(), "restored/ping");
                         assertResult(engine.invoke(payload), "restored/ping");
-                        assertThat(old).isNotCompleted();
+                        assertThatThrownBy(() -> old.get(6, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
                         releaseOldPlanner.countDown();
                         assertResult(old.get(10, TimeUnit.SECONDS), "first/ping");
                     }
@@ -87,7 +89,7 @@ class InvocationCutoverTest {
         }
     }
 
-    private static void publish(InvocationTestEngine engine, int port, String release) throws Exception {
+    private static void publish(InvocationTestEngine engine, int port, String release, String missionTimeout) throws Exception {
         String parent = """
                 name: parent
                 description: Forward input to the %s child
@@ -115,7 +117,7 @@ class InvocationCutoverTest {
                     local: {connection: local, provider-model: fixture}
                 """.formatted(port);
         engine.publish(release, configuration, Map.of("loomspan/skills/parent.yaml", parent,
-                "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf(release)));
+                "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf(release)), missionTimeout);
     }
 
     private static byte[] response(String content) {

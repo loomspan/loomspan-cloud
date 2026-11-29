@@ -55,6 +55,10 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 			return row.Namespace == namespace && row.PublicationVersion != nil
 		})
 	})
+	editTimeout := func(input string) publishHTTPResult {
+		return settingRequest(t, ctx, base, namespace, bearer, "/settings/mission-timeout", input)
+	}
+	editTimeout(`{"override":"1m10.125000001s"}`).want(t, http.StatusNoContent)
 	sample := authoredStageSample(t, namespace)
 	stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), bearer, bytes.NewReader(sample))).revision(t, "completed")
 	if !stage.Validation.EngineReport.Valid {
@@ -105,6 +109,10 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 		return applicationclient.NamespacePublication{}
 	}
 	first := readGeneration()
+	if first.MissionTimeout != "70.125000001s" {
+		t.Fatalf("before the first invocation, active Java timeout = %s, want 70.125000001s", first.MissionTimeout)
+	}
+	editTimeout(`{"override":null}`).want(t, http.StatusNoContent)
 	edit := func(input string) publishHTTPResult {
 		return settingRequest(t, ctx, base, namespace, bearer, "/settings/trace-policy", input)
 	}
@@ -116,13 +124,19 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 		active.GenerationID != first.GenerationID || javaValidateCalls(logDir) != 2 || javaPublishCalls(logDir) != 1 {
 		t.Fatalf("saving trace policy changed the active generation or failed to persist: %v", err)
 	}
+	state := stateOf(t, backend)
+	timeoutStatus := applicationMissionTimeoutStatus(app, state.Startup.MissionTimeout, backend.freshNamespacePublication(ctx, namespace))
+	if timeoutStatus.Override != nil || timeoutStatus.Effective != "60s" ||
+		timeoutStatus.Active == nil || *timeoutStatus.Active != "70.125000001s" {
+		t.Fatalf("clearing the override changed active timeout or failed to restore inheritance: %+v", timeoutStatus)
+	}
 	updated := authoredStageSample(t, namespace, stageEntry{"asset", "new revision to apply saved trace policy"})
 	newStage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), bearer, bytes.NewReader(updated))).revision(t, "completed")
 	newReceipt := publicationCall(ctx, http.MethodPost, base, namespace, bearer, newStage.RevisionID).
 		receipt(t, http.StatusOK, publicationSucceeded)
 	active = readGeneration()
 	if active.PublicationVersion == nil || *active.PublicationVersion != newReceipt.TargetVersion ||
-		active.GenerationID == first.GenerationID || active.TracePersistencePolicy != "ALWAYS" {
+		active.GenerationID == first.GenerationID || active.TracePersistencePolicy != "ALWAYS" || active.MissionTimeout != "60s" {
 		t.Fatal("new successful Publish did not apply saved trace policy")
 	}
 	t.Logf("confirmed %s version %s for request %s and retained original ZIP SHA-256 %x", namespace,

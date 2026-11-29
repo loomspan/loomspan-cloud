@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
@@ -36,7 +37,7 @@ func TestStageAdmission(t *testing.T) {
 	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
 	state := routeRuntime(backend, issuer, app)
 	store := makeMemoryStagingStore()
-	state.staging = newStagingOperations(t.Context(), store, emptyFixtureVariableNames, func() (EngineTarget, bool, bool) {
+	state.staging = newStagingOperations(t.Context(), store, cloudconfig.DefaultMissionTimeoutPolicy(), emptyFixtureVariableNames, func() (EngineTarget, bool, bool) {
 		return EngineTarget{}, false, false
 	}, state.logger)
 	t.Cleanup(state.staging.waitForShutdown)

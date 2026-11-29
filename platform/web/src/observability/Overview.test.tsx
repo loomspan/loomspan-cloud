@@ -183,10 +183,10 @@ test("overview lists every installed namespace and preserves exact publication l
     ...instanceStatus,
     registeredSkillCount: 0,
     namespaces: [
-      { namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ALWAYS" },
-      { namespace: "omitted", generationId: "east-8", publicationVersion: null, tracePersistencePolicy: "NEVER" },
-      { namespace: "blank", generationId: "east-9", publicationVersion: "", tracePersistencePolicy: "ONERROR" },
-      { namespace: "exact", generationId: "east-10", publicationVersion: "  <b>P8</b>\n ", tracePersistencePolicy: "ONERROR" },
+      { namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ALWAYS", missionTimeout: "60s" },
+      { namespace: "omitted", generationId: "east-8", publicationVersion: null, tracePersistencePolicy: "NEVER", missionTimeout: "60s" },
+      { namespace: "blank", generationId: "east-9", publicationVersion: "", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" },
+      { namespace: "exact", generationId: "east-10", publicationVersion: "  <b>P8</b>\n ", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" },
     ],
   };
   render(<ObservabilityOverview />);

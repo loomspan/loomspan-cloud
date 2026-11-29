@@ -101,8 +101,9 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		packRoot = cloudconfig.PackRoot
 	}
 	state.variables = postgresVariableStore{db: db, key: key}
-	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}}, state.variables.configuredNames, loop.placement, loop.logger)
-	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}},
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}},
+		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)
+	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}, missionTimeout: state.Startup.MissionTimeout},
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)

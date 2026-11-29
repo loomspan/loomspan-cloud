@@ -6,6 +6,7 @@ import { frameworkCompatibilityVersion } from "./fixtures/frameworkCompatibility
 type NamespacePublication = {
   namespace: string;
   generationId: string;
+  missionTimeout: string;
   publicationVersion: string | null;
   tracePersistencePolicy: "NEVER" | "ONERROR" | "ALWAYS";
 };
@@ -14,7 +15,7 @@ async function engine(instanceId: string, generationId: string) {
   const state = {
     available: true,
     instanceId,
-    namespaces: [{ namespace: "empty", generationId, publicationVersion: "P7", tracePersistencePolicy: "ONERROR" }] as NamespacePublication[],
+    namespaces: [{ namespace: "empty", generationId, publicationVersion: "P7", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }] as NamespacePublication[],
   };
   const server = http.createServer((request, response) => {
     if (!state.available) {
@@ -78,7 +79,7 @@ test("namespace publications are current before execution across target selectio
 
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByRole("row", { name: "empty east-7 P7 ONERROR" })).toBeVisible();
-    east.state.namespaces = [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR" }];
+    east.state.namespaces = [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }];
     await page.reload();
     await expect(page.getByRole("row", { name: "empty east-8 P8 ONERROR" })).toBeVisible();
 
@@ -93,18 +94,18 @@ test("namespace publications are current before execution across target selectio
     const targetContext = page.getByRole("complementary", { name: "Current target and live context" });
     await expect(targetContext).toContainText("ConnectionUNAVAILABLE");
     east.state.available = true;
-    east.state.namespaces = [{ namespace: "empty", generationId: "east-reconnected", publicationVersion: "P8-reconnected", tracePersistencePolicy: "ONERROR" }];
+    east.state.namespaces = [{ namespace: "empty", generationId: "east-reconnected", publicationVersion: "P8-reconnected", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }];
     await page.getByRole("button", { name: "Recheck target", exact: true }).click();
     await expect(targetContext).toContainText("ConnectionREACHABLE");
     await page.getByRole("link", { name: "Overview", exact: true }).click();
     await expect(page.getByRole("row", { name: "empty east-reconnected P8-reconnected ONERROR" })).toBeVisible();
 
-    east.state.namespaces = [{ namespace: "empty", generationId: "east-9", publicationVersion: null, tracePersistencePolicy: "ONERROR" }];
+    east.state.namespaces = [{ namespace: "empty", generationId: "east-9", publicationVersion: null, tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }];
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect(page.getByRole("row", { name: "empty east-9 Not supplied ONERROR" })).toBeVisible();
 
     east.state.instanceId = "33333333-3333-4333-8333-333333333333";
-    east.state.namespaces = [{ namespace: "empty", generationId: "east-restarted-1", publicationVersion: "P7", tracePersistencePolicy: "ONERROR" }];
+    east.state.namespaces = [{ namespace: "empty", generationId: "east-restarted-1", publicationVersion: "P7", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }];
     await page.reload();
     await expect(page.getByRole("row", { name: "empty east-restarted-1 P7 ONERROR" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Current target and live context" })).toContainText(east.state.instanceId);

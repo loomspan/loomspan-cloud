@@ -108,7 +108,9 @@ func integer(node *yaml.Node, path string) (int64, error) {
 }
 
 func decodeStartup(node *yaml.Node) (Startup, error) {
-	fields, err := mapping(node, "startup", "issuer", "postgres")
+	const defaultKey = "mission-timeout-default"
+	const maximumKey = "mission-timeout-maximum"
+	fields, err := mapping(node, "startup", "issuer", "postgres", defaultKey, maximumKey)
 	if err != nil {
 		return Startup{}, err
 	}
@@ -133,8 +135,29 @@ func decodeStartup(node *yaml.Node) (Startup, error) {
 			return Startup{}, errors.New("startup.issuer: port must be between 1 and 65535")
 		}
 	}
+	policy := DefaultMissionTimeoutPolicy()
+	for _, setting := range []struct {
+		key   string
+		value *time.Duration
+	}{{defaultKey, &policy.Default}, {maximumKey, &policy.Maximum}} {
+		if field := fields[setting.key]; field != nil {
+			path := "startup." + setting.key
+			raw, err := requiredString(field, path)
+			if err != nil {
+				return Startup{}, err
+			}
+			duration, err := time.ParseDuration(raw)
+			if err != nil || duration <= 0 {
+				return Startup{}, fmt.Errorf("%s: expected a positive duration with an explicit unit", path)
+			}
+			*setting.value = duration
+		}
+	}
+	if policy.Default > policy.Maximum {
+		return Startup{}, errors.New("startup.mission-timeout-default must not exceed startup.mission-timeout-maximum")
+	}
 	database, err := decodePostgres(fields["postgres"])
-	return Startup{Issuer: issuer, Postgres: database}, err
+	return Startup{Issuer: issuer, Postgres: database, MissionTimeout: policy}, err
 }
 
 func decodePostgres(node *yaml.Node) (Postgres, error) {

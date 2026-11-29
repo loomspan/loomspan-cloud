@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -89,7 +90,7 @@ func TestStagePlacement(t *testing.T) {
 	}
 	issuer := newRESTIssuer(t)
 	state := routeRuntime(backend, issuer, immutableStageApplication{Application{Namespace: stageNamespace, State: ApplicationActive}})
-	state.staging = newStagingOperations(t.Context(), makeMemoryStagingStore(), emptyFixtureVariableNames, backend.publicationTarget, state.logger)
+	state.staging = newStagingOperations(t.Context(), makeMemoryStagingStore(), cloudconfig.DefaultMissionTimeoutPolicy(), emptyFixtureVariableNames, backend.publicationTarget, state.logger)
 	t.Cleanup(state.staging.waitForShutdown)
 	server := httptest.NewServer(backend.servingHandler())
 	t.Cleanup(server.Close)

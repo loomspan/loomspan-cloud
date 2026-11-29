@@ -3,10 +3,14 @@ package applicationclient
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/skillidentity"
 )
+
+// Framework emits decimal seconds from its Duration, whose range exceeds Go's Duration.
+var missionTimeoutSeconds = regexp.MustCompile(`^[0-9]{1,19}(\.[0-9]{1,9})?s$`)
 
 type NamespacePublications []NamespacePublication
 
@@ -34,6 +38,7 @@ type NamespacePublication struct {
 	GenerationID           string  `json:"generationId"`
 	PublicationVersion     *string `json:"publicationVersion"`
 	TracePersistencePolicy string  `json:"tracePersistencePolicy"`
+	MissionTimeout         string  `json:"missionTimeout"`
 }
 
 func (namespace *NamespacePublication) UnmarshalJSON(data []byte) error {
@@ -56,6 +61,9 @@ func (namespace *NamespacePublication) UnmarshalJSON(data []byte) error {
 	case "NEVER", "ONERROR", "ALWAYS":
 	default:
 		return fmt.Errorf("tracePersistencePolicy must be NEVER, ONERROR or ALWAYS")
+	}
+	if !missionTimeoutSeconds.MatchString(decoded.MissionTimeout) || !strings.ContainsAny(decoded.MissionTimeout, "123456789") {
+		return fmt.Errorf("missionTimeout must be positive decimal seconds with an s suffix")
 	}
 	*namespace = NamespacePublication(decoded)
 	return nil
