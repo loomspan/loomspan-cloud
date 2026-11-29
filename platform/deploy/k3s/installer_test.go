@@ -663,7 +663,7 @@ func assertIngressManifest(t *testing.T, obj document) {
 		rule        string
 		priority    float64
 	}{
-		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/publish$`)", 300},
+		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/(publish|restart)$`)", 300},
 		{"150s", "150s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
 		{nil, "0s", "!Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))", 100},
 	} {

@@ -201,7 +201,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	if err := store.recordDispatch(ctx, restart, publicationDispatch{identity: identity, preRestartGeneration: &generation}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.record(ctx, restart, publicationOutcome{status: publicationSucceeded, identity: identity, confirmedAt: time.Now()}); err != nil {
+	if _, err := store.record(ctx, restart, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	restartRead := publicationCall(ctx, http.MethodGet, fixture.base, namespace, fixture.owner, restart.receipt.RequestID)

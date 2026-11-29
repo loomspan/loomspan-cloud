@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -15,10 +16,12 @@ import (
 
 type memoryPublicationJournal struct {
 	publicationStore
-	mu           sync.Mutex
-	receipts     map[string]publicationReceipt
-	progressGate <-chan struct{}
-	firstSuccess <-chan struct{}
+	mu             sync.Mutex
+	receipts       map[string]publicationReceipt
+	progressGate   <-chan struct{}
+	firstSuccess   <-chan struct{}
+	firstSuccessID string
+	restarts       int
 }
 
 func (store *memoryPublicationJournal) accept(_ context.Context, namespace, _ string, selection publishSelection) (publicationIntent, error) {
@@ -35,6 +38,16 @@ func (store *memoryPublicationJournal) accept(_ context.Context, namespace, _ st
 	return intent, nil
 }
 
+func (store *memoryPublicationJournal) acceptRestart(_ context.Context, namespace, _ string) (publicationIntent, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.restarts++
+	id := "R" + strconv.Itoa(store.restarts)
+	receipt := publicationReceipt{RequestID: id, Operation: publicationOperationRestart, TargetVersion: "P-version", Status: publicationPending}
+	store.receipts[id] = receipt
+	return publicationIntent{key: revisionKey{namespace, "P"}, receipt: receipt}, nil
+}
+
 func (store *memoryPublicationJournal) readReceipt(_ context.Context, _, id string) (publicationReceipt, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -49,7 +62,7 @@ func (store *memoryPublicationJournal) record(ctx context.Context, intent public
 	if outcome.status == publicationUnconfirmed && store.progressGate != nil && !waitSignal(ctx, store.progressGate) {
 		return publicationReceipt{}, ctx.Err()
 	}
-	if outcome.status == publicationSucceeded && intent.receipt.RequestID == "A" &&
+	if outcome.status == publicationSucceeded && intent.receipt.RequestID == store.firstSuccessID &&
 		store.firstSuccess != nil && !waitSignal(ctx, store.firstSuccess) {
 		return publicationReceipt{}, ctx.Err()
 	}
@@ -87,16 +100,25 @@ var originalPublicationEngine = EngineIdentity{PodUID: "original", InstanceID: j
 
 func acknowledgedPublication() (publicationOutcome, applicationclient.PublishResult) {
 	at := time.Now()
-	return publicationOutcome{status: publicationSucceeded, confirmedAt: at, identity: originalPublicationEngine},
+	return publicationOutcome{status: publicationSucceeded, confirmedAt: at, dispatch: publicationDispatch{identity: originalPublicationEngine}},
 		applicationclient.PublishResult{Disposition: applicationclient.PublishAcknowledged, ObservedAt: at}
 }
 
 func ambiguousPublication() (publicationOutcome, applicationclient.PublishResult) {
-	return publicationOutcome{identity: originalPublicationEngine},
+	return publicationOutcome{dispatch: publicationDispatch{identity: originalPublicationEngine}},
 		applicationclient.PublishResult{Disposition: applicationclient.PublishAmbiguous, ObservedAt: time.Now()}
 }
 
 func TestPublishQueueDeadline(t *testing.T) {
+	testPublicationQueueDeadline(t, publicationOperationPublish)
+}
+
+func TestRestartPublicationQueue(t *testing.T) {
+	testPublicationQueueDeadline(t, publicationOperationRestart)
+}
+
+func testPublicationQueueDeadline(t *testing.T, finalOperation string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name      string
 		releaseA  time.Duration
@@ -110,7 +132,14 @@ func TestPublishQueueDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				finalID := "C"
+				if finalOperation == publicationOperationRestart {
+					finalID = "R1"
+				}
 				ops, store := memoryPublicationOps(t, func(context.Context, EngineIdentity) (applicationclient.Instance, error) {
+					if finalOperation == publicationOperationRestart && !tc.ambiguous {
+						return restartSnapshot(jvmOne, stageNamespace, "P-version", "replacement"), nil
+					}
 					return applicationclient.Instance{}, ErrEngineObservationUnavailable
 				})
 				start := time.Now()
@@ -127,25 +156,30 @@ func TestPublishQueueDeadline(t *testing.T) {
 						time.Sleep(tc.releaseA)
 					case "B":
 						return ambiguousPublication()
-					case "C":
+					case finalID:
 						if tc.ambiguous {
-							return ambiguousPublication()
+							outcome, reply := ambiguousPublication()
+							outcome.dispatch.preRestartAbsent = finalOperation == publicationOperationRestart
+							return outcome, reply
 						}
 						time.Sleep(4 * time.Second)
+						outcome, reply := acknowledgedPublication()
+						outcome.dispatch.preRestartAbsent = finalOperation == publicationOperationRestart
+						return outcome, reply
 					}
 					return acknowledgedPublication()
 				}
-				submit := func(namespace, id string) (*publicationQueue, *publicationAttempt) {
+				submit := func(namespace, operation, id string) (*publicationQueue, *publicationAttempt) {
 					t.Helper()
-					q, a, err := ops.submit(t.Context(), namespace, "fixture", publishSelection{selectedRevisionID: id})
+					q, a, err := ops.submit(t.Context(), namespace, "fixture", operation, publishSelection{selectedRevisionID: id})
 					if err != nil {
 						t.Fatal(err)
 					}
 					return q, a
 				}
-				aQueue, a := submit(stageNamespace, "A")
-				submit(stageNamespace, "B")
-				cQueue, c := submit(stageNamespace, "C")
+				aQueue, a := submit(stageNamespace, publicationOperationPublish, "A")
+				submit(stageNamespace, publicationOperationPublish, "B")
+				cQueue, c := submit(stageNamespace, finalOperation, finalID)
 				if aQueue != cQueue {
 					t.Fatal("same application has independent queues")
 				}
@@ -157,7 +191,7 @@ func TestPublishQueueDeadline(t *testing.T) {
 				if _, err := ops.await(abandoned, aQueue, a); !errors.Is(err, context.Canceled) {
 					t.Fatalf("canceled caller = %v", err)
 				}
-				submit("u1-independent", "independent")
+				submit("u1-independent", publicationOperationPublish, "independent")
 				if got := <-dispatched; got != (dispatch{"independent", 0}) {
 					t.Fatalf("other application waited = %+v", got)
 				}
@@ -185,7 +219,7 @@ func TestPublishQueueDeadline(t *testing.T) {
 					}
 				}
 				wantC := tc.releaseA + publicationDispatchHold
-				if got := <-dispatched; got != (dispatch{"C", wantC}) {
+				if got := <-dispatched; got != (dispatch{finalID, wantC}) {
 					t.Fatalf("C dispatch = %+v, want %v", got, wantC)
 				}
 				if tc.status == publicationPending {
@@ -196,7 +230,7 @@ func TestPublishQueueDeadline(t *testing.T) {
 					if tc.ambiguous {
 						wantElapsed = wantC + publicationConfirmationWait
 					}
-					if r.Status != tc.status || r.RequestID != "C" || time.Since(start) != wantElapsed {
+					if r.Status != tc.status || r.RequestID != finalID || r.Operation != finalOperation || time.Since(start) != wantElapsed {
 						t.Fatalf("C outcome = %+v at %v, want %s at %v", r, time.Since(start), tc.status, wantElapsed)
 					}
 				}
@@ -267,7 +301,7 @@ func TestPublishConfirmation(t *testing.T) {
 					return publicationOutcome{status: publicationFailed, failureCode: 409, message: "fixture rejection"},
 						applicationclient.PublishResult{Disposition: applicationclient.PublishRejected}
 				}
-				q, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
+				q, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publicationOperationPublish, publishSelection{selectedRevisionID: "A"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -290,7 +324,7 @@ func TestPublishConfirmation(t *testing.T) {
 				if err != nil || durable.Status != receipt.Status {
 					t.Fatalf("queried progress = %+v, %v", durable, err)
 				}
-				_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "B"})
+				_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publicationOperationPublish, publishSelection{selectedRevisionID: "B"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -309,6 +343,15 @@ func TestPublishConfirmation(t *testing.T) {
 }
 
 func TestPublishConfirmationDeadlineWithDelayedProgress(t *testing.T) {
+	testConfirmationDeadlineWithDelayedProgress(t, publicationOperationPublish)
+}
+
+func TestRestartConfirmationDeadlineWithDelayedProgress(t *testing.T) {
+	testConfirmationDeadlineWithDelayedProgress(t, publicationOperationRestart)
+}
+
+func testConfirmationDeadlineWithDelayedProgress(t *testing.T, operation string) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		ops, store := memoryPublicationOps(t, func(context.Context, EngineIdentity) (applicationclient.Instance, error) {
 			return applicationclient.Instance{}, ErrEngineObservationUnavailable
@@ -316,9 +359,14 @@ func TestPublishConfirmationDeadlineWithDelayedProgress(t *testing.T) {
 		gate := make(chan struct{})
 		store.progressGate = gate
 		ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+			if operation == publicationOperationRestart {
+				outcome, reply := acknowledgedPublication()
+				outcome.dispatch.preRestartAbsent = true
+				return outcome, reply
+			}
 			return ambiguousPublication()
 		}
-		queue, attempt, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
+		queue, attempt, err := ops.submit(t.Context(), stageNamespace, "fixture", operation, publishSelection{selectedRevisionID: "A"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -366,6 +414,7 @@ func TestPublishConfirmationReleasesQueueBeforeDurableSuccess(t *testing.T) {
 		})
 		allowCommit := make(chan struct{})
 		store.firstSuccess = allowCommit
+		store.firstSuccessID = "A"
 		secondDispatch := make(chan time.Duration, 1)
 		ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 			if intent.receipt.RequestID == "A" {
@@ -374,11 +423,11 @@ func TestPublishConfirmationReleasesQueueBeforeDurableSuccess(t *testing.T) {
 			secondDispatch <- time.Since(start)
 			return acknowledgedPublication()
 		}
-		queue, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
+		queue, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publicationOperationPublish, publishSelection{selectedRevisionID: "A"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "B"})
+		_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publicationOperationPublish, publishSelection{selectedRevisionID: "B"})
 		if err != nil {
 			t.Fatal(err)
 		}

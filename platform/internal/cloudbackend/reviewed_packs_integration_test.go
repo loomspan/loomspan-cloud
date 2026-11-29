@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,11 +50,16 @@ func startReviewedPackFixture(t *testing.T, suffix string) reviewedPackFixture {
 
 func startReviewedPackFixtureWithObservation(t *testing.T, suffix string, namespaces func() string) reviewedPackFixture {
 	t.Helper()
+	return startReviewedPackFixtureWithInvoke(t, suffix, namespaces, nil)
+}
+
+func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces func() string, invoke http.HandlerFunc) reviewedPackFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	backend, issuer, tls := New(), newRESTIssuer(t), makeStageTLS(t)
 	exchanges := make(chan reviewedPackExchange, 8)
-	peer := tls.peer(t, publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, req *http.Request) {
+	observe := publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, req *http.Request) {
 		exchange := reviewedPackExchange{reply: make(chan reviewedPackReply, 1)}
 		exchange.path = req.URL.Path
 		if err := req.ParseMultipartForm(2 << 20); err != nil {
@@ -88,9 +94,26 @@ func startReviewedPackFixtureWithObservation(t *testing.T, suffix string, namesp
 			fmt.Fprint(w, reply.body)
 		case <-req.Context().Done():
 		}
-	}, namespaces))
+	}, namespaces)
+	peer := tls.peer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if invoke != nil && req.URL.Path == "/internal/v1/invoke" {
+			invoke(w, req)
+			return
+		}
+		observe(w, req)
+	}))
 	source := controlledStagePodSource()
-	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), source.run)
+	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, logger *slog.Logger, update podUpdate) {
+		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
+			if invoke != nil {
+				for uid, pod := range pods {
+					pod.Ready = true
+					pods[uid] = pod
+				}
+			}
+			update(pods, synchronized)
+		})
+	})
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
 	root := t.TempDir()
 	base, _ := stageSQLBackend(t, ctx, backend, fixture, root, issuer)

@@ -26,6 +26,10 @@ func TestHTTPResponseBudgets(t *testing.T) {
 		want         time.Duration
 	}{
 		{"POST", prefix + "u42-sales/publish", 210 * time.Second},
+		{"POST", prefix + "u42-sales/restart", 210 * time.Second},
+		{"GET", prefix + "u42-sales/restart", 0},
+		{"POST", prefix + "u42-sales/restart/", 0},
+		{"POST", prefix + "u42-sales/x/restart", 0},
 		{"POST", prefix + "u42-sales/invoke", 150 * time.Second},
 		{"POST", prefix + "u42-sales/invoke?query=value", 150 * time.Second},
 		{"GET", prefix + "u42-sales/publish", 0},

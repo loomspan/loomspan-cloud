@@ -24,7 +24,7 @@ func (backend *Backend) responseBudget(request *http.Request) time.Duration {
 		return 0
 	}
 	switch operation {
-	case "publish":
+	case publicationOperationPublish, publicationOperationRestart:
 		return publishBudget
 	case "invoke":
 		if state := backend.runtime.Load(); state != nil {

@@ -1,8 +1,9 @@
 package ai.loomspan.cloud.engine;
 
 import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -25,8 +26,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InvocationCutoverTest {
-    @Test
-    void onlyAdmittedRequestRetainsItsReachableChildAcrossPublication(@TempDir Path directory) throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onlyAdmittedRequestRetainsItsReachableChildAcrossPublication(boolean restart, @TempDir Path directory) throws Exception {
         var tls = EngineClientIdentityTest.authorizedFixture(directory);
         var plannerReached = new CountDownLatch(1);
         var releaseOldPlanner = new CountDownLatch(1);
@@ -67,13 +69,16 @@ class InvocationCutoverTest {
             planner.start();
             try (var engine = new InvocationTestEngine(tls)) {
                 try {
-                    publish(engine, planner.getAddress().getPort(), "first", "60s");
+                    int port = planner.getAddress().getPort();
+                    byte[] original = pack(port, restart ? "{$var: release}" : "first");
+                    engine.publish("first", original, "60s", restart ? Map.of("release", "first") : Map.of());
                     var payload = invocation("parent", "{\"text\":\"ping\"}", CALLER, false);
                     var old = engine.client.sendAsync(engine.invokeRequest(HttpRequest.BodyPublishers.ofString(payload)),
                             HttpResponse.BodyHandlers.ofString());
                     assertThat(plannerReached.await(10, TimeUnit.SECONDS)).isTrue();
                     try (var transit = engine.sendInTransit(payload)) {
-                        publish(engine, planner.getAddress().getPort(), "restored", "5s");
+                        engine.publish(restart ? "first" : "restored", restart ? original : pack(port, "restored"),
+                                "5s", restart ? Map.of("release", "restored") : Map.of());
                         assertResult(transit.deliver(), "restored/ping");
                         assertResult(engine.invoke(payload), "restored/ping");
                         assertThatThrownBy(() -> old.get(6, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
@@ -89,10 +94,10 @@ class InvocationCutoverTest {
         }
     }
 
-    private static void publish(InvocationTestEngine engine, int port, String release, String missionTimeout) throws Exception {
+    private static byte[] pack(int port, String release) throws Exception {
         String parent = """
                 name: parent
-                description: Forward input to the %s child
+                description: Forward input to the child
                 model: local
                 planning_mode: true
                 max_steps: 1
@@ -108,7 +113,7 @@ class InvocationCutoverTest {
                     input_bindings:
                       /text: {from: input, path: /text}
                 output_from: {skill: milestone:echo-release}
-                """.formatted(release);
+                """;
         String configuration = """
                 loomspan:
                   connections:
@@ -116,8 +121,9 @@ class InvocationCutoverTest {
                   models:
                     local: {connection: local, provider-model: fixture}
                 """.formatted(port);
-        engine.publish(release, configuration, Map.of("loomspan/skills/parent.yaml", parent,
-                "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf(release)), missionTimeout);
+        return PublicationControllerTest.pack(InvocationTestEngine.NAMESPACE, configuration,
+                Map.of("loomspan/skills/parent.yaml", parent,
+                        "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf(release)));
     }
 
     private static byte[] response(String content) {

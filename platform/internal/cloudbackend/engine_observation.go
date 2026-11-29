@@ -67,6 +67,7 @@ type EngineTarget struct {
 	Pod        EnginePod
 	Client     *applicationclient.Client
 	Credential applicationclient.Credential
+	session    *engineSession
 }
 
 type EngineObservation struct {
@@ -173,7 +174,7 @@ func (observer *engineObserver) target(invoke bool, namespace string) (target En
 	}
 	return EngineTarget{
 		Identity: EngineIdentity{PodUID: pod.UID, InstanceID: session.snapshot.InstanceID},
-		Pod:      pod, Client: session.client, Credential: session.credential,
+		Pod:      pod, Client: session.client, Credential: session.credential, session: session,
 	}, true, false
 }
 

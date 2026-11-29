@@ -58,10 +58,15 @@ final class InvocationTestEngine implements AutoCloseable {
     }
 
     void publish(String version, String configuration, Map<String, String> skills, String missionTimeout) throws Exception {
+        publish(version, PublicationControllerTest.pack(NAMESPACE, configuration, skills), missionTimeout, Map.of());
+    }
+
+    void publish(String version, byte[] pack, String missionTimeout, Map<String, String> variables) throws Exception {
         var metadata = JSON.createObjectNode();
         metadata.put("namespace", NAMESPACE);
         metadata.put("publicationVersion", version);
-        metadata.putObject("variableValues");
+        var values = metadata.putObject("variableValues");
+        variables.forEach(values::put);
         metadata.set("runtimeSettings", JSON.readTree(
                 PublicationControllerTest.RUNTIME_SETTINGS.replace("ONERROR", "NEVER").replace("60s", missionTimeout)));
         var body = HttpRequest.BodyPublishers.concat(
@@ -70,7 +75,7 @@ final class InvocationTestEngine implements AutoCloseable {
                         + "Content-Type: application/json\r\n\r\n" + metadata + "\r\n--" + BOUNDARY + "\r\n"
                         + "Content-Disposition: form-data; name=\"pack\"; filename=\"publication.zip\"\r\n"
                         + "Content-Type: application/zip\r\n\r\n"),
-                HttpRequest.BodyPublishers.ofByteArray(PublicationControllerTest.pack(NAMESPACE, configuration, skills)),
+                HttpRequest.BodyPublishers.ofByteArray(pack),
                 HttpRequest.BodyPublishers.ofString("\r\n--" + BOUNDARY + "--\r\n"));
         var response = client.send(request("publish", "multipart/form-data; boundary=" + BOUNDARY, body),
                 HttpResponse.BodyHandlers.ofString());

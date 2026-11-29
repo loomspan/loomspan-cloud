@@ -87,10 +87,15 @@ func (result publishHTTPResult) want(t *testing.T, status int, fragments ...stri
 
 func (result publishHTTPResult) receipt(t *testing.T, code int, status publicationStatus) publicationReceipt {
 	t.Helper()
+	return result.operationReceipt(t, code, status, publicationOperationPublish)
+}
+
+func (result publishHTTPResult) operationReceipt(t *testing.T, code int, status publicationStatus, operation string) publicationReceipt {
+	t.Helper()
 	result.want(t, code)
 	var receipt publicationReceipt
 	if err := json.Unmarshal(result.body, &receipt); err != nil || receipt.Status != status ||
-		receipt.Operation != "publish" || receipt.RequestID == "" || receipt.TargetVersion == "" ||
+		receipt.Operation != operation || receipt.RequestID == "" || receipt.TargetVersion == "" ||
 		(receipt.ConfirmedAt != nil) != (status == publicationSucceeded) {
 		t.Fatalf("invalid publication receipt %s: %v", result.body, err)
 	}
@@ -384,13 +389,13 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if err := store.recordDispatch(ctx, successor, publicationDispatch{identity: identity}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationUnconfirmed, identity: identity}); err != nil {
+		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationUnconfirmed}); err != nil {
 			t.Fatal(err)
 		}
 		if remove(first) {
 			t.Fatal("retention removed an unconfirmed request's ZIP")
 		}
-		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, identity: identity, confirmedAt: time.Now()}); err != nil {
+		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		if remove(shared) {

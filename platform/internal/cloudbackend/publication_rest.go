@@ -15,6 +15,7 @@ import (
 
 const (
 	publishApplicationPath = createApplicationPath + "/{applicationId}/publish"
+	restartApplicationPath = createApplicationPath + "/{applicationId}/restart"
 	publicationRequestPath = createApplicationPath + "/{applicationId}/requests/{requestId}"
 	publicationBodyLimit   = 64 << 10
 )
@@ -70,6 +71,29 @@ func (backend *Backend) publishApplication(writer http.ResponseWriter, request *
 		return
 	}
 	receipt, err := state.publications.publish(request.Context(), app.Namespace, caller.Email(), input)
+	writePublicationResult(writer, request, state, receipt, err, "Publish")
+}
+
+func (backend *Backend) restartApplication(writer http.ResponseWriter, request *http.Request) {
+	state, caller, app, ok := backend.authorizeManager(writer, request)
+	if !ok {
+		return
+	}
+	if app.State == ApplicationDeleting {
+		writeApplicationDeleting(writer)
+		return
+	}
+	if _, err := io.ReadFull(request.Body, make([]byte, 1)); err != io.EOF {
+		writeMessage(writer, http.StatusBadRequest, "Send the Restart request with no body.")
+		return
+	}
+	receipt, err := state.publications.restart(request.Context(), app.Namespace, caller.Email())
+	writePublicationResult(writer, request, state, receipt, err, "Restart")
+}
+
+func writePublicationResult(writer http.ResponseWriter, request *http.Request, state *RuntimeState,
+	receipt publicationReceipt, err error, operation string,
+) {
 	var selection publicationSelection
 	switch {
 	case err == nil:
@@ -86,7 +110,7 @@ func (backend *Backend) publishApplication(writer http.ResponseWriter, request *
 		return
 	case errors.Is(err, errPublicationUnavailable):
 		state.logger.Warn("Cloud publication admission unavailable", "reason", databaseReason(err))
-		writeMessage(writer, http.StatusServiceUnavailable, "Could not accept the Publish request. Retry the request.")
+		writeMessage(writer, http.StatusServiceUnavailable, "Could not accept the "+operation+" request. Retry the request.")
 	default:
 		writeApplicationError(writer, state.logger, err)
 	}

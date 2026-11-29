@@ -70,9 +70,7 @@ public class MilestoneExecutorConfiguration {
                 throw new IllegalStateException("Milestone executor received fail");
             }
             if ("slow".equals(text) || "cancel-caller".equals(text)) {
-                if ("cancel-caller".equals(text)) {
-                    System.out.println("MILESTONE_EXECUTOR_STARTED cancel-caller");
-                }
+                System.out.println("MILESTONE_EXECUTOR_STARTED " + text);
                 try {
                     Thread.sleep("slow".equals(text) ? 33_000 : 1_000);
                 } catch (InterruptedException interrupted) {

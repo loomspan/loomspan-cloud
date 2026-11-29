@@ -85,7 +85,7 @@ type publicationIntent struct {
 
 type publicationOutcome struct {
 	status      publicationStatus
-	identity    EngineIdentity
+	dispatch    publicationDispatch
 	failureCode int
 	message     string
 	confirmedAt time.Time
@@ -99,6 +99,7 @@ type publicationDispatch struct {
 
 type publicationStore interface {
 	accept(context.Context, string, string, publishSelection) (publicationIntent, error)
+	acceptRestart(context.Context, string, string) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
 	recordDispatch(context.Context, publicationIntent, publicationDispatch) error

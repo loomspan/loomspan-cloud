@@ -7,7 +7,7 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/publish$`)'
+      match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/(publish|restart)$`)'
       priority: 300
       respondingTimeouts:
         readTimeout: 210s

@@ -92,6 +92,85 @@ func TestPublishREST(t *testing.T) {
 type publishRouteStore struct {
 	publicationStore
 	calls, reads int
+	restartErr   error
+}
+
+func TestRestartREST(t *testing.T) {
+	issuer, backend := newRESTIssuer(t), New()
+	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
+	state := routeRuntime(backend, issuer, app)
+	store := &publishRouteStore{}
+	state.publications = newPublicationOperations(t.Context(), store, nil, nil, nil, state.logger)
+	owner := issuer.bearer(t, testissuer.OwnerEmail)
+	path := createApplicationPath + "/" + stageNamespace + "/restart"
+	post := func(target *Backend, bearer, body string, chunked bool) *httptest.ResponseRecorder {
+		request := createRequest(http.MethodPost, path, bearer, body)
+		if chunked {
+			request.ContentLength = -1
+			request.TransferEncoding = []string{"chunked"}
+		}
+		response := httptest.NewRecorder()
+		target.servingHandler().ServeHTTP(response, request)
+		return response
+	}
+	response := post(backend, owner, "", false)
+	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), http.StatusConflict)
+	if !strings.Contains(response.Body.String(), `"code":"not_yet_published"`) || strings.Contains(response.Body.String(), "requestId") || store.calls != 1 {
+		t.Fatalf("unpublished Restart: response %s, admissions %d", response.Body.String(), store.calls)
+	}
+	for _, test := range []struct {
+		bearer, body string
+		chunked      bool
+		status       int
+	}{
+		{"", "", false, 401},
+		{tamperSignature(t, owner), "", false, 401},
+		{issuer.bearer(t, "other@example.test"), "", false, 404},
+		{owner, `{}`, false, 400},
+		{owner, " ", true, 400},
+	} {
+		response = post(backend, test.bearer, test.body, test.chunked)
+		assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), test.status)
+	}
+	starting := New()
+	response = post(starting, owner, "", false)
+	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), 503)
+	for _, peer := range []struct{ method, path string }{{http.MethodPost, "/publish"}, {http.MethodGet, "/packs"}} {
+		other := httptest.NewRecorder()
+		request := createRequest(peer.method, createApplicationPath+"/"+stageNamespace+peer.path, owner, "")
+		starting.servingHandler().ServeHTTP(other, request)
+		if response.Body.String() != other.Body.String() || response.Header().Get("Retry-After") != other.Header().Get("Retry-After") {
+			t.Fatalf("startup response for Restart differed from %s: %s vs %s", peer.path, response.Body.String(), other.Body.String())
+		}
+	}
+	app.app.State = ApplicationDeleting
+	response = post(backend, owner, `{}`, false)
+	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), 409)
+	if !strings.Contains(response.Body.String(), `"reason":"Deleting"`) || store.calls != 1 {
+		t.Fatalf("rejected Restart reached admission: response %s, admissions %d", response.Body.String(), store.calls)
+	}
+	app.app.State = ApplicationActive
+	app.lookupErr = errors.New("fixture application lookup unavailable")
+	response = post(backend, owner, "", false)
+	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), 503)
+	if store.calls != 1 {
+		t.Fatal("Restart reached admission without a verified application")
+	}
+	app.lookupErr = nil
+	store.restartErr = errPublicationUnavailable
+	response = post(backend, owner, "", false)
+	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), 503)
+	if !strings.Contains(response.Body.String(), "Could not accept the Restart request") || store.calls != 2 {
+		t.Fatalf("unexpected Restart admission error: %s", response.Body.String())
+	}
+}
+
+func (store *publishRouteStore) acceptRestart(context.Context, string, string) (publicationIntent, error) {
+	store.calls++
+	if store.restartErr != nil {
+		return publicationIntent{}, store.restartErr
+	}
+	return publicationIntent{}, publicationSelection{Code: "not_yet_published", Message: "Publish a pack first."}
 }
 
 func (store *publishRouteStore) accept(context.Context, string, string, publishSelection) (publicationIntent, error) {

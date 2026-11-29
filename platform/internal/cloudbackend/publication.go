@@ -102,14 +102,22 @@ func (ops *publicationOperations) dropEmptyQueue(namespace string, queue *public
 }
 
 func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
-	queue, attempt, err := ops.submit(ctx, namespace, actor, selection)
+	return ops.submitAndAwait(ctx, namespace, actor, publicationOperationPublish, selection)
+}
+
+func (ops *publicationOperations) restart(ctx context.Context, namespace, actor string) (publicationReceipt, error) {
+	return ops.submitAndAwait(ctx, namespace, actor, publicationOperationRestart, publishSelection{})
+}
+
+func (ops *publicationOperations) submitAndAwait(ctx context.Context, namespace, actor, operation string, selection publishSelection) (publicationReceipt, error) {
+	queue, attempt, err := ops.submit(ctx, namespace, actor, operation, selection)
 	if err != nil {
 		return publicationReceipt{}, err
 	}
 	return ops.await(ctx, queue, attempt)
 }
 
-func (ops *publicationOperations) submit(ctx context.Context, namespace, actor string, selection publishSelection) (*publicationQueue, *publicationAttempt, error) {
+func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, operation string, selection publishSelection) (*publicationQueue, *publicationAttempt, error) {
 	queue := ops.acquire(namespace)
 	if queue == nil {
 		return nil, nil, errPublicationUnavailable
@@ -128,7 +136,13 @@ func (ops *publicationOperations) submit(ctx context.Context, namespace, actor s
 	}
 	// Process lifetime owns admission once it begins. Register a committed
 	// intent while still holding the namespace's acceptance gate.
-	intent, err := ops.store.accept(ops.ctx, namespace, actor, selection)
+	var intent publicationIntent
+	var err error
+	if operation == publicationOperationRestart {
+		intent, err = ops.store.acceptRestart(ops.ctx, namespace, actor)
+	} else {
+		intent, err = ops.store.accept(ops.ctx, namespace, actor, selection)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -287,16 +301,20 @@ func (ops *publicationOperations) execute(queue *publicationQueue, attempt *publ
 	outcome, exchange := ops.exchange(attempt.intent)
 	switch exchange.Disposition {
 	case applicationclient.PublishAmbiguous:
-		return ops.hold(queue, attempt, outcome.identity, exchange.ObservedAt)
+		return ops.hold(queue, attempt, outcome.dispatch, exchange.ObservedAt)
 	case applicationclient.PublishAcknowledged:
+		if attempt.intent.receipt.Operation == publicationOperationRestart {
+			return ops.hold(queue, attempt, outcome.dispatch, exchange.ObservedAt)
+		}
 		// Routing observes a new snapshot independently of receipt delivery.
-		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.identity) })
+		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.dispatch.identity) })
 	}
 	ops.finish(attempt, outcome)
 	return publicationRelease(attempt, time.Time{})
 }
 
 func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+	restart := intent.receipt.Operation == publicationOperationRestart
 	fail := func(code int, message string) (publicationOutcome, applicationclient.PublishResult) {
 		return publicationOutcome{status: publicationFailed, failureCode: code, message: message}, applicationclient.PublishResult{}
 	}
@@ -324,22 +342,54 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 	}
 	if valueErr != nil {
 		ops.logger.Warn("Could not resolve publication variables", "reason", databaseReason(valueErr))
+		if restart {
+			return fail(http.StatusServiceUnavailable, "Could not read the application variables for the accepted ZIP. Retry Restart.")
+		}
 		return fail(http.StatusServiceUnavailable, "Could not read the application variables for the selected ZIP. Retry Publish.")
 	}
-	report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables,
-		func(name string) bool { return !publicationpack.BlankValue(values[name]) })
-	if err != nil {
-		return fail(http.StatusServiceUnavailable, "Fresh validation was unavailable. Retry Publish.")
-	}
-	if !report.EngineReport.Valid || len(report.MissingVariables) != 0 || len(report.CloudIssues) != 0 {
-		return fail(http.StatusUnprocessableEntity, publicationValidationMessage(report))
-	}
-	target, admitted, shutdown = ops.placement()
-	if !admitted {
-		return noPlacement(shutdown)
+	configured := func(name string) bool { return !publicationpack.BlankValue(values[name]) }
+	var dispatch publicationDispatch
+	if restart {
+		if missing := missingVariables(pack.Variables, configured); len(missing) != 0 {
+			var message strings.Builder
+			message.WriteString("The accepted ZIP requires application variables before Restart.")
+			writeMissingVariables(&message, missing)
+			return fail(http.StatusUnprocessableEntity, message.String())
+		}
+		instance, err := ops.refresh(ops.ctx, target.Identity)
+		if err != nil || instance.InstanceID != target.Identity.InstanceID {
+			return noPlacement(false)
+		}
+		dispatch = publicationDispatch{identity: target.Identity, preRestartAbsent: true}
+		for _, row := range instance.Namespaces {
+			if row.Namespace == intent.key.namespace {
+				if strings.TrimSpace(row.GenerationID) == "" {
+					return noPlacement(false)
+				}
+				dispatch.preRestartGeneration, dispatch.preRestartAbsent = &row.GenerationID, false
+				break
+			}
+		}
+		current, admitted, shutdown := ops.placement()
+		if !admitted || current.Identity != target.Identity || current.session != target.session {
+			return noPlacement(shutdown)
+		}
+	} else {
+		report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables, configured)
+		if err != nil {
+			return fail(http.StatusServiceUnavailable, "Fresh validation was unavailable. Retry Publish.")
+		}
+		if !report.EngineReport.Valid || len(report.MissingVariables) != 0 || len(report.CloudIssues) != 0 {
+			return fail(http.StatusUnprocessableEntity, publicationValidationMessage(report))
+		}
+		target, admitted, shutdown = ops.placement()
+		if !admitted {
+			return noPlacement(shutdown)
+		}
+		dispatch = publicationDispatch{identity: target.Identity}
 	}
 	markerCtx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
-	err = ops.store.recordDispatch(markerCtx, intent, publicationDispatch{identity: target.Identity})
+	err = ops.store.recordDispatch(markerCtx, intent, dispatch)
 	cancel()
 	if err != nil {
 		ops.logger.Warn("Could not record publication dispatch", "reason", databaseReason(err))
@@ -349,11 +399,11 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 	if !admitted {
 		return noPlacement(shutdown)
 	}
-	if current.Identity != target.Identity {
+	if current.Identity != target.Identity || (restart && current.session != target.session) {
 		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
 	}
 	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
-	outcome := publicationOutcome{identity: target.Identity}
+	outcome := publicationOutcome{dispatch: dispatch}
 	switch result.Disposition {
 	case applicationclient.PublishAcknowledged:
 		outcome.status = publicationSucceeded
@@ -404,13 +454,17 @@ func publicationValidationMessage(report *CompletedValidation) string {
 			fmt.Fprintf(&message, ": %s", issue.Message)
 		}
 	}
-	for _, missing := range report.MissingVariables {
-		fmt.Fprintf(&message, "\n%s: %s: Variable %q requires a nonblank value.", missing.Source, missing.Path, missing.Name)
-	}
+	writeMissingVariables(&message, report.MissingVariables)
 	return message.String()
 }
 
-func (ops *publicationOperations) hold(queue *publicationQueue, attempt *publicationAttempt, identity EngineIdentity, start time.Time) time.Time {
+func writeMissingVariables(message *strings.Builder, occurrences []publicationpack.VariableOccurrence) {
+	for _, missing := range occurrences {
+		fmt.Fprintf(message, "\n%s: %s: Variable %q requires a nonblank value.", missing.Source, missing.Path, missing.Name)
+	}
+}
+
+func (ops *publicationOperations) hold(queue *publicationQueue, attempt *publicationAttempt, dispatch publicationDispatch, start time.Time) time.Time {
 	end := start.Add(publicationDispatchHold)
 	ops.mu.Lock()
 	queue.holdUntil = end
@@ -418,9 +472,9 @@ func (ops *publicationOperations) hold(queue *publicationQueue, attempt *publica
 	close(attempt.confirming)
 	ops.mu.Unlock()
 
-	ops.workers.Go(func() { ops.confirm(attempt, identity) })
+	ops.workers.Go(func() { ops.confirm(attempt, dispatch) })
 	ops.workers.Go(func() {
-		ops.persist(attempt, publicationOutcome{status: publicationUnconfirmed, identity: identity})
+		ops.persist(attempt, publicationOutcome{status: publicationUnconfirmed})
 	})
 	timer := time.NewTimer(time.Until(end))
 	defer timer.Stop()
@@ -433,19 +487,38 @@ func (ops *publicationOperations) hold(queue *publicationQueue, attempt *publica
 	return publicationRelease(attempt, end)
 }
 
-func (ops *publicationOperations) confirm(attempt *publicationAttempt, identity EngineIdentity) {
+func matchesPublicationObservation(operation, namespace, version string, dispatch publicationDispatch, instance applicationclient.Instance) bool {
+	if dispatch.identity.PodUID == "" || dispatch.identity.InstanceID == "" || instance.InstanceID != dispatch.identity.InstanceID {
+		return false
+	}
+	return slices.ContainsFunc(instance.Namespaces, func(row applicationclient.NamespacePublication) bool {
+		if row.Namespace != namespace || row.PublicationVersion == nil || *row.PublicationVersion != version {
+			return false
+		}
+		if operation == publicationOperationPublish {
+			return true
+		}
+		if operation != publicationOperationRestart || strings.TrimSpace(row.GenerationID) == "" {
+			return false
+		}
+		prior := dispatch.preRestartGeneration
+		if dispatch.preRestartAbsent {
+			return prior == nil
+		}
+		return prior != nil && strings.TrimSpace(*prior) != "" && row.GenerationID != *prior
+	})
+}
+
+func (ops *publicationOperations) confirm(attempt *publicationAttempt, dispatch publicationDispatch) {
 	for ops.ctx.Err() == nil {
-		instance, err := ops.refresh(ops.ctx, identity)
-		if err == nil && instance.InstanceID == identity.InstanceID &&
-			slices.ContainsFunc(instance.Namespaces, func(row applicationclient.NamespacePublication) bool {
-				return row.Namespace == attempt.intent.key.namespace && row.PublicationVersion != nil &&
-					*row.PublicationVersion == attempt.intent.receipt.TargetVersion
-			}) {
+		instance, err := ops.refresh(ops.ctx, dispatch.identity)
+		if err == nil && matchesPublicationObservation(attempt.intent.receipt.Operation, attempt.intent.key.namespace,
+			attempt.intent.receipt.TargetVersion, dispatch, instance) {
 			// The authenticated match releases the next dispatch. The caller
 			// still waits for the separate durable success transaction.
 			attempt.snapshotAt = time.Now()
 			close(attempt.snapshotMatch)
-			ops.finish(attempt, publicationOutcome{status: publicationSucceeded, identity: identity, confirmedAt: attempt.snapshotAt})
+			ops.finish(attempt, publicationOutcome{status: publicationSucceeded, confirmedAt: attempt.snapshotAt})
 			return
 		}
 		if !waitFor(ops.ctx, publicationRetryInterval) {
