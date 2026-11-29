@@ -60,7 +60,7 @@ The execution engine uses Java to embed Loomspan Framework. For the cloud interf
 | MCP server | Go with the official MCP Go SDK | Console already uses this SDK. Cloud MCP tools can call the same authorized operations as REST and the web UI. |
 | Console proxy and aggregator | Go | Console already interprets traces in Go. Cloud can use the same approach to find and explain an application's runs across engines, subject to the user's permissions. |
 
-The Java execution engine can be deployed independently. Loomspan Cloud will own the shared Console. Its two deployment profiles use the same diagnostic behavior across REST, MCP, and the browser. [Console deployment profiles](#console-deployment-profiles)
+The Java execution engine can be deployed independently. The Cloud repository owns the shared Console in its [platform module](../../../platform/). Its two deployment profiles use the same diagnostic behavior across REST, MCP, and the browser. [Console deployment profiles](#console-deployment-profiles)
 
 Security is a primary selection criterion. We want to choose technologies we can secure and design the modules so a security audit can give us reasonable confidence in the security of the cloud as a whole.
 

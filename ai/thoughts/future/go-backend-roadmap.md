@@ -4,6 +4,8 @@
 
 The [Phase 1 Cloud REST API](phase-1-rest-api.md) specifies public routes, request bodies, statuses and response fields for the first application workflow.
 
+The shared Go module lives in [platform/](../../../platform/). Its entry points are [cmd/loomspan-cloud](../../../platform/cmd/loomspan-cloud/) for Full Cloud and [cmd/loomspan-console](../../../platform/cmd/loomspan-console/) for standalone diagnostics.
+
 Full Cloud runs one Go backend deployment in V1. Its four components run in one process, call each other through Go functions or methods, and share the Console proxy's in-memory observations. REST, MCP, and web UI handlers call the same authorized Cloud API operations. The cleanup job and the Java engine communicate with Go across process boundaries.
 
 | Name | Responsibility |

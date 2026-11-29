@@ -1,10 +1,12 @@
-# Loomspan Console
+# Loomspan platform
 
-Loomspan Console is an independent Go module containing an embedded
-React/TypeScript application. A production build creates one executable; it is
-built from the Cloud checkout. Framework still serves the Java observability API.
+The Go module in this directory builds two executables. [Full Cloud](cmd/loomspan-cloud/)
+runs the Cloud API, Console proxy, placement controller, and router in one process.
+[Standalone Console](cmd/loomspan-console/) serves an embedded React/TypeScript
+application for inspecting a Framework target. Both commands use packages under
+`internal/`. Framework serves the Java observability API.
 
-The executable owns one local profile, one disposable workspace, a paired
+The standalone Console owns one local profile, one disposable workspace, a paired
 browser security realm, and one process-local selected Loomspan application
 target.
 

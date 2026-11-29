@@ -2,6 +2,8 @@
 
 **Proposed boundary for review.** Starting from [Phase 1’s working publication](go-backend-phase-1-first-application.md), an administrator can change what an application serves and determine what happened after an interruption. The owner can exercise these Manager operations before Phase 3 adds membership administration.
 
+Implement the publication lifecycle in the [platform module](../../../platform/) used by the Full Cloud command.
+
 ## What belongs here
 
 - Add the Manager-only latest-operation lookup by application ID and the full application status and history views. Show serving status, the most recently accepted Publish or Restart with its request ID, target version and progress or outcome, and the last confirmation time. Reuse Phase 1’s by-ID GET for individual requests and extend it to Restart. [Application status](../future/go-backend-roadmap.md#application-status)
