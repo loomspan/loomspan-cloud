@@ -35,6 +35,8 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("POST "+publishApplicationPath, backend.publishApplication)
 	backend.api.routes.HandleFunc("POST "+restartApplicationPath, backend.restartApplication)
 	backend.api.routes.HandleFunc("GET "+publicationRequestPath, backend.publicationRequest)
+	backend.api.routes.HandleFunc("GET "+applicationStatusPath, backend.readApplicationStatus)
+	backend.api.routes.HandleFunc("GET "+latestOperationPath, backend.readLatestOperation)
 	backend.api.routes.HandleFunc("GET "+packHistoryPath, backend.listRetainedPacks)
 	backend.api.routes.HandleFunc("GET "+packDownloadPath, backend.downloadRetainedPack)
 	backend.api.routes.HandleFunc("POST "+invokeApplicationPath, backend.invokeApplication)
@@ -43,6 +45,7 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("DELETE "+applicationVariablesPath, backend.removeApplicationVariable)
 	backend.api.routes.HandleFunc("PUT "+tracePolicyPath, backend.setApplicationTracePolicy)
 	backend.api.routes.HandleFunc("PUT "+missionTimeoutPath, backend.setApplicationMissionTimeout)
+	backend.api.routes.HandleFunc("PUT "+requestsSettingsPath, backend.setApplicationRequests)
 	return backend
 }
 
@@ -78,7 +81,7 @@ func (proxy *consoleProxy) newClient(address applicationclient.Address, policy a
 type placementController struct {
 	proxy              *consoleProxy
 	restoreMu          sync.Mutex
-	restoreDiagnostics map[string]restoreDiagnostic
+	restoreDiagnostics map[string]*restoreDiagnostic
 }
 
 type invocationRouter struct {

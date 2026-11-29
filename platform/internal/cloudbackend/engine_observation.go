@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	engineTLSDirectory = "/etc/loomspan/engine-tls"
-	engineConsoleKey   = "/etc/loomspan/console/api-key"
-	engineServerName   = "execution-engine.loomspan-engine.svc"
+	engineTLSDirectory       = "/etc/loomspan/engine-tls"
+	engineConsoleKey         = "/etc/loomspan/console/api-key"
+	engineServerName         = "execution-engine.loomspan-engine.svc"
+	engineObservationTimeout = 10 * time.Second
 )
 
 type engineWorker struct {
@@ -171,16 +172,26 @@ func (backend *Backend) freshNamespacePublication(ctx context.Context, namespace
 	if !eligible {
 		return nil
 	}
-	instance, err := backend.RefreshEngine(ctx, target.Identity)
+	// Include waiting for another refresh in the optional settings budget.
+	probeCtx, cancel := context.WithTimeout(ctx, engineObservationTimeout)
+	defer cancel()
+	_, err := backend.RefreshEngine(probeCtx, target.Identity)
 	if err != nil {
 		return nil
 	}
-	current, eligible, _ := backend.publicationTarget()
-	if !eligible || current.Identity != target.Identity {
+	observer := &backend.proxy.observer
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	current, eligible, _ := observer.targetLocked(false, "")
+	if !eligible || current.session != target.session {
 		return nil
 	}
-	for _, row := range instance.Namespaces {
+	for _, row := range current.session.snapshot.Namespaces {
 		if row.Namespace == namespace {
+			if row.PublicationVersion != nil {
+				version := *row.PublicationVersion
+				row.PublicationVersion = &version
+			}
 			return &row
 		}
 	}
@@ -248,6 +259,7 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 	case session.refresh <- struct{}{}:
 	}
 	defer func() { <-session.refresh }()
+	diagnostics := backend.placement.snapshotRestoreDiagnostics()
 	instance, err := session.client.Probe(requestCtx, session.credential)
 
 	observer.mu.Lock()
@@ -278,6 +290,14 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 		return applicationclient.Instance{}, ErrEngineObservationUnavailable
 	}
 	session.snapshot = instance
+	if _, eligible, _ := observer.targetLocked(false, ""); eligible && len(diagnostics) != 0 {
+		for _, row := range instance.Namespaces {
+			diagnostic := diagnostics[row.Namespace]
+			if diagnostic != nil && row.PublicationVersion != nil && *row.PublicationVersion == diagnostic.version {
+				backend.placement.clearRestoreDiagnostic(row.Namespace, diagnostic)
+			}
+		}
+	}
 	return cloneInstance(instance), nil
 }
 
@@ -523,7 +543,7 @@ func (proxy *consoleProxy) newMountedClient(pod EnginePod) (*applicationclient.C
 		return nil, nil, err
 	}
 	client, err := proxy.newClient(address, applicationclient.NetworkPolicy{
-		ConnectTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
+		ConnectTimeout: 5 * time.Second, ResponseHeaderTimeout: engineObservationTimeout, RequestTimeout: engineObservationTimeout,
 		CABundlePEM: ca, CloudTLS: &applicationclient.CloudTLS{ServerName: engineServerName, Certificate: leaf},
 	})
 	return client, consoleKey(key), err

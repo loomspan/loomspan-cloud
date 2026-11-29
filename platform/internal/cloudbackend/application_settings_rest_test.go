@@ -3,12 +3,106 @@ package cloudbackend
 import (
 	"context"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
+
+func TestApplicationRequestsSettingsREST(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "requests_settings")
+	backend, issuer := New(), newRESTIssuer(t)
+	base, _ := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
+	owner := issuer.bearer(t, testissuer.OwnerEmail)
+	other := issuer.bearer(t, "other@example.test")
+	namespace := createStageApplication(t, ctx, base, owner, "requests")
+	db := stateOf(t, backend).DB
+	write := func(target, bearer, body string) publishHTTPResult {
+		return settingRequest(t, ctx, base, target, bearer, "/settings/requests", body)
+	}
+	saved := func(want bool) {
+		t.Helper()
+		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+		if err != nil || app.RequestsEnabled != want {
+			t.Fatalf("saved request setting = %t, %v, want %t", app.RequestsEnabled, err, want)
+		}
+	}
+	const disable = `{"requestsEnabled":false}`
+	const enable = `{"requestsEnabled":true}`
+	write(namespace, "", disable).want(t, 401)
+	foreign, missing := write(namespace, other, disable), write("u99-absent", other, disable)
+	foreign.want(t, 404)
+	missing.want(t, 404)
+	if string(foreign.body) != string(missing.body) {
+		t.Fatal("the write exposed a foreign application")
+	}
+	saved(true)
+	for range 2 {
+		result := write(namespace, owner, disable)
+		result.want(t, 204)
+		if len(result.body) != 0 {
+			t.Fatal("write returned a body")
+		}
+	}
+	for _, body := range []string{`{}`, `null`, `[]`, `{"requestsEnabled":null}`, `{"requestsEnabled":1}`, `{"requestsEnabled":"true"}`,
+		`{"requestsEnabled":`, enable + " {}", enable + strings.Repeat(" ", applicationSettingsBodyLimit)} {
+		write(namespace, owner, body).want(t, 400)
+		saved(false)
+	}
+	write(namespace, owner, enable).want(t, 204)
+	saved(true)
+	var editors sync.WaitGroup
+	results := make(chan bool, 2)
+	for range 2 {
+		editors.Go(func() {
+			changed, err := setRequestsEnabled(ctx, db, namespace, testissuer.OwnerEmail, false)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- changed
+		})
+	}
+	editors.Wait()
+	if first, second := <-results, <-results; first == second {
+		t.Fatal("expected exactly one durable setting change")
+	}
+	saved(false)
+
+	// A state change can happen after the handler's authorization read.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", namespace); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan publishHTTPResult, 1)
+	go func() {
+		result <- write(namespace, owner, enable)
+	}()
+	eventually(t, "authorized switch write is waiting on the application row", func() bool {
+		var waiting bool
+		return db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%FOR UPDATE OF a%')`).
+			Scan(&waiting) == nil && waiting
+	})
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	(<-result).want(t, 409, "Deleting")
+	write(namespace, owner, "malformed").want(t, 409, "Deleting")
+	saved(false)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	write(namespace, owner, enable).want(t, 503)
+}
 
 func TestApplicationTracePolicyREST(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

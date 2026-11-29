@@ -334,7 +334,11 @@ func readPublicationReceipt(ctx context.Context, query stagingQuery, namespace, 
 }
 
 func (store postgresPublicationStore) latestReceipt(ctx context.Context, namespace string) (publicationReceipt, error) {
-	return scanPublicationReceipt(store.db.QueryRowContext(ctx, `SELECT `+publicationReceiptColumns+`
+	return latestPublicationReceipt(ctx, store.db, namespace)
+}
+
+func latestPublicationReceipt(ctx context.Context, query stagingQuery, namespace string) (publicationReceipt, error) {
+	return scanPublicationReceipt(query.QueryRowContext(ctx, `SELECT `+publicationReceiptColumns+`
 		FROM cloud_publication_requests WHERE namespace = $1 ORDER BY acceptance_order DESC LIMIT 1`, namespace))
 }
 
@@ -344,8 +348,12 @@ type publicationConfirmation struct {
 }
 
 func (store postgresPublicationStore) lastConfirmation(ctx context.Context, namespace string) (publicationConfirmation, error) {
+	return lastPublicationConfirmation(ctx, store.db, namespace)
+}
+
+func lastPublicationConfirmation(ctx context.Context, query stagingQuery, namespace string) (publicationConfirmation, error) {
 	var confirmation publicationConfirmation
-	err := store.db.QueryRowContext(ctx, `SELECT operation, confirmed_at FROM cloud_publication_requests
+	err := query.QueryRowContext(ctx, `SELECT operation, confirmed_at FROM cloud_publication_requests
 		WHERE namespace = $1 AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, acceptance_order DESC LIMIT 1`, namespace).
 		Scan(&confirmation.Operation, &confirmation.ConfirmedAt)
 	return confirmation, err

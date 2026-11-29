@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
@@ -41,6 +43,11 @@ type reviewedPackFixture struct {
 	namespace         string
 	source            stagePodSource
 	exchanges         chan reviewedPackExchange
+	observerSource    podSource
+	engineClient      *applicationclient.Client
+	config            cloudconfig.Postgres
+	issuer            *restIssuer
+	stop              func()
 }
 
 func startReviewedPackFixture(t *testing.T, suffix string) reviewedPackFixture {
@@ -103,7 +110,8 @@ func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces 
 		observe(w, req)
 	}))
 	source := controlledStagePodSource()
-	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, logger *slog.Logger, update podUpdate) {
+	engineClient := tls.client(t, peer, backend.proxy.expectedVersion)
+	observerSource := func(ctx context.Context, logger *slog.Logger, update podUpdate) {
 		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
 			if invoke != nil {
 				for uid, pod := range pods {
@@ -113,10 +121,11 @@ func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces 
 			}
 			update(pods, synchronized, deleted...)
 		})
-	})
+	}
+	setStageObserver(backend, engineClient, observerSource)
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
 	root := t.TempDir()
-	base, _ := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+	base, stop := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
 	owner := issuer.bearer(t, testissuer.OwnerEmail)
 	namespace := createStageApplication(t, ctx, base, owner, "sales")
 	source.update(t, true)
@@ -124,6 +133,7 @@ func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces 
 	return reviewedPackFixture{
 		ctx: ctx, backend: backend, db: stateOf(t, backend).DB, base: base, owner: owner,
 		root: root, foreign: issuer.bearer(t, "other@example.test"), namespace: namespace, source: source, exchanges: exchanges,
+		observerSource: observerSource, engineClient: engineClient, config: fixture, issuer: issuer, stop: stop,
 	}
 }
 

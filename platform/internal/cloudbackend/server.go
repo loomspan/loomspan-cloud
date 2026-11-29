@@ -85,6 +85,7 @@ func (backend *Backend) servingHandler() http.Handler {
 			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
 				"POST " + restartApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
+				"GET " + applicationStatusPath, "GET " + latestOperationPath, "PUT " + requestsSettingsPath,
 				"GET " + packHistoryPath, "GET " + packDownloadPath,
 				"GET " + applicationVariablesPath, "PUT " + applicationVariablesPath, "DELETE " + applicationVariablesPath:
 			default:

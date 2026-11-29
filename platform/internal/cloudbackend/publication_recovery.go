@@ -30,18 +30,33 @@ func (controller *placementController) setRestoreDiagnostic(namespace, version, 
 		return
 	}
 	if controller.restoreDiagnostics == nil {
-		controller.restoreDiagnostics = make(map[string]restoreDiagnostic)
+		controller.restoreDiagnostics = make(map[string]*restoreDiagnostic)
 	}
-	controller.restoreDiagnostics[namespace] = restoreDiagnostic{version, message}
+	controller.restoreDiagnostics[namespace] = &restoreDiagnostic{version, message}
 }
 
 func (controller *placementController) restoreDiagnostic(namespace, version string) *string {
 	controller.restoreMu.Lock()
 	defer controller.restoreMu.Unlock()
-	if diagnostic, found := controller.restoreDiagnostics[namespace]; found && diagnostic.version == version {
+	diagnostic := controller.restoreDiagnostics[namespace]
+	if diagnostic != nil && diagnostic.version == version {
 		return &diagnostic.message
 	}
 	return nil
+}
+
+func (controller *placementController) snapshotRestoreDiagnostics() map[string]*restoreDiagnostic {
+	controller.restoreMu.Lock()
+	defer controller.restoreMu.Unlock()
+	return maps.Clone(controller.restoreDiagnostics)
+}
+
+func (controller *placementController) clearRestoreDiagnostic(namespace string, diagnostic *restoreDiagnostic) {
+	controller.restoreMu.Lock()
+	defer controller.restoreMu.Unlock()
+	if controller.restoreDiagnostics[namespace] == diagnostic {
+		delete(controller.restoreDiagnostics, namespace)
+	}
 }
 
 type startupReconciliation struct {
@@ -281,9 +296,7 @@ func (recovery *publicationRecovery) restore(namespace string, target EngineTarg
 
 func (recovery *publicationRecovery) clearObservedDiagnostics(target EngineTarget) {
 	controller := recovery.controller
-	controller.restoreMu.Lock()
-	diagnostics := maps.Clone(controller.restoreDiagnostics)
-	controller.restoreMu.Unlock()
+	diagnostics := controller.snapshotRestoreDiagnostics()
 	if len(diagnostics) == 0 {
 		return
 	}
@@ -301,11 +314,7 @@ func (recovery *publicationRecovery) clearObservedDiagnostics(target EngineTarge
 			(err != nil || selected.intent.receipt.TargetVersion == diagnostic.version) {
 			continue
 		}
-		controller.restoreMu.Lock()
-		if controller.restoreDiagnostics[namespace] == diagnostic {
-			delete(controller.restoreDiagnostics, namespace)
-		}
-		controller.restoreMu.Unlock()
+		controller.clearRestoreDiagnostic(namespace, diagnostic)
 	}
 }
 

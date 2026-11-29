@@ -92,7 +92,11 @@ const applicationColumns = `a.namespace, a.owner_id, a.slug, a.created_at, a.lif
 	a.mission_timeout_override_ns`
 
 func (store postgresApplicationStore) findOwned(ctx context.Context, email, namespace string) (Application, error) {
-	return scanApplication(store.db.QueryRowContext(ctx, `SELECT `+applicationColumns+`
+	return findOwnedApplication(ctx, store.db, email, namespace)
+}
+
+func findOwnedApplication(ctx context.Context, query stagingQuery, email, namespace string) (Application, error) {
+	return scanApplication(query.QueryRowContext(ctx, `SELECT `+applicationColumns+`
 		FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id
 		WHERE a.namespace = $1 AND o.email = $2`, namespace, email))
 }

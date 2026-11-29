@@ -82,6 +82,18 @@ func TestPublicationRecoveryRealJava(t *testing.T) {
 		diagnostic := backend.placement.restoreDiagnostic(sales, salesReceipt.TargetVersion)
 		return diagnostic != nil && strings.Contains(*diagnostic, "nonblank")
 	})
+	salesStatus := readLifecycleStatus(t, ctx, base, sales, bearer)
+	recordsStatus := readLifecycleStatus(t, ctx, base, records, bearer)
+	if salesStatus.ServingStatus != "temporarily_unavailable" || salesStatus.RestoreFailure == nil ||
+		!strings.Contains(salesStatus.RestoreFailure.Message, "nonblank") ||
+		salesStatus.MissionTimeout.Active != nil || salesStatus.TracePersistence.Active != nil ||
+		salesStatus.TracePersistence.Saved != "ALWAYS" {
+		t.Fatalf("failed restore status = %+v", salesStatus)
+	}
+	if recordsStatus.ServingStatus != "serving" || recordsStatus.RestoreFailure != nil ||
+		recordsStatus.MissionTimeout.Active == nil || *recordsStatus.MissionTimeout.Active != "29s" {
+		t.Fatalf("independently restored status = %+v", recordsStatus)
+	}
 	invoke := func(namespace, result string) {
 		response := invokeCall(ctx, base, namespace, bearer, strings.NewReader(`{"skill":"echo","input":{"text":"new"}}`))
 		response.want(t, 200, result)
@@ -97,9 +109,16 @@ func TestPublicationRecoveryRealJava(t *testing.T) {
 	if restarted.TargetVersion != salesReceipt.TargetVersion {
 		t.Fatalf("Restart changed the original version: %+v", restarted)
 	}
-	eventually(t, "successful Restart clears the diagnostic", func() bool {
-		return backend.placement.restoreDiagnostic(sales, salesReceipt.TargetVersion) == nil
-	})
+	if diagnostic := backend.placement.restoreDiagnostic(sales, salesReceipt.TargetVersion); diagnostic != nil {
+		t.Fatal("Restart confirmation left the prior restore diagnostic")
+	}
+	repaired := readLifecycleStatus(t, ctx, base, sales, bearer)
+	if repaired.ServingStatus != "serving" || repaired.RestoreFailure != nil ||
+		repaired.LatestOperation == nil || repaired.LatestOperation.RequestID != restarted.RequestID ||
+		repaired.TracePersistence.Active == nil || *repaired.TracePersistence.Active != "ALWAYS" ||
+		repaired.MissionTimeout.Active == nil || *repaired.MissionTimeout.Active != "60s" {
+		t.Fatalf("repaired restore status = %+v", repaired)
+	}
 	invoke(sales, "sales-repaired/new")
 	invoke(records, "records-restored/new")
 	snapshot, err := second.Probe(ctx, consoleKey(stageKey))
