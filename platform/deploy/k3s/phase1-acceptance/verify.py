@@ -1,4 +1,4 @@
-"""Run the production Phase 1 REST route in a single disposable Docker/K3s node."""
+"""Run the production Cloud REST acceptance checks in a disposable Docker/K3s node."""
 
 import argparse
 import base64
@@ -17,12 +17,14 @@ import ssl
 import subprocess
 import tempfile
 import time
+from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 MODULE = Path(__file__).resolve().parents[3]
 REPO = MODULE.parent
 MANIFESTS = MODULE / "deploy/k3s/manifests"
 SAMPLE = MODULE / "internal/cloudbackend/testdata/staging"
+WORKED = REPO / ".framework-inputs/loomspan-variable-fixtures/worked"
 HOST = "phase1-cloud.test"
 ENGINE_DNS = "execution-engine.loomspan-engine.svc"
 MANAGEMENT = "loomspan-management"
@@ -137,7 +139,7 @@ class Fixture:
         classes = sorted((self.args.engine_jar.parent / "test-classes" / fixture_pkg).glob("Milestone*.class"))
         names = {path.name for path in classes}
         assert {"MilestoneInvocationEvidence.class", "MilestoneExecutorConfiguration.class"}.issubset(names)
-        if getattr(self.args, "publication_recovery", False):
+        if getattr(self.args, "publication_recovery", False) or getattr(self.args, "phase_two_lifecycle", False):
             assert "MilestonePublicationEvidence.class" in names, "rebuild the pinned recovery test classes"
         version = run("go", "run", "./internal/buildtool", "framework-inputs", "version").strip()
         run("go", "run", "./internal/buildtool", "framework-inputs", "verify")
@@ -177,6 +179,11 @@ class Fixture:
         self.stage = "fixture image assembly"
         pause_context = self.dir / "pause-image"
         pause_context.mkdir()
+        worked_config = ""
+        if self.args.phase_two_lifecycle:
+            startup = engine_context / "milestone-worked.yaml"
+            startup.write_text("loomspan: {executor-config: {milestone-host: {targets: {}}}}\n", encoding="ascii")
+            worked_config = "COPY milestone-worked.yaml /app/milestone-worked.yaml"
         for image, context, dockerfile in [
             (self.cloud_image, cloud_context, f"""
 FROM {POSTGRES}
@@ -189,6 +196,7 @@ FROM {JAVA}
 WORKDIR /app
 COPY engine.jar /app/engine.jar
 COPY fixture-classes /app/fixture-classes
+{worked_config}
 COPY --chmod=0555 snapshot-readiness.sh /app/snapshot-readiness.sh
 USER 10001:10001
 ENTRYPOINT ["java", "-Dloader.path=/app/fixture-classes", "-cp", "/app/engine.jar", "org.springframework.boot.loader.launch.PropertiesLauncher"]
@@ -274,7 +282,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         self.secret(MANAGEMENT, "loomspan-variable-encryption-key", {"key": base64.b64encode(secrets.token_bytes(32))})
         self.deploy_dependencies()
         self.deploy_storage()
-        self.write_mission_config(15 if getattr(self.args, "mission_timeout_rollout", False) else 60, 60)
+        self.write_mission_config(15 if self.args.mission_timeout_rollout or self.args.phase_two_lifecycle else 60, 60)
         self.deploy_product()
         self.wait_for_product()
         self.kube("-n", "default", "rollout", "status", "deploy/phase1-traefik", "--timeout=120s")
@@ -434,8 +442,11 @@ reloadable: {{}}
         java["env"][0]["value"] = "k3s,milestone-fixture"
         java["env"].append({"name": "SPRING_MAIN_SOURCES",
                             "value": "ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration"})
-        if getattr(self.args, "publication_recovery", False):
+        if self.args.publication_recovery or self.args.phase_two_lifecycle:
             java["env"].append({"name": "LOOMSPAN_MILESTONE_PUBLICATION_RECOVERY", "value": "true"})
+        if self.args.phase_two_lifecycle:
+            java["env"].append({"name": "LOOMSPAN_MILESTONE_PHASE_TWO_LIFECYCLE", "value": "true"})
+            java["env"].append({"name": "SPRING_CONFIG_ADDITIONAL_LOCATION", "value": "file:/app/milestone-worked.yaml"})
         self.apply(cloud_deploy, service, engine_deploy)
         self.policy = policy
 
@@ -467,6 +478,25 @@ reloadable: {{}}
     def engine_log(self, marker):
         lines = self.kube("-n", ENGINE, "logs", "deploy/execution-engine").splitlines()
         return [line.removeprefix(marker) for line in lines if line.startswith(marker)]
+
+    def publication_gate(self, operation, mode):
+        marker = f"{operation} {mode} "
+
+        def count():
+            return sum(line.startswith(marker) for line in self.engine_log("MILESTONE_PUBLICATION_GATE "))
+
+        before = count()
+        self.kube("-n", ENGINE, "exec", "deploy/execution-engine", "--", "/bin/sh", "-ec",
+                  f"printf %s {mode} > /tmp/loomspan-fixture-{operation}")
+        return lambda: wait_until(lambda: count() == before + 1, f"Java {operation} {mode} boundary")
+
+    def release_publication_gate(self, operation, decision="continue"):
+        engine = "deploy/execution-engine"
+        self.kube("-n", ENGINE, "exec", engine, "--", "/bin/sh", "-ec",
+                  f"printf %s {decision} > /tmp/loomspan-fixture-{operation}.release")
+        wait_until(lambda: not self.kube("-n", ENGINE, "exec", engine, "--", "/bin/sh", "-ec",
+                   f"if test -e /tmp/loomspan-fixture-{operation}.claimed; then echo waiting; fi").strip(),
+                   f"release of {operation} fixture gate")
 
     def snapshot(self):
         script = """
@@ -516,13 +546,21 @@ class LocalHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(endpoint, server_hostname=HOST)
 
 
+class PublicResponse(NamedTuple):
+    status: int
+    body: dict | bytes
+    elapsed: float
+    headers: dict[str, str]
+
+
 class PublicClient:
     def __init__(self, fixture, token):
         self.port = fixture.port
         self.trust = ssl.create_default_context(cafile=str(fixture.dir / "fixture-ca.pem"))
         self.token = token
 
-    def request(self, path, body=None, *, method=None, token=None, kind="application/json", chunked=False, rate=None):
+    def request(self, path, body=None, *, method=None, token=None, kind="application/json", chunked=False,
+                rate=None, disconnect_after=None):
         headers = {"Authorization": "Bearer " + (self.token if token is None else token)}
         if body is not None:
             headers["Content-Type"] = kind
@@ -546,32 +584,38 @@ class PublicClient:
         try:
             operation = method or ("GET" if body is None else "POST")
             connection.request(operation, path, body=body, headers=headers, encode_chunked=chunked)
+            if disconnect_after is not None:
+                disconnect_after()
+                return None
             response = connection.getresponse()
             data = response.read()
             elapsed = time.monotonic() - start
             if response.getheader("Content-Type", "").split(";")[0] == "application/json":
                 data = json.loads(data)
-            return response.status, data, elapsed
+            return PublicResponse(response.status, data, elapsed, {key.lower(): value for key, value in response.getheaders()})
         finally:
             connection.close()
 
 
 def pack(namespace, release="staged"):
-    stream = io.BytesIO()
-    sources = [
-        ("SKILL.md", (SAMPLE / "SKILL.md").read_bytes().replace(b"APPLICATION_NAMESPACE", namespace.encode(), 1)),
+    return publication_zip(namespace, [
         ("loomspan/execution.yaml", (SAMPLE / "execution.yaml").read_bytes()),
         ("loomspan/skills/echo-authored.yaml", (SAMPLE / "echo-authored.yaml").read_bytes().replace(
             b"release: staged", f"release: {release}".encode(), 1)),
-    ]
+    ])
+
+
+def publication_zip(namespace, sources):
+    stream = io.BytesIO()
+    metadata = (SAMPLE / "SKILL.md").read_bytes().replace(b"APPLICATION_NAMESPACE", namespace.encode(), 1)
     with ZipFile(stream, mode="w", compression=ZIP_DEFLATED) as archive:
-        for name, data in sources:
+        for name, data in [("SKILL.md", metadata), *sources]:
             archive.writestr(ZipInfo(f"{namespace}/{name}"), data, compress_type=ZIP_DEFLATED)
     return stream.getvalue()
 
 
 def expect(response, want_status, **fields):
-    actual, body, _ = response
+    actual, body = response.status, response.body
     assert actual == want_status and isinstance(body, dict), (want_status, response)
     assert all(body.get(key) == value for key, value in fields.items()), (fields, response)
     return body
@@ -708,6 +752,412 @@ def retained_trace(fixture, namespace, session):
     return path, engine_digest
 
 
+class LifecycleApplication:
+    def __init__(self, client, fixture, slug):
+        self.client = client
+        self.fixture = fixture
+        self.namespace = expect(client.request(ENTRY, {"slug": slug}), 201)["namespace"]
+        assert re.fullmatch(r"u[0-9]+-" + re.escape(slug), self.namespace)
+        self.prefix = f"{ENTRY}/{self.namespace}"
+
+    def request(self, suffix, body=None, **kwargs):
+        return self.client.request(self.prefix + suffix, body, **kwargs)
+
+    def set(self, suffix, payload, status=204):
+        response = self.request(suffix, payload, method="PUT")
+        assert response.status == status, response
+
+    def status(self, **fields):
+        return expect(self.request("/status"), 200, applicationId=self.namespace, **fields)
+
+    def await_serving(self):
+        def serving():
+            response = self.request("/status")
+            if response.status == 200 and response.body["servingStatus"] == "serving":
+                return response.body
+            return None
+
+        return wait_until(serving, "signed serving status of " + self.namespace)
+
+    def stage(self, data):
+        def validated():
+            report = expect(self.request("/staging", data, kind="application/zip"), 200)
+            return report if report["validation"]["status"] == "completed" else None
+
+        return wait_until(validated, "authenticated Stage validation")
+
+    def publish(self, revision):
+        return expect(self.request("/publish", {"selectedRevisionId": revision}), 200,
+                      operation="publish", status="succeeded")
+
+    def restart(self, version):
+        return expect(self.request("/restart", method="POST"), 200,
+                      operation="restart", status="succeeded", targetVersion=version)
+
+    def invoke(self, skill, payload):
+        return self.request("/invoke", {"skill": skill, "input": payload})
+
+    def generation(self, version, timeout=None):
+        def observed():
+            snapshot = self.fixture.snapshot()
+            for row in snapshot["namespaces"]:
+                if (row["namespace"] == self.namespace and row["publicationVersion"] == version
+                        and (timeout is None or row["missionTimeout"] == timeout)):
+                    return snapshot["instanceId"], row["generationId"]
+            return None
+
+        return wait_until(observed, "authenticated generation of " + self.namespace)
+
+    def durable_version(self):
+        return self.fixture.sql(f"""SELECT p.target_version FROM cloud_applications a
+            JOIN cloud_publication_requests p
+            ON p.namespace=a.namespace AND p.request_id=a.current_publication_request_id
+            WHERE a.namespace='{self.namespace}'""")
+
+
+def lifecycle_timeout(fixture, inherit, explicit):
+    fixture.stage = "two Java namespaces with independent timeouts"
+    route = wait_until(fixture.route, "90s Invoke route")
+    explicit.set("/settings/mission-timeout", {"override": "50s"})
+    versions = []
+    for app, release, duration in [(inherit, "inherited", "15s"), (explicit, "explicit", "50s")]:
+        staged = app.stage(pack(app.namespace, release))
+        assert staged["validation"]["engineReport"]["valid"], staged
+        version = app.publish(staged["stagedRevisionId"])["targetVersion"]
+        versions.append(version)
+        app.generation(version, duration)
+        app.await_serving()
+    inherited_version, explicit_version = versions
+    old_generation = explicit.generation(explicit_version, "50s")
+    assert inherit.generation(inherited_version, "15s")[0] == old_generation[0]
+
+    def prove_slow(app, response, seconds, expected=None):
+        status = 200 if expected is not None else 500
+        result = expect(response, status, **({"result": expected} if expected is not None else {}))
+        session = result["sessionId"]
+        java, = [line for line in map(json.loads, fixture.engine_log("MILESTONE_INVOKE_RESULT "))
+                 if line.get("sessionId") == session]
+        assert java["namespace"] == app.namespace and java["status"] == status, java
+        assert seconds - 0.5 <= response.elapsed <= seconds + 5, response
+        if expected is None:
+            retained_trace(fixture, app.namespace, session)
+        emit("lifecycleSlowInvoke", namespace=app.namespace, status=status, sessionId=session,
+             elapsedSeconds=round(response.elapsed, 3), expectedSeconds=seconds)
+
+    def slow(app):
+        return app.invoke("echo", {"text": "slow"})
+
+    prove_slow(inherit, slow(inherit), 15)
+    prove_slow(explicit, slow(explicit), 33, "explicit/slow")
+    fixture.stage = "in-flight timeout change and disabled admission"
+    with ThreadPoolExecutor(max_workers=1) as calls:
+        marker = "MILESTONE_EXECUTOR_STARTED slow"
+        count = len(fixture.engine_log(marker))
+        admitted = calls.submit(slow, explicit)
+        wait_until(lambda: len(fixture.engine_log(marker)) == count + 1, "fresh 33s invocation admission")
+        explicit.set("/settings/mission-timeout", {"override": None})
+        assert explicit.status()["missionTimeout"] == {
+            "override": None, "maximum": "60s", "effective": "15s", "aboveMaximum": False, "active": "50s"}
+        for _ in range(2):
+            explicit.set("/settings/requests", {"requestsEnabled": False})
+        explicit.status(requestsEnabled=False, servingStatus="requests_disabled")
+        call_count = len(fixture.engine_log("MILESTONE_INVOKE_STARTED "))
+        denied = explicit.invoke("echo", {"text": "disabled"})
+        expect(denied, 503, reason="requests_disabled")
+        assert "retry-after" not in denied.headers
+        assert len(fixture.engine_log("MILESTONE_INVOKE_STARTED ")) == call_count
+        restarted = explicit.restart(explicit_version)
+        new_generation = explicit.generation(explicit_version, "15s")
+        assert new_generation[0] == old_generation[0] and new_generation[1] != old_generation[1]
+        assert explicit.status(requestsEnabled=False)["missionTimeout"]["active"] == "15s"
+        assert not admitted.done(), "Restart must finish before the captured invocation"
+        explicit.set("/settings/requests", {"requestsEnabled": True})
+        explicit.status(requestsEnabled=True, servingStatus="serving")
+        prove_slow(explicit, admitted.result(timeout=45), 33, "explicit/slow")
+    prove_slow(explicit, slow(explicit), 15)
+    emit("lifecycleTimeoutCutover", namespace=explicit.namespace, jvm=new_generation[0],
+         version=explicit_version, oldGeneration=old_generation[1], generation=new_generation[1],
+         request=restarted["requestId"], disabledCallStatus=denied.status)
+
+    fixture.stage = "installation decrease and automatic restore of the same versions"
+    explicit.set("/settings/mission-timeout", {"override": "50s"})
+    explicit.set("/settings/mission-timeout", {"override": "61s"}, status=400)
+    assert explicit.status()["missionTimeout"]["override"] == "50s"
+    before = [app.status() for app in (inherit, explicit)]
+    old_cloud = fixture.pod(MANAGEMENT, "loomspan-cloud")["metadata"]["uid"]
+    fixture.write_mission_config(15, 25)
+    fixture.stop_workload(ENGINE, "execution-engine")
+    fixture.stop_workload(MANAGEMENT, "loomspan-cloud")
+    fixture.deploy_product()
+    fixture.wait_for_product()
+    lower_route = wait_until(lambda: fixture.route(55), "55s Invoke route")
+    new_cloud = fixture.pod(MANAGEMENT, "loomspan-cloud")["metadata"]["uid"]
+    assert new_cloud != old_cloud
+    for app, version, previous, duration in zip((inherit, explicit), versions, before, ("15s", "25s")):
+        restored = app.generation(version, duration)
+        assert restored[0] != old_generation[0] and app.durable_version() == version
+        status = app.await_serving()
+        assert status["restoreFailure"] is None
+        assert status["latestOperation"] == previous["latestOperation"]
+        assert status["lastConfirmation"] == previous["lastConfirmation"]
+    assert fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish") == 2
+    assert explicit.status()["missionTimeout"] == {
+        "override": "50s", "maximum": "25s", "effective": "25s", "aboveMaximum": True, "active": "25s"}
+    prove_slow(explicit, slow(explicit), 25)
+    for saved in ("20s", None):
+        explicit.set("/settings/mission-timeout", {"override": saved})
+        assert explicit.status()["missionTimeout"] == {
+            "override": saved, "maximum": "25s", "effective": saved or "15s",
+            "aboveMaximum": False, "active": "25s"}
+    emit("lifecycleInstallationRestore", initialBudgets=route["respondingTimeouts"],
+         reducedBudgets=lower_route["respondingTimeouts"], originalOverride="50s", active="25s",
+         versions=versions, cloudUid=new_cloud, jvm=restored[0])
+    return restarted
+
+
+def lifecycle_reviewed_publish(fixture, app):
+    fixture.stage = "reviewed Publish after lost caller response"
+    reviewed_pack = pack(app.namespace, "reviewed-a")
+    newer_pack = pack(app.namespace, "staged-b")
+    reviewed = app.stage(reviewed_pack)
+    newer = app.stage(newer_pack)
+    a, b = (item["stagedRevisionId"] for item in (reviewed, newer))
+    prior = app.status()["latestOperation"]
+    warning = expect(app.request("/publish", {"selectedRevisionId": a}), 409,
+                     code="stale_selection", selectedRevisionId=a, currentStagedRevisionId=b)
+    assert "requestId" not in warning and "targetVersion" not in warning
+    expect(app.request("/latest-operation"), 200, latestOperation=prior)
+    gated = fixture.publication_gate("publish", "before")
+    assert app.request("/publish", {"selectedRevisionId": a, "currentStagedRevisionId": b},
+                       disconnect_after=gated) is None
+    fixture.release_publication_gate("publish")
+
+    def completed():
+        candidate = app.status()["latestOperation"]
+        return candidate if candidate != prior and candidate["status"] == "succeeded" else None
+
+    receipt = wait_until(completed, "lost caller receipt visible through status")
+    request, version = receipt["requestId"], receipt["targetVersion"]
+    expect(app.request("/latest-operation"), 200, latestOperation=receipt)
+    assert expect(app.request("/requests/" + request), 200, operation="publish") == receipt
+    active = app.generation(version)
+    assert app.durable_version() == version
+    app.await_serving()
+    expect(app.invoke("echo", {"text": "probe"}), 200, result="reviewed-a/probe")
+    current, = [row for row in expect(app.request("/packs"), 200)["staged"] if row["current"]]
+    assert current["stagedRevisionId"] == b
+    emit("lifecycleLostCaller", originalReceipt=request, latest=request, current=version, served=version,
+         instanceId=active[0], selectedRevision=a, retainedStagedRevision=b)
+
+    fixture.stage = "same-JVM Restart after its Java reply is lost"
+    call_count = fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish")
+    gated = fixture.publication_gate("publish", "after")
+    with ThreadPoolExecutor(max_workers=1) as calls:
+        future = calls.submit(app.request, "/restart", method="POST")
+        try:
+            gated()
+
+            def advanced():
+                observed = app.generation(version)
+                return observed if observed[1] != active[1] else None
+
+            replacement = wait_until(advanced, "same-version generation change before Java reply")
+            response = future.result(timeout=45)
+            restarted = expect(response, 200, operation="restart", status="succeeded", targetVersion=version)
+        finally:
+            fixture.release_publication_gate("publish")
+    # The gate stayed closed until Go's exchange deadline and observation delivered the public receipt.
+    assert response.elapsed >= 29.5 and replacement[0] == active[0], response
+    assert fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish") == call_count + 1
+    assert expect(app.request("/requests/" + restarted["requestId"]), 200) == restarted
+    expect(app.request("/latest-operation"), 200, latestOperation=restarted)
+    assert app.durable_version() == version
+    emit("lifecycleLostJavaReply", originalReceipt=restarted["requestId"], latest=restarted["requestId"],
+         current=version, served=version, instanceId=replacement[0], elapsedSeconds=round(response.elapsed, 3))
+    return reviewed, reviewed_pack, newer, newer_pack, receipt, restarted
+
+
+def lifecycle_worked_values(fixture, apps):
+    fixture.stage = "worked provider and executor generations"
+    corpus = json.loads((WORKED / "expected.json").read_bytes())
+    assert len(corpus["names"]) == 4 and len(corpus["occurrences"]) == 6
+    settings = [
+        {"provider.key": "fixture-key-west", "app.region": "west",
+         "records.url": "https://west.records.example.test", "records.lookup-path": "/west/{recordId}"},
+        {"provider.key": "fixture-key-east", "app.region": "east",
+         "records.url": "https://east.records.example.test", "records.lookup-path": "/east/{recordId}"},
+    ]
+
+    provider_marker = "MILESTONE_WORKED_PROVIDER "
+
+    def check(app, receipt, values, provider_offset=0):
+        version = receipt["targetVersion"]
+        jvm, generation = app.generation(version)
+        expected_provider = " ".join((app.namespace, generation, version, "PRIVATE", "OPENAI",
+                                      values["app.region"], digest(values["provider.key"].encode())))
+
+        def current_provider_matches():
+            samples = fixture.engine_log(provider_marker)[provider_offset:]
+            latest = next((line for line in reversed(samples) if line.partition(" ")[0] == app.namespace), None)
+            return latest == expected_provider
+
+        wait_until(current_provider_matches, "prepared real Java OpenAI connection for " + app.namespace)
+        expected_result = "|".join(("GET", values["records.url"], values["app.region"], values["app.region"],
+                                    "application/json", values["records.lookup-path"]))
+        app.await_serving()
+        expect(app.invoke("read-record", {}), 200, result=expected_result)
+        assert app.durable_version() == version
+        emit("lifecycleWorkedGeneration", namespace=app.namespace, version=version, generation=generation,
+             instanceId=jvm, expectedProviderMatched=True, expectedExecutorMatched=True)
+        return generation, expected_result
+
+    receipts, revisions, initial_provider_offset = [], [], 0
+    for app, values in zip(apps, settings):
+        execution = (WORKED / "loomspan/execution.yaml").read_bytes()
+        skill = (WORKED / "loomspan/skills/read-record.yaml").read_bytes()
+        # Qualify the executor just as the real Java corpus integration does.
+        assert execution.count(b"    sales:") == 1 and skill.count(b"\nexecutor: http\n") == 1
+        authored = publication_zip(app.namespace, [
+            ("loomspan/execution.yaml", execution.replace(b"    sales:", f"    {app.namespace}:".encode(), 1)),
+            ("loomspan/skills/read-record.yaml", skill.replace(b"\nexecutor: http\n", b"\nexecutor: milestone-host:http\n", 1)),
+        ])
+        stage = app.stage(authored)
+        report = stage["validation"]
+        expected_occurrences = [{**entry, "path": entry["path"].replace(
+            "executor-config.sales.", f"executor-config.{app.namespace}.")} for entry in corpus["occurrences"]]
+        assert report["missingVariables"] == expected_occurrences
+        assert list(dict.fromkeys(item["name"] for item in report["missingVariables"])) == corpus["names"]
+        for name, value in values.items():
+            app.set("/variables", {"name": name, "value": value})
+        revisions.append(stage["stagedRevisionId"])
+        if receipts:
+            check(apps[0], receipts[0], settings[0])
+            initial_provider_offset = len(fixture.engine_log(provider_marker))
+        receipts.append(app.publish(revisions[-1]))
+    previous = [check(app, receipt, values, initial_provider_offset) for app, receipt, values in zip(apps, receipts, settings)]
+    first, second = apps
+    first_version = receipts[0]["targetVersion"]
+    marker = "MILESTONE_WORKED_EXECUTOR_STARTED"
+    count = len(fixture.engine_log(marker))
+    with ThreadPoolExecutor(max_workers=1) as calls:
+        original = calls.submit(first.invoke, "read-record", {"wait": True})
+        try:
+            wait_until(lambda: len(fixture.engine_log(marker)) == count + 1, "worked executor captured its configuration")
+            restart_provider_offset = len(fixture.engine_log(provider_marker))
+            settings[0]["app.region"] = "north"
+            first.set("/variables", {"name": "app.region", "value": "north"})
+            receipts[0] = first.restart(first_version)
+            assert not original.done(), "the worked call must still hold its original generation"
+        finally:
+            fixture.kube("-n", ENGINE, "exec", "deploy/execution-engine", "--", "/bin/sh", "-ec",
+                         "touch /tmp/loomspan-fixture-worked.release")
+        expect(original.result(timeout=16), 200, result=previous[0][1])
+    assert check(first, receipts[0], settings[0], restart_provider_offset)[0] != previous[0][0]
+    assert check(second, receipts[1], settings[1], restart_provider_offset)[0] == previous[1][0]
+    return receipts, revisions, settings, check
+
+
+def lifecycle_offline_history(fixture, app, peer, reviewed_evidence, timeout_restart, worked_restart, worked_revision):
+    fixture.stage = "offline authenticated pack and operations history"
+    reviewed, reviewed_pack, newer, newer_pack, publish, restart = reviewed_evidence
+    for selector, key, data in [
+        ("publicationVersion", publish["targetVersion"], reviewed_pack),
+        ("stagedRevisionId", newer["stagedRevisionId"], newer_pack),
+    ]:
+        path = f"/packs/download?{selector}={key}"
+        response = app.request(path)
+        assert response.status == 200 and response.body == data
+        assert response.headers["content-type"] == "application/zip"
+        assert response.headers["x-content-sha256"] == digest(data)
+        expect(app.request(path, token=peer), 404)
+        emit("lifecycleOfflineZip", selector=selector, id=key, sha256=digest(data), bytes=len(data))
+    history = expect(app.request("/packs?includeValidation=true"), 200)
+    staged_current, = [row for row in history["staged"] if row["current"]]
+    published_current, = [row for row in history["published"] if row["current"]]
+    assert staged_current["stagedRevisionId"] == worked_revision
+    assert published_current["publicationVersion"] == worked_restart["targetVersion"]
+    by_revision = {row["stagedRevisionId"]: row for row in history["staged"]}
+    for original in (reviewed, newer):
+        row = by_revision[original["stagedRevisionId"]]
+        assert row["stagedBy"] == "owner@example.com" and row["stagedAt"]
+        assert row["validation"] == original["validation"]
+    published, = [row for row in history["published"] if row["publicationVersion"] == publish["targetVersion"]]
+    assert published == {"publicationVersion": publish["targetVersion"], "publishedBy": "owner@example.com",
+                         "firstConfirmedAt": publish["confirmedAt"], "current": False}
+
+    route = "/operations-log"
+    entries = expect(app.request(route), 200)["entries"]
+    expect(app.request(route, token=peer), 404)
+    assert all(entry["actor"] == "owner@example.com" and entry["at"] for entry in entries)
+    base_fields = {"actor", "at", "action"}
+    assert [entry["action"] for entry in entries if entry["action"].startswith("requests_")] == [
+        "requests_disabled", "requests_enabled"]
+    for receipt in (timeout_restart, publish, restart, worked_restart):
+        matching = [entry for entry in entries if entry.get("requestId") == receipt["requestId"]]
+        assert [entry["event"] for entry in matching] == ["accepted", "outcome"], matching
+        for entry in matching:
+            fields = base_fields | {"requestId", "targetVersion", "event"}
+            assert entry["action"] == receipt["operation"] and entry["targetVersion"] == receipt["targetVersion"]
+            if entry["event"] == "outcome":
+                fields.add("status")
+                assert entry["status"] == "succeeded"
+            assert set(entry) == fields, entry
+    pushes = [entry for entry in entries if entry["action"] == "push"]
+    assert all(set(entry) == base_fields | {"stagedRevisionId"} for entry in pushes)
+    assert all(sum(entry["stagedRevisionId"] == item["stagedRevisionId"] for entry in pushes) == 1
+               for item in (reviewed, newer))
+    variable_entries = [entry for entry in entries if entry["action"].startswith("variable_")]
+    assert all(set(entry) == base_fields | {"name"} for entry in variable_entries)
+    for action, name in [("variable_set", "provider.key"), ("variable_replace", "app.region"),
+                         ("variable_remove", "fixture-unused")]:
+        assert any(entry["action"] == action and entry["name"] == name for entry in variable_entries)
+    emit("lifecycleOfflineLog", namespace=app.namespace, entries=len(entries), requestsToggles=2)
+    return entries
+
+
+def phase_two_lifecycle(fixture):
+    client = PublicClient(fixture, fixture.mint("-email", "Owner@Example.com"))
+    peer = fixture.mint("-email", "Other@Example.com")
+    wait_until(lambda: client.request(ENTRY + "/u9-missing/status").status == 404, "public Cloud API")
+    inherit = LifecycleApplication(client, fixture, "inherit")
+    explicit = LifecycleApplication(client, fixture, "override")
+    timeout_restart = lifecycle_timeout(fixture, inherit, explicit)
+    reviewed = lifecycle_reviewed_publish(fixture, explicit)
+    apps = (explicit, inherit)
+    receipts, revisions, settings, check = lifecycle_worked_values(fixture, apps)
+    explicit.set("/variables", {"name": "fixture-unused", "value": "fixture-temporary"})
+    response = explicit.request("/variables?name=fixture-unused", method="DELETE")
+    assert response.status == 204, response
+    prior_jvm = fixture.snapshot()["instanceId"]
+    prior_status = [app.status() for app in apps]
+    fixture.stop_workload(ENGINE, "execution-engine")
+
+    def offline():
+        status = explicit.status()
+        return status if status["servingStatus"] == "temporarily_unavailable" else None
+
+    offline_status = wait_until(offline, "signed temporarily unavailable status")
+    assert offline_status["missionTimeout"]["active"] is None and offline_status["tracePersistencePolicy"]["active"] is None
+    entries = lifecycle_offline_history(fixture, explicit, peer, reviewed, timeout_restart, receipts[0], revisions[0])
+    fixture.stage = "worked values automatically restored on replacement JVM"
+    fixture.kube("-n", ENGINE, "scale", "deploy/execution-engine", "--replicas=1")
+    fixture.kube("-n", ENGINE, "rollout", "status", "deploy/execution-engine", "--timeout=120s")
+    for app, receipt in zip(apps, receipts):
+        assert app.generation(receipt["targetVersion"])[0] != prior_jvm
+    # The second restore samples both loaded namespaces after the first sampled one.
+    wait_until(lambda: len(fixture.engine_log("MILESTONE_WORKED_PROVIDER ")) >= 3,
+               "combined provider samples after both restores")
+    for app, receipt, values, expected in zip(apps, receipts, settings, prior_status):
+        check(app, receipt, values)
+        active = app.status(servingStatus="serving")
+        assert active["latestOperation"] == expected["latestOperation"]
+        assert active["lastConfirmation"] == expected["lastConfirmation"]
+    assert fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish") == 2
+    expect(explicit.request("/operations-log"), 200, entries=entries)
+    emit("lifecycleWorkedRestore", jvm=fixture.snapshot()["instanceId"],
+         priorJvm=prior_jvm, versions=[receipt["targetVersion"] for receipt in receipts])
+
+
 def publication_recovery(fixture):
     """Exercise the deployed receipt and JVM recovery boundaries."""
     fixture.stage = "recovery setup"
@@ -781,21 +1231,8 @@ def publication_recovery(fixture):
             return expect(response, 200, result=f"{release}/probe")
         return wait_until(invoke, "signed invocation of restored generation")
 
-    def gate(operation, mode):
-        marker = f"{operation} {mode} "
-        def count():
-            return sum(line.startswith(marker) for line in fixture.engine_log("MILESTONE_PUBLICATION_GATE "))
-        before = count()
-        fixture.kube("-n", ENGINE, "exec", engine, "--", "/bin/sh", "-ec",
-                     f"printf %s {mode} > /tmp/loomspan-fixture-{operation}")
-        return lambda: wait_until(lambda: count() == before + 1, f"Java {operation} {mode} boundary")
-
-    def release(operation, decision="continue"):
-        fixture.kube("-n", ENGINE, "exec", engine, "--", "/bin/sh", "-ec",
-                     f"printf %s {decision} > /tmp/loomspan-fixture-{operation}.release")
-        wait_until(lambda: not fixture.kube("-n", ENGINE, "exec", engine, "--", "/bin/sh", "-ec",
-                   f"if test -e /tmp/loomspan-fixture-{operation}.claimed; then echo waiting; fi").strip(),
-                   f"release of {operation} fixture gate")
+    gate = fixture.publication_gate
+    release = fixture.release_publication_gate
 
     def kill_main(scope, pod):
         status = pod["status"]["containerStatuses"][0]
@@ -855,9 +1292,13 @@ def publication_recovery(fixture):
         interrupted(future)
         receipt(before["id"], "failed", operation="publish", targetVersion=before["target"],
                 message="Interrupted before dispatch")
-        assert row(before["id"])["failure"] == 503
+        latest = row()
+        assert (latest["id"], latest["status"], latest["failure"], latest["current"]) == (
+            before["id"], "failed", 503, prior)
+        active_version(prior)
+        run_echo("prior")
         emit("recoveryBoundary", point="beforeMarker", request=before["id"], target=before["target"],
-             latest=row()["id"], current=row()["current"], served=prior)
+             latest=latest["id"], current=latest["current"], served=prior)
 
         fixture.stage = "Go interruption after dispatch evidence before Java applies"
         revision = stage("marked")
@@ -942,40 +1383,51 @@ def publication_recovery(fixture):
         emit("recoveryBoundary", point="replacementAfterNewerFailure", request=delayed["id"], target=delayed["target"],
              latest=rejected["requestId"], latestStatus="failed", current=current, served=current, replacementJvm=replacement_jvm)
 
-        fixture.stage = "original JVM exits before same-version Restart is confirmed"
-        gate_wait = gate("publish", "before")
-        future = executor.submit(post_restart)
-        gate_wait()
-        restart = after(row(rejected["requestId"])["order"], dispatched=True)
-        assert restart["operation"] == "restart" and restart["target"] == current and restart["container"]
-        engine_before = fixture.pod(ENGINE, "execution-engine")
-        assert engine_before["metadata"]["uid"] == restart["pod"]
-        kill_main(ENGINE, engine_before)
-        def replacement():
-            pod = fixture.pod(ENGINE, "execution-engine")
-            status = pod["status"]["containerStatuses"][0]
-            return (pod["metadata"]["uid"] == restart["pod"] and status["ready"] and
-                    status.get("lastState", {}).get("terminated", {}).get("containerID") == restart["container"])
-        wait_until(replacement, "exact original Java container termination")
-        future.result(timeout=45)
-        message = "The original JVM exited before publication could be confirmed."
-        receipt(restart["id"], "unconfirmed", message=message)
-        jvm, _ = active_version(current)
-        assert jvm != restart["jvm"] and row(restart["id"])["exited"]
-        run_echo("newer")
-        assert engine_publishes() == 1
-        crash_go()
-        receipt(restart["id"], "unconfirmed", message=message)
-        assert row(restart["id"])["exited"] and row()["current"] == current
-        emit("recoveryBoundary", point="originalContainerExit", request=restart["id"], target=current,
-             latest=row()["id"], current=current, served=current, originalPod=restart["pod"], replacementJvm=jvm)
+        for operation in ("publish", "restart"):
+            fixture.stage = f"original JVM exits before {operation} is confirmed"
+            previous = row()["order"]
+            revision = stage("original-exit") if operation == "publish" else None
+            gate_wait = gate("publish", "before")
+            if operation == "publish":
+                future = executor.submit(publish, revision)
+            else:
+                future = executor.submit(post_restart)
+            gate_wait()
+            original = after(previous, dispatched=True)
+            assert original["operation"] == operation and original["container"]
+            assert (original["target"] == current) is (operation == "restart")
+            engine_before = fixture.pod(ENGINE, "execution-engine")
+            assert engine_before["metadata"]["uid"] == original["pod"]
+            kill_main(ENGINE, engine_before)
+
+            def replacement():
+                pod = fixture.pod(ENGINE, "execution-engine")
+                status = pod["status"]["containerStatuses"][0]
+                return (pod["metadata"]["uid"] == original["pod"] and status["ready"] and
+                        status.get("lastState", {}).get("terminated", {}).get("containerID") == original["container"])
+
+            wait_until(replacement, "exact original Java container termination")
+            expect(future.result(timeout=45), 202, requestId=original["id"], operation=operation,
+                   targetVersion=original["target"], status="unconfirmed")
+            message = "The original JVM exited before publication could be confirmed."
+            receipt(original["id"], "unconfirmed", message=message)
+            jvm, _ = active_version(current)
+            assert jvm != original["jvm"] and row(original["id"])["exited"]
+            run_echo("newer")
+            assert engine_publishes() == 1
+            crash_go()
+            receipt(original["id"], "unconfirmed", message=message)
+            assert row(original["id"])["exited"] and row()["current"] == current
+            emit("recoveryBoundary", point="originalContainerExit", operation=operation,
+                 request=original["id"], target=original["target"], latest=row()["id"],
+                 current=current, served=current, originalPod=original["pod"], replacementJvm=jvm)
 
         fixture.stage = "Go misses all original JVM exit evidence"
         revision = stage("missed-exit")
         gate_wait = gate("publish", "before")
         future = executor.submit(publish, revision)
         gate_wait()
-        missed = after(restart["order"], dispatched=True)
+        missed = after(original["order"], dispatched=True)
         kill_main(MANAGEMENT, fixture.pod(MANAGEMENT, "loomspan-cloud"))
         fixture.stop_workload(MANAGEMENT, "loomspan-cloud")
         fixture.stop_workload(ENGINE, "execution-engine")
@@ -1175,6 +1627,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--mission-timeout-rollout", action="store_true")
     modes.add_argument("--publication-recovery", action="store_true")
+    modes.add_argument("--phase-two-lifecycle", action="store_true")
     args = parser.parse_args()
     if not __debug__:
         parser.error("run without Python optimization so all acceptance assertions execute")
@@ -1191,6 +1644,8 @@ def main():
                 mission_timeout_rollout(fixture)
             elif args.publication_recovery:
                 publication_recovery(fixture)
+            elif args.phase_two_lifecycle:
+                phase_two_lifecycle(fixture)
             else:
                 walkthrough(fixture)
             emit("complete", scope=fixture.scope)

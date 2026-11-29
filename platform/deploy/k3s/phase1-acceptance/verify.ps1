@@ -5,7 +5,8 @@ param(
     [string] $DockerContext = "desktop-linux",
     [string] $OpenSsl = "openssl",
     [switch] $MissionTimeoutRollout,
-    [switch] $PublicationRecovery
+    [switch] $PublicationRecovery,
+    [switch] $PhaseTwoLifecycle
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,5 +16,6 @@ $rbac = (Resolve-Path -LiteralPath $TraefikRbac).Path
 $options = @()
 if ($MissionTimeoutRollout) { $options += '--mission-timeout-rollout' }
 if ($PublicationRecovery) { $options += '--publication-recovery' }
+if ($PhaseTwoLifecycle) { $options += '--phase-two-lifecycle' }
 & python -I "$PSScriptRoot/verify.py" --engine-jar $jar --crds $crds --rbac $rbac --context $DockerContext --openssl $OpenSsl @options
 exit $LASTEXITCODE

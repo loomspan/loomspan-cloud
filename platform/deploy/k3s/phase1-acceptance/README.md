@@ -46,10 +46,30 @@ The rollout records live Traefik read and write budgets, an edit that leaves
 the serving startup policy in effect, replacement Go and JVM identities,
 and the disappearance of ready endpoints from the previous Invoke Service.
 Fresh publications verify active timeouts after both installation restarts.
-The reduction keeps the saved override and caps the new generation.
-[PR 2.2.12](../../../../ai/thoughts/tickets/PR-2.2.12-verify-phase-two-lifecycle.md)
-verifies automatic restoration and an application Restart with a mission in
-flight.
+The reduction keeps the saved override and caps the new generation. The
+combined closeout below verifies capping on automatic restoration and an
+application Restart with a mission in flight.
+
+Run the combined Phase 2 verification with `-PhaseTwoLifecycle`.
+
+```powershell
+pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -PhaseTwoLifecycle
+```
+
+The closeout uses the same isolated node, signed REST, PostgreSQL and pinned
+Java. It records the saved and active timeouts around Restart, shows how the
+old generation finishes an admitted request, and checks both namespaces
+after an installation restart under a lower maximum. It also verifies
+reviewed selection, lost caller and Java replies, disabled admission,
+operations history, and exact offline downloads. See the
+[Phase 2 evidence](../../../../ai/thoughts/implementation/PR-2.2.12-verify-phase-two-lifecycle.md).
+
+For the worked variable pack, this mode imports a test executor and inspects
+the real OpenAI connection prepared in each Java generation. It binds the
+worked corpus to the assigned namespace and qualifies its executor reference
+to the fixture's public import. The fixture compares captured settings
+before and after Restart and JVM replacement without contacting an external
+provider.
 
 Run the publication recovery checks with `-PublicationRecovery`. This mode
 requires the compiled `MilestonePublicationEvidence` test class next to the
@@ -65,7 +85,8 @@ The output identifies the original receipt, latest acceptance, durable
 current version and authenticated serving version at each interruption.
 It distinguishes a committed dispatch marker from a queued request, checks
 receipt outcomes after Go returns, and demonstrates restored invocation after
-confirmed and missed JVM exits. It also replaces the JVM after an older
+confirmed and missed JVM exits. The confirmed cases cover candidate Publish
+and same-version Restart separately. It also replaces the JVM after an older
 request confirms late and verifies that the newer failed request stays latest
 while the replacement serves the durable version. The normal walkthrough
 checks that the original publication serves on the replacement engine with
