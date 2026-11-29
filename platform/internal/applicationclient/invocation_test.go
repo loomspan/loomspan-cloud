@@ -132,7 +132,7 @@ func TestInvokeWire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			active.Store(&tc.reply)
 			before := calls.Load()
-			if got := client.Invoke(t.Context(), request); !reflect.DeepEqual(got, tc.want) {
+			if got := client.Invoke(t.Context(), request, time.Second); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Invoke = %+v, want %+v", got, tc.want)
 			}
 			if calls.Load()-before != 1 || calls.Load() != handshakes.Load() || redirects.Load() != 0 {
@@ -160,7 +160,7 @@ func TestInvokeWire(t *testing.T) {
 		}
 	}()
 	before := calls.Load()
-	got := newClient("https://"+listener.Addr().String()).Invoke(t.Context(), request)
+	got := newClient("https://"+listener.Addr().String()).Invoke(t.Context(), request, time.Second)
 	listener.Close()
 	<-done
 	if got.Disposition != InvokeUnsent || attempts.Load() != 1 || calls.Load() != before {

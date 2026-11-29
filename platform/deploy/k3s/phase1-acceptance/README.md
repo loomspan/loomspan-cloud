@@ -35,6 +35,22 @@ Docker and its loopback listeners.
 pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar
 ```
 
+Run the installation timeout rollout with `-MissionTimeoutRollout`. It uses
+two signed private applications and the existing 33s `echo` call.
+
+```powershell
+pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -MissionTimeoutRollout
+```
+
+The rollout records live Traefik read and write budgets, an edit that leaves
+the serving startup policy in effect, replacement Go and JVM identities,
+and the disappearance of ready endpoints from the previous Invoke Service.
+Fresh publications verify active timeouts after both installation restarts.
+The reduction keeps the saved override and caps the new generation.
+[PR 2.2.12](../../../../ai/thoughts/tickets/PR-2.2.12-verify-phase-two-lifecycle.md)
+verifies automatic restoration and an application Restart with a mission in
+flight.
+
 ## Fixture topology and evidence
 
 The runner creates a uniquely named bridge and a new node. It invokes

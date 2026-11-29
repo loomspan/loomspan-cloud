@@ -14,6 +14,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: loomspan-cloud
+        loomspan.ai/invoke-budget-ns: '__PUBLIC_NANOS__'
     spec:
       serviceAccountName: loomspan-cloud
       securityContext:
@@ -25,6 +26,7 @@ spec:
       containers:
         - name: cloud
           image: __IMAGE__
+          args: [--expect-mission-timeout, '__MISSION_DEFAULT__', '__MISSION_MAXIMUM__']
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

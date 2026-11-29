@@ -282,8 +282,10 @@ func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
 	waiting, corrected := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	attempt := make(chan struct{}, 1)
-	retried := false
+	retries := 0
+	want := cloudconfig.MissionTimeoutPolicy{Default: time.Minute, Maximum: 80 * time.Second}
 	deps := StartupDependencies{
+		ExpectedMissionTimeout: &want,
 		Connect: func(context.Context, cloudconfig.Postgres) (*sql.DB, error) {
 			attempt <- struct{}{}
 			return sql.Open("pgx", "")
@@ -291,11 +293,11 @@ func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
 		Migrate:               func(context.Context, *sql.DB) error { return nil },
 		InitializeVariableKey: fakeVariableKey,
 		Wait: func(ctx context.Context, _ time.Duration) bool {
-			if retried {
+			if retries == 2 {
 				<-ctx.Done()
 				return false
 			}
-			retried = true
+			retries++
 			select {
 			case <-ctx.Done():
 				return false
@@ -310,22 +312,23 @@ func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
 		},
 	}
 	go func() { done <- backend.Serve(ctx, listener, config, slog.New(slog.NewTextHandler(&log, nil)), deps) }()
-	select {
-	case <-waiting:
-	case <-ctx.Done():
-		t.Fatal("invalid timeout did not keep startup waiting")
-	}
 	address := "http://" + listener.Addr().String() + ReadinessPath
-	waitForStatus(t, ctx, address, http.StatusServiceUnavailable)
-	select {
-	case <-attempt:
-		t.Fatal("invalid timeout allowed a database connection attempt")
-	default:
+	for _, next := range []string{"90s", "80s"} {
+		select {
+		case <-waiting:
+		case <-ctx.Done():
+			t.Fatal("invalid or mismatched timeout did not keep startup waiting")
+		}
+		waitForStatus(t, ctx, address, http.StatusServiceUnavailable)
+		select {
+		case <-attempt:
+			t.Fatal("invalid or mismatched timeout allowed a database connection attempt")
+		default:
+		}
+		write(next)
+		corrected <- struct{}{}
 	}
-	write("80s")
-	close(corrected)
 	waitForStatus(t, ctx, address, http.StatusOK)
-	want := cloudconfig.MissionTimeoutPolicy{Default: time.Minute, Maximum: 80 * time.Second}
 	if state := stateOf(t, backend); state.Startup.MissionTimeout != want {
 		t.Fatalf("corrected policy = %+v, want %+v", state.Startup.MissionTimeout, want)
 	}
@@ -333,7 +336,8 @@ func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(log.String(), "startup.mission-timeout-maximum") {
+	if !strings.Contains(log.String(), "startup.mission-timeout-maximum") ||
+		!strings.Contains(log.String(), "differs from the installed transport policy") {
 		t.Fatal("startup error did not identify the invalid timeout settings")
 	}
 }

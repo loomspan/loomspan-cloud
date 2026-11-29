@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/cipher"
 	"database/sql"
@@ -20,6 +21,35 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
+
+func TestReadInvokeBudgets(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings, want string
+	}{
+		{"implicit", "", `{"default":"60s","maximum":"120s","engine":"135s","public":"150s","publicNanoseconds":"150000000000"}`},
+		{"phase one", "  mission-timeout-maximum: 60s\n", `{"default":"60s","maximum":"60s","engine":"75s","public":"90s","publicNanoseconds":"90000000000"}`},
+		{"fraction", "  mission-timeout-default: 15s\n  mission-timeout-maximum: 20.5s\n", `{"default":"15s","maximum":"20500000000ns","engine":"35500000000ns","public":"50500000000ns","publicNanoseconds":"50500000000"}`},
+		{"largest", "  mission-timeout-maximum: 9223372006854775807ns\n", `{"default":"60s","maximum":"9223372006854775807ns","engine":"9223372021854775807ns","public":"9223372036854775807ns","publicNanoseconds":"9223372036854775807"}`},
+		{"overflow", "  mission-timeout-maximum: 9223372006854775808ns\n", ""},
+		{"duplicate", "  mission-timeout-maximum: 60s\n  mission-timeout-maximum: 75s\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cloud.yaml")
+			if err := os.WriteFile(path, []byte("startup:\n  issuer: offline-fixture\n  postgres: not-needed\n"+tc.settings+"reloadable: ignored\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			err := printInvokeBudgets(&output, path)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "startup.mission-timeout-maximum") || output.Len() != 0 {
+					t.Fatalf("invalid output: %q, %v", output.Bytes(), err)
+				}
+			} else if err != nil || strings.TrimSpace(output.String()) != tc.want {
+				t.Fatalf("output = %q, %v", output.Bytes(), err)
+			}
+		})
+	}
+}
 
 func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { return nil, nil }
 

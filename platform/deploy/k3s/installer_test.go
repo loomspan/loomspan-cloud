@@ -41,6 +41,9 @@ type fixture struct {
 	Forbid      string
 	Fail        string
 	RecoveryKey string
+	PolicyJSON  string
+	PolicyError string
+	Lingering   int
 }
 
 type kubeEvent struct {
@@ -177,7 +180,10 @@ func TestInstallerContract(t *testing.T) {
 	}
 	for _, event := range readEvents(t, test.dir)[len(events):] {
 		if event.Args[2] == "create" || event.Args[2] == "delete" {
-			t.Fatal("routine reconcile altered protected storage")
+			if !strings.Contains(strings.Join(event.Args, " "), "loomspan-timeout-inspector-") &&
+				(len(event.Documents) != 1 || !strings.HasPrefix(child(event.Documents[0], "metadata")["name"].(string), "loomspan-timeout-inspector-")) {
+				t.Fatal("routine reconcile altered protected storage")
+			}
 		}
 	}
 }
@@ -222,7 +228,9 @@ func TestInstallerApplicationVariableKey(t *testing.T) {
 	}
 	for _, event := range readEvents(t, initialize.dir)[len(initialEvents):] {
 		if slices.Contains([]string{"create", "exec"}, event.Args[2]) {
-			t.Fatal("reconcile recreated credentials or ran recovery")
+			if len(event.Documents) != 1 || !strings.HasPrefix(child(event.Documents[0], "metadata")["name"].(string), "loomspan-timeout-inspector-") {
+				t.Fatal("reconcile recreated credentials or ran recovery")
+			}
 		}
 	}
 	delete(reconciled.Objects, keyRef)
@@ -277,6 +285,9 @@ func TestInstallerApplicationVariableKey(t *testing.T) {
 					name := child(obj, "metadata")["name"]
 					switch obj["kind"] {
 					case "Pod":
+						if !strings.HasPrefix(name.(string), "loomspan-variable-key-recovery-") {
+							continue
+						}
 						spec := child(obj, "spec")
 						container := spec["containers"].([]any)[0].(map[string]any)
 						mount := container["volumeMounts"].([]any)[0].(map[string]any)
@@ -429,6 +440,127 @@ func TestInstallerMaintainsSharedConsoleCredential(t *testing.T) {
 	test.run(t, "Reconcile", "missing after becoming workload inputs")
 }
 
+func TestInstallerMissionTimeoutRollout(t *testing.T) {
+	test := setupInstaller(t)
+	test.run(t, "Initialize", "")
+	const cloudKey = "deployment/" + managementNS + "/loomspan-cloud"
+	const engineKey = "deployment/" + engineNS + "/execution-engine"
+	events := func(start int) []kubeEvent { return readEvents(t, test.dir)[start:] }
+	for _, tc := range []struct {
+		name, policyJSON, nanos, public, previous, failAt, expectedError string
+		scales                                                           []string
+	}{
+		{"invalid policy", "", "", "", "", "", "startup.mission-timeout-maximum", nil},
+		{"ingress dry-run rejected", `{"default":"60s","maximum":"140s","engine":"155s","public":"170s","publicNanoseconds":"170000000000"}`,
+			"", "", "", "ingress-dry-run", "Conflict", nil},
+		{"increase", `{"default":"75s","maximum":"140s","engine":"155s","public":"170s","publicNanoseconds":"170000000000"}`,
+			"170000000000", "170s", "150000000000", "", "", []string{"execution-engine", "loomspan-cloud"}},
+		{"interrupted after stopping engine", `{"default":"15s","maximum":"25s","engine":"40s","public":"55s","publicNanoseconds":"55000000000"}`,
+			"", "", "", "scale/loomspan-cloud", "Conflict", []string{"execution-engine", "loomspan-cloud"}},
+		{"lower and resume", `{"default":"15s","maximum":"25s","engine":"40s","public":"55s","publicNanoseconds":"55000000000"}`,
+			"55000000000", "55s", "170000000000", "", "", []string{"loomspan-cloud"}},
+		{"default only", `{"default":"20s","maximum":"25s","engine":"40s","public":"55s","publicNanoseconds":"55000000000"}`,
+			"55000000000", "55s", "", "", "", []string{"execution-engine", "loomspan-cloud"}},
+		{"unchanged", `{"default":"20s","maximum":"25s","engine":"40s","public":"55s","publicNanoseconds":"55000000000"}`,
+			"55000000000", "55s", "", "", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := test.fixture(t)
+			before.PolicyJSON, before.Fail = tc.policyJSON, tc.failAt
+			if tc.name == "invalid policy" {
+				before.PolicyError = "startup.mission-timeout-maximum: expected a positive duration with an explicit unit"
+			} else {
+				before.PolicyError = ""
+			}
+			if tc.name == "increase" {
+				before.Lingering = 1
+			}
+			test.write(t, before)
+			begin := len(readEvents(t, test.dir))
+			test.run(t, "Reconcile", tc.expectedError)
+			after := test.fixture(t)
+			var scales []string
+			inspector, dryRun, lastStop, service, ingress, workloads := -1, -1, -1, -1, -1, -1
+			enginePodReads := 0
+			for i, event := range events(begin) {
+				if event.Args[2] == "scale" {
+					scales = append(scales, strings.TrimPrefix(event.Args[3], "deployment/"))
+					lastStop = i
+				}
+				if event.Args[2] == "get" && event.Args[3] == "pods" && slices.Contains(event.Args, "app.kubernetes.io/name=execution-engine") {
+					enginePodReads++
+				}
+				for _, obj := range event.Documents {
+					meta := child(obj, "metadata")
+					switch obj["kind"] {
+					case "Pod":
+						name := meta["name"].(string)
+						if !strings.HasPrefix(name, "loomspan-timeout-inspector-") {
+							t.Fatalf("unexpected Pod %s", name)
+						}
+						spec := child(obj, "spec")
+						container := spec["containers"].([]any)[0].(map[string]any)
+						mounts := container["volumeMounts"].([]any)
+						mount := mounts[0].(map[string]any)
+						if spec["automountServiceAccountToken"] != false || spec["activeDeadlineSeconds"] != float64(90) ||
+							container["image"] != "example.invalid/loomspan:fixture" || !equalStrings(container["args"], "--print-invoke-budgets") ||
+							len(mounts) != 1 || len(spec["volumes"].([]any)) != 1 || mount["mountPath"] != "/etc/loomspan/config" ||
+							mount["subPath"] != "config" || mount["readOnly"] != true {
+							t.Fatal("policy inspector exceeded the mounted config boundary")
+						}
+						if after.Objects["pod/"+managementNS+"/"+name] != nil {
+							t.Fatal("policy inspector left behind")
+						}
+						inspector = i
+					case "Service":
+						if meta["name"] == "loomspan-invoke-"+tc.nanos {
+							service = i
+						}
+					case "IngressRoute":
+						if slices.Contains(event.Args, "--dry-run=server") {
+							dryRun = i
+						} else {
+							ingress = i
+							route := child(obj, "spec")["routes"].([]any)[1].(map[string]any)
+							budgets := child(route, "respondingTimeouts")
+							if budgets["readTimeout"] != tc.public || budgets["writeTimeout"] != tc.public {
+								t.Fatalf("unexpected installed budgets: %v", budgets)
+							}
+						}
+					case "Deployment":
+						if workloads < 0 && (meta["name"] == "loomspan-cloud" || meta["name"] == "execution-engine") {
+							workloads = i
+						}
+					}
+				}
+			}
+			if inspector < 0 || !slices.Equal(scales, tc.scales) || (tc.name == "increase" && enginePodReads < 2) {
+				t.Fatalf("inspection=%d scales=%v engine pod reads=%d", inspector, scales, enginePodReads)
+			}
+			if tc.expectedError != "" {
+				if service >= 0 || ingress >= 0 || workloads >= 0 {
+					t.Fatal("failed run applied public service, ingress or product workloads")
+				}
+				return
+			}
+			if !(inspector < dryRun && dryRun < service && lastStop < service && service < ingress && ingress < workloads) ||
+				(lastStop >= 0 && lastStop < dryRun) {
+				t.Fatalf("unsafe rollout order: inspect=%d dryRun=%d lastStop=%d service=%d ingress=%d product=%d",
+					inspector, dryRun, lastStop, service, ingress, workloads)
+			}
+			if tc.previous != "" && after.Objects["service/"+managementNS+"/loomspan-invoke-"+tc.previous] != nil {
+				t.Fatal("retired Invoke Service persists after replacement route")
+			}
+			selector := child(child(after.Objects["service/"+managementNS+"/loomspan-invoke-"+tc.nanos], "spec"), "selector")
+			labels := child(child(child(child(after.Objects[cloudKey], "spec"), "template"), "metadata"), "labels")
+			if selector["loomspan.ai/invoke-budget-ns"] != tc.nanos || labels["loomspan.ai/invoke-budget-ns"] != tc.nanos ||
+				child(after.Objects[cloudKey], "spec")["replicas"] != float64(1) || child(after.Objects[engineKey], "spec")["replicas"] != float64(1) {
+				t.Fatal("installer did not start both workloads under the new policy")
+			}
+		})
+	}
+}
+
 func TestInstallerEnforcesEnginePrerequisites(t *testing.T) {
 	t.Run("issuer not ready", func(t *testing.T) {
 		test := setupInstaller(t)
@@ -532,15 +664,20 @@ func assertIngressManifest(t *testing.T, obj document) {
 		priority    float64
 	}{
 		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/publish$`)", 300},
-		{"90s", "90s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
-		{nil, "0s", "!Path(`/readyz`)", 100},
+		{"150s", "150s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
+		{nil, "0s", "!Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))", 100},
 	} {
 		route := routes[i].(map[string]any)
 		service := route["services"].([]any)[0].(map[string]any)
 		timeouts := child(route, "respondingTimeouts")
+		serviceName := "loomspan-cloud"
+		var nativeLB any
+		if want.priority == 200 {
+			serviceName, nativeLB = "loomspan-invoke-150000000000", true
+		}
 		if route["match"] != "Host(`cloud.fixture.invalid`) && "+want.rule || route["priority"] != want.priority ||
 			timeouts["readTimeout"] != want.readBudget || timeouts["writeTimeout"] != want.writeBudget || route["middlewares"] != nil ||
-			service["name"] != "loomspan-cloud" || service["port"] != float64(8080) {
+			service["name"] != serviceName || service["nativeLB"] != nativeLB || service["port"] != float64(8080) {
 			t.Fatalf("unexpected ingress route %d", i)
 		}
 	}
@@ -779,6 +916,9 @@ func runFakeKube(dir string, args []string) error {
 	switch action {
 	case "get":
 		kind, name, namespace := args[3], "", ""
+		if kind == "pods" {
+			kind = "pod"
+		}
 		if !strings.HasPrefix(args[4], "-") {
 			name = args[4]
 		}
@@ -791,6 +931,13 @@ func runFakeKube(dir string, args []string) error {
 		}
 		if name == "" {
 			var items []document
+			if kind == "pod" && f.Lingering > 0 {
+				f.Lingering--
+				if err := writeFixture(dir, f); err != nil {
+					return err
+				}
+				return json.NewEncoder(os.Stdout).Encode(document{"items": []document{{"metadata": document{"deletionTimestamp": "synthetic"}}}})
+			}
 			for key, obj := range f.Objects {
 				if strings.HasPrefix(key, kind+"/"+namespace+"/") {
 					items = append(items, obj)
@@ -814,6 +961,13 @@ func runFakeKube(dir string, args []string) error {
 				return fmt.Errorf("AlreadyExists")
 			}
 			f.Objects[key] = obj
+			if strings.HasPrefix(name, "loomspan-timeout-inspector-") {
+				phase := "Succeeded"
+				if f.PolicyError != "" {
+					phase = "Failed"
+				}
+				obj["status"] = document{"phase": phase}
+			}
 			if name == consoleSecret {
 				if f.Fail == key {
 					return fmt.Errorf("Conflict")
@@ -836,6 +990,33 @@ func runFakeKube(dir string, args []string) error {
 		}
 	case "delete":
 		delete(f.Objects, args[3]+"/"+args[6]+"/"+args[4])
+	case "logs":
+		if !strings.HasPrefix(args[3], "loomspan-timeout-inspector-") {
+			return fmt.Errorf("unsupported fixture logs")
+		}
+		output := f.PolicyJSON
+		if f.PolicyError != "" {
+			output = f.PolicyError
+		} else if output == "" {
+			output = `{"default":"60s","maximum":"120s","engine":"135s","public":"150s","publicNanoseconds":"150000000000"}`
+		}
+		_, err := fmt.Fprintln(os.Stdout, output)
+		return err
+	case "scale":
+		name := strings.TrimPrefix(args[3], "deployment/")
+		if f.Fail == "scale/"+name {
+			return fmt.Errorf("Conflict")
+		}
+		deploy := f.Objects["deployment/"+args[6]+"/"+name]
+		if deploy == nil || args[4] != "--replicas=0" {
+			return fmt.Errorf("invalid fixture scale")
+		}
+		child(deploy, "spec")["replicas"] = 0
+		if child(deploy, "metadata") == nil {
+			deploy["metadata"] = document{}
+		}
+		child(deploy, "metadata")["generation"] = 2
+		deploy["status"] = document{"replicas": 0, "observedGeneration": 2}
 	case "exec":
 		pod := f.Objects["pod/"+args[4]+"/"+args[5]]
 		if pod == nil || f.RecoveryKey == "" {
@@ -847,9 +1028,14 @@ func runFakeKube(dir string, args []string) error {
 		if f.Fail != "" && slices.Contains(args, f.Fail) {
 			return fmt.Errorf("Conflict")
 		}
+		if f.Fail == "ingress-dry-run" && slices.Contains(args, "--dry-run=server") &&
+			slices.ContainsFunc(event.Documents, func(obj document) bool { return obj["kind"] == "IngressRoute" }) {
+			return fmt.Errorf("Conflict")
+		}
 		if !slices.Contains(args, "--dry-run=server") {
 			for _, obj := range event.Documents {
-				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate"}
+				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate",
+					"Service": "service", "IngressRoute": "ingressroute"}
 				kind := kinds[obj["kind"].(string)]
 				if kind != "" {
 					meta := child(obj, "metadata")

@@ -15,6 +15,44 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 )
 
+func TestInvokeBudgetsForHeadersAndBody(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		partial bool
+		budget  time.Duration
+	}{
+		{"headers", false, 400 * time.Millisecond},
+		{"body", true, 650 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tls := makeStageTLS(t)
+			var dispatched atomic.Int32
+			peer := tls.peer(t, func(w http.ResponseWriter, r *http.Request) {
+				dispatched.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				if tc.partial {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"result":"unfinished`)
+					w.(http.Flusher).Flush()
+				}
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			client := tls.client(t, peer, "fixture")
+			started := time.Now()
+			result := client.Invoke(ctx, applicationclient.InvokeRequest{Namespace: "u1-sales", Skill: "echo",
+				Caller: applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: "owner@example.com", Roles: []string{}},
+				Input:  json.RawMessage(`{}`)}, tc.budget)
+			elapsed := time.Since(started)
+			if result.Disposition != applicationclient.InvokeUnknown || dispatched.Load() != 1 ||
+				elapsed < tc.budget || elapsed >= tc.budget+2*time.Second {
+				t.Fatalf("Invoke elapsed %v, dispatched %d, result %+v for %v budget", elapsed, dispatched.Load(), result, tc.budget)
+			}
+		})
+	}
+}
+
 func TestInvokeOutboundDeadline(t *testing.T) {
 	if os.Getenv("LOOMSPAN_TEST_INVOKE_DEADLINE") != "1" {
 		t.Skip("set LOOMSPAN_TEST_INVOKE_DEADLINE=1 for real 75-second loopback exchanges")
@@ -62,7 +100,7 @@ func TestInvokeOutboundDeadline(t *testing.T) {
 			started := time.Now()
 			outcome := client.Invoke(ctx, applicationclient.InvokeRequest{Namespace: "u1-sales", Skill: "echo",
 				Caller: applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: "owner@example.com", Roles: []string{}},
-				Input:  json.RawMessage(`{}`)})
+				Input:  json.RawMessage(`{}`)}, 75*time.Second)
 			elapsed := time.Since(started)
 			response := httptest.NewRecorder()
 			writeInvocationResult(response, outcome)

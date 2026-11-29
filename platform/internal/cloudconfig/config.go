@@ -1,7 +1,11 @@
 // Package cloudconfig reads the Full Cloud configuration mounted by the installer.
 package cloudconfig
 
-import "time"
+import (
+	"errors"
+	"math"
+	"time"
+)
 
 const (
 	DefaultPath      = "/etc/loomspan/config/cloud.yaml"
@@ -30,6 +34,29 @@ type MissionTimeoutPolicy struct {
 
 func DefaultMissionTimeoutPolicy() MissionTimeoutPolicy {
 	return MissionTimeoutPolicy{Default: 60 * time.Second, Maximum: 120 * time.Second}
+}
+
+const publicInvokeAllowance = 30 * time.Second
+
+func (policy MissionTimeoutPolicy) EngineInvokeBudget() time.Duration {
+	return policy.Maximum + 15*time.Second
+}
+
+func (policy MissionTimeoutPolicy) PublicInvokeBudget() time.Duration {
+	return policy.Maximum + publicInvokeAllowance
+}
+
+func (policy MissionTimeoutPolicy) Validate() error {
+	if policy.Default <= 0 {
+		return errors.New("startup.mission-timeout-default: expected a positive duration with an explicit unit")
+	}
+	if policy.Maximum <= 0 || policy.Maximum > math.MaxInt64-publicInvokeAllowance {
+		return errors.New("startup.mission-timeout-maximum: expected a positive duration with room for the 30s public Invoke allowance")
+	}
+	if policy.Default > policy.Maximum {
+		return errors.New("startup.mission-timeout-default must not exceed startup.mission-timeout-maximum")
+	}
+	return nil
 }
 
 type Postgres struct {

@@ -31,7 +31,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	}
 
 	server := &http.Server{
-		Handler:           applyHTTPPolicy(backend.servingHandler()),
+		Handler:           backend.applyHTTPPolicy(backend.servingHandler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

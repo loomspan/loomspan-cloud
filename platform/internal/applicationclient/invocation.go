@@ -14,8 +14,6 @@ import (
 	"unicode/utf8"
 )
 
-const InvocationDeadline = 75 * time.Second
-
 type InvokeCaller struct {
 	Issuer  string   `json:"issuer"`
 	Subject string   `json:"subject"`
@@ -48,7 +46,7 @@ type InvokeResult struct {
 }
 
 // Invoke sends one request on a fresh authenticated HTTP/1.1 connection.
-func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest) InvokeResult {
+func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest, budget time.Duration) InvokeResult {
 	unsent := InvokeResult{Disposition: InvokeUnsent}
 	unknown := InvokeResult{Disposition: InvokeUnknown}
 	if !client.cloud {
@@ -58,7 +56,7 @@ func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest) Invo
 	if err != nil {
 		return unsent
 	}
-	ctx, cancel := engineExchangeContext(ctx, InvocationDeadline)
+	ctx, cancel := engineExchangeContext(ctx, budget)
 	defer cancel()
 	var handedOff atomic.Bool
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { handedOff.Store(true) }}

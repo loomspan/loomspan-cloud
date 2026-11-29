@@ -13,17 +13,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
 
 func TestHTTPResponseBudgets(t *testing.T) {
 	const prefix = "/api/cloud/v1/applications/"
+	backend := New()
+	backend.runtime.Store(&RuntimeState{Startup: cloudconfig.Startup{MissionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}})
 	for _, tc := range []struct {
 		method, path string
 		want         time.Duration
 	}{
 		{"POST", prefix + "u42-sales/publish", 210 * time.Second},
-		{"POST", prefix + "u42-sales/invoke", 90 * time.Second},
-		{"POST", prefix + "u42-sales/invoke?query=value", 90 * time.Second},
+		{"POST", prefix + "u42-sales/invoke", 150 * time.Second},
+		{"POST", prefix + "u42-sales/invoke?query=value", 150 * time.Second},
 		{"GET", prefix + "u42-sales/publish", 0},
 		{"PUT", prefix + "u42-sales/invoke", 0},
 		{"POST", prefix + "u42-sales/invoke/", 0},
@@ -55,7 +59,7 @@ func TestHTTPResponseBudgets(t *testing.T) {
 						t.Fatal("policy changed the request body")
 					}
 				})
-				applyHTTPPolicy(next).ServeHTTP(httptest.NewRecorder(), req)
+				backend.applyHTTPPolicy(next).ServeHTTP(httptest.NewRecorder(), req)
 			}
 		})
 	}
@@ -63,7 +67,7 @@ func TestHTTPResponseBudgets(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	ctx, cancel := context.WithDeadline(req.Context(), deadline)
 	defer cancel()
-	applyHTTPPolicy(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+	backend.applyHTTPPolicy(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		got, ok := request.Context().Deadline()
 		if !ok || !got.Equal(deadline) {
 			t.Fatalf("earlier deadline changed: %v", got)
@@ -72,6 +76,7 @@ func TestHTTPResponseBudgets(t *testing.T) {
 }
 
 func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
+	backend := New()
 	bounded := make(chan error, 1)
 	stream, disconnected := make(chan struct{}), make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +102,7 @@ func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
 		}
 	})
 	server := httptest.NewServer(withResponseBudget(handler, func(r *http.Request) time.Duration {
-		if responseBudget(r) > 0 {
+		if backend.responseBudget(r) > 0 {
 			return 35 * time.Millisecond
 		}
 		return 0
@@ -139,6 +144,7 @@ func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
 }
 
 func TestBoundedRouteStopsReadingIncompleteBody(t *testing.T) {
+	backend := New()
 	for _, headers := range []string{"Content-Length: 2\r\n\r\nx", "Transfer-Encoding: chunked\r\n\r\n2\r\nx"} {
 		read := make(chan error, 1)
 		handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -146,7 +152,7 @@ func TestBoundedRouteStopsReadingIncompleteBody(t *testing.T) {
 			read <- err
 		})
 		server := httptest.NewServer(withResponseBudget(handler, func(r *http.Request) time.Duration {
-			if responseBudget(r) > 0 {
+			if backend.responseBudget(r) > 0 {
 				return 50 * time.Millisecond
 			}
 			return 0

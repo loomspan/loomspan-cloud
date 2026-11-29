@@ -39,9 +39,10 @@ func (backend *Backend) Runtime() (RuntimeState, bool) {
 }
 
 type StartupDependencies struct {
-	Connect         func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
-	Migrate         func(context.Context, *sql.DB) error
-	IssuerTransport http.RoundTripper
+	ExpectedMissionTimeout *cloudconfig.MissionTimeoutPolicy
+	Connect                func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
+	Migrate                func(context.Context, *sql.DB) error
+	IssuerTransport        http.RoundTripper
 	// PackRoot overrides the deployed pack mount for disposable fixtures.
 	PackRoot string
 	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
@@ -145,6 +146,9 @@ func (loop startupLoop) waitForVariableKey(ctx context.Context, db *sql.DB) (cip
 func (loop startupLoop) prepare(ctx context.Context) *RuntimeState {
 	for ctx.Err() == nil {
 		startup, reloadable, err := cloudconfig.ReadStartup(loop.path)
+		if expected := loop.deps.ExpectedMissionTimeout; err == nil && expected != nil && startup.MissionTimeout != *expected {
+			err = errors.New("mounted mission timeout policy differs from the installed transport policy; correct cloud.yaml or rerun the installer")
+		}
 		if err == nil {
 			loop.logInvalid(reloadable)
 			db, settingErr := loop.connect(ctx, startup.Postgres)

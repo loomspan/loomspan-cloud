@@ -31,7 +31,7 @@ The build exports the locked source, builds its pinned JSLT and starter in an is
 
 ## Cluster and database prerequisites
 
-- Designate a non-production K3s context in `$cloudTestContext` and dedicated HTTPS hostname in `$cloudHostname`, with DNS and routing to the cluster. Use K3s Traefik 3.8 or newer in `kube-system`, a `websecure` entrypoint, the Kubernetes CRD provider and matching IngressRoute CRD with per-route read and write timeouts. Check that entrypoint policy, the backend transport and any upstream proxy preserve 210s Publish, 90s Invoke and regular streaming. Permit both 20,971,520 and 20,971,521 received body bytes at each ingress hop. [Traefik IngressRoute](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/crd/http/ingressroute/)
+- Designate a non-production K3s context in `$cloudTestContext` and dedicated HTTPS hostname in `$cloudHostname`, with DNS and routing to the cluster. Use K3s Traefik 3.8 or newer in `kube-system`, a `websecure` entrypoint, the Kubernetes CRD provider and matching IngressRoute CRD with per-route read and write timeouts. Check that entrypoint policy, the backend transport and any upstream proxy preserve 210s Publish, the configured maximum plus 30s for Invoke, and regular streaming. Permit both 20,971,520 and 20,971,521 received body bytes at each ingress hop. [Traefik IngressRoute](https://doc.traefik.io/traefik/v3.8/reference/routing-configuration/kubernetes/crd/http/ingressroute/)
 - Use Longhorn 1.13 or newer in `longhorn-system`, Linux nodes with NFSv4.1 clients and `dm_crypt`/cryptsetup, a healthy CSI driver, and a regular RWX share reachable from the kubelet through its IPv4 ClusterIP. Use a CNI that enforces NetworkPolicy port ranges for workload TCP/UDP, including Service and endpoint access. Enforce restricted pod security in `loomspan-engine`. Limit creation of policies and pods to trusted operators and the authorized deployment path. Admission checks confirm the schema, and the storage probes below confirm actual enforcement. [Longhorn encryption](https://longhorn.io/docs/1.13.0/advanced-resources/security/volume-encryption/) · [Longhorn RWX](https://longhorn.io/docs/1.13.0/nodes-and-volumes/volumes/rwx-volumes/)
 - Restrict reads of Longhorn share-manager Pods to trusted storage operators. Longhorn 1.13 reads the passphrase from the PV's node-publish Secret and puts its value in the share-manager Pod spec. For cluster auditing, configure metadata-only capture for Secrets and Longhorn Pods before provisioning. Use selected fields for storage evidence and exclude full Longhorn Pod specs, Secret payloads and share-manager environment dumps from diagnostic exports and support bundles. [Longhorn 1.13 share-manager controller](https://github.com/longhorn/longhorn-manager/blob/v1.13.0/controller/share_manager_controller.go#L1466-L1476) · [Kubernetes audit levels](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/#audit-policy)
 - Start with a dedicated Postgres database and a user with permission to connect and create the migration history and required schema objects. For Supabase use the direct endpoint or the session pooler with `verify-full`, using the actual endpoint hostname and its CA. Reserve `disable` for an approved cleartext private fixture. Use a test database whose interruption and restoration are explicitly authorized to exercise readiness recovery.
@@ -95,8 +95,26 @@ To update configuration, use a temporary authorized management pod with the writ
 Set the installation mission timeout in `startup.mission-timeout-default` and
 `startup.mission-timeout-maximum` in `cloud.yaml`. Each setting independently
 defaults to `60s` and `120s` respectively. Use positive durations with explicit
-units and keep the default at or below the maximum. The backend uses the
-startup values until the next installation restart.
+units and keep the default at or below the maximum. The engine exchange adds
+15s to the maximum. The public Go server and the Invoke ingress route add 30s.
+At a 60s maximum, the respective budgets are 75s and 90s.
+
+To increase or decrease either setting, write the new durable `cloud.yaml`
+and run the existing installation reconciliation.
+
+```powershell
+& ./deploy/k3s/install.ps1 @install -Mode Reconcile
+```
+
+Plan for downtime while the workloads restart. The installer checks the
+mounted timeout policy with the Cloud image and validates the matching ingress
+before it stops the engine and then Go. The engine has a fixed 60s shutdown
+drain and a 75s Kubernetes termination grace period regardless of the mission
+timeout. The installer applies the new ingress and its matching Invoke Service
+before starting either replacement. Startup waits if Go reads a policy that
+differs from the installed pair. Keep the durable file stable during
+reconciliation. After a failure, correct the reported file or deployment
+prerequisite and rerun Reconcile against the existing volume and Secrets.
 
 A Manager can set a positive application override below the maximum or clear
 it to inherit the installation default. The backend caps an existing override
@@ -286,10 +304,17 @@ Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks 
 
 ### Ingress response and body verification
 
-Inspect the admitted route with `kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o yaml`. For timing and body tests use a dedicated, access-controlled verification hostname and an authorized disposable responder Service on port 8080. Apply the same route template with only the hostname, TLS Secret, route name and Service name changed:
+Inspect the admitted route with `kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o yaml`. For timing and body tests use a dedicated, access-controlled verification hostname and an authorized disposable responder Service on port 8080. Use the installed Invoke budget with the verification hostname and responder Service.
 
 ```powershell
-$probeRoute = (Get-Content -Raw ./deploy/k3s/manifests/ingress.yaml).Replace('__HOSTNAME__', $probeHostname).Replace('__INGRESS_TLS__', $probeIngressTlsSecret).Replace('name: loomspan-cloud', 'name: loomspan-http-probe')
+$installedIngress = kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o json | ConvertFrom-Json
+$probeInvokeBudget = ($installedIngress.spec.routes | Where-Object priority -EQ 200).respondingTimeouts.readTimeout
+$probeRoute = (Get-Content -Raw ./deploy/k3s/manifests/ingress.yaml).
+    Replace('__HOSTNAME__', $probeHostname).
+    Replace('__INGRESS_TLS__', $probeIngressTlsSecret).
+    Replace('__PUBLIC_BUDGET__', $probeInvokeBudget).
+    Replace('loomspan-invoke-__PUBLIC_NANOS__', 'loomspan-http-probe').
+    Replace('name: loomspan-cloud', 'name: loomspan-http-probe')
 $probeRoute | kubectl --context $cloudTestContext apply -f -
 ```
 
@@ -356,9 +381,9 @@ kubectl --context $cloudTestContext -n loomspan-management expose pod loomspan-h
 kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=120s pod/loomspan-http-probe
 ```
 
-- For POST on the exact Publish and Invoke paths, accept `delay` seconds in the query, hold the response and return status 200 with the number of received body bytes. Read both Content-Length and HTTP/1.1 chunked bodies fully. Run Publish with delays 95 and 215 seconds, and Invoke with delays 85 and 95 seconds, with an outer client timeout above each test duration. Observe a successful response inside each budget and termination near 210s or 90s for the exceeding case. Record the elapsed time, response or disconnect and transport mode.
+- For POST on the exact Publish and Invoke paths, accept `delay` seconds in the query, hold the response and return status 200 with the number of received body bytes. Read both Content-Length and HTTP/1.1 chunked bodies fully. Run Publish with delays 95 and 215 seconds. For a 60s maximum, run Invoke with delays 85 and 95 seconds. For other maximums, test just below and above the configured maximum plus 30s. Use an outer client timeout above each test duration and record the elapsed time, response or disconnect, and transport mode.
 - For an ordinary stream, flush one chunk promptly and another after 215 seconds. Confirm separate received timestamps with `curl --no-buffer` and an outer timeout over 215s.
-- Create files of exactly 20,971,520 and 20,971,521 bytes. Send each to the Invoke fixture with `curl --http1.1 --data-binary "@$bodyPath" "https://$probeHostname/api/cloud/v1/applications/u42-probe/invoke"`. Repeat with `-H 'Transfer-Encoding: chunked'`. Verify that the responder reports the exact count in all four cases. Repeat one full-size upload with `--limit-rate 300K --max-time 100`. Expect the complete byte count after roughly 68 seconds, within the 90-second Invoke budget. The route overrides Traefik's default 60-second request read timeout. PR 2.1.7 owns the real Go Invoke rejection above 20 MiB. PR 2.1.5 owns the exact 1,000,000 original ZIP-byte Stage boundary. PR 2.1.6 owns a real Publish completed after 90 seconds.
+- Create files of exactly 20,971,520 and 20,971,521 bytes. Send each to the Invoke fixture with `curl --http1.1 --data-binary "@$bodyPath" "https://$probeHostname/api/cloud/v1/applications/u42-probe/invoke"`. Repeat with `-H 'Transfer-Encoding: chunked'`. Verify that the responder reports the exact count in all four cases. For a 60s maximum, repeat one full-size upload with `--limit-rate 300K --max-time 100`. Expect the complete byte count after roughly 68 seconds, within the 90s Invoke budget. The route overrides Traefik's default 60s request read timeout. PR 2.1.7 owns the real Go Invoke rejection above 20 MiB. PR 2.1.5 owns the exact 1,000,000 original ZIP-byte Stage boundary. PR 2.1.6 owns a real Publish completed after 90 seconds.
 
 Remove the temporary route, responder and generated bodies by their exact names when done. Keep the responder off the production hostname.
 

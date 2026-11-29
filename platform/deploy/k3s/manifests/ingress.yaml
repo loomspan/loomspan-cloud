@@ -18,12 +18,12 @@ spec:
       match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)'
       priority: 200
       respondingTimeouts:
-        readTimeout: 90s
-        writeTimeout: 90s
+        readTimeout: __PUBLIC_BUDGET__
+        writeTimeout: __PUBLIC_BUDGET__
       services:
-        - {name: loomspan-cloud, port: 8080}
+        - {name: loomspan-invoke-__PUBLIC_NANOS__, port: 8080, nativeLB: true}
     - kind: Rule
-      match: 'Host(`__HOSTNAME__`) && !Path(`/readyz`)'
+      match: 'Host(`__HOSTNAME__`) && !Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))'
       priority: 100
       respondingTimeouts:
         writeTimeout: 0s

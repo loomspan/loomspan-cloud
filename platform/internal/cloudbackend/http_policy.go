@@ -5,14 +5,13 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
 
-const (
-	publishBudget = 210 * time.Second
-	invokeBudget  = 90 * time.Second
-)
+const publishBudget = 210 * time.Second
 
-func responseBudget(request *http.Request) time.Duration {
+func (backend *Backend) responseBudget(request *http.Request) time.Duration {
 	if request.Method != http.MethodPost {
 		return 0
 	}
@@ -28,14 +27,17 @@ func responseBudget(request *http.Request) time.Duration {
 	case "publish":
 		return publishBudget
 	case "invoke":
-		return invokeBudget
+		if state := backend.runtime.Load(); state != nil {
+			return state.Startup.MissionTimeout.PublicInvokeBudget()
+		}
+		return cloudconfig.DefaultMissionTimeoutPolicy().PublicInvokeBudget()
 	default:
 		return 0
 	}
 }
 
-func applyHTTPPolicy(next http.Handler) http.Handler {
-	return withResponseBudget(next, responseBudget)
+func (backend *Backend) applyHTTPPolicy(next http.Handler) http.Handler {
+	return withResponseBudget(next, backend.responseBudget)
 }
 
 func withResponseBudget(next http.Handler, classify func(*http.Request) time.Duration) http.Handler {

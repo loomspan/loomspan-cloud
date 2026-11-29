@@ -97,6 +97,7 @@ class Fixture:
         self.owned_network = False
         self.owned_node = False
         self.stage = "preflight"
+        self.policy = None
 
     def docker(self, *args, **options):
         return run("docker", "--context", self.args.context, *args, **options)
@@ -270,11 +271,10 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         self.secret(MANAGEMENT, "loomspan-variable-encryption-key", {"key": base64.b64encode(secrets.token_bytes(32))})
         self.deploy_dependencies()
         self.deploy_storage()
+        self.write_mission_config(15 if getattr(self.args, "mission_timeout_rollout", False) else 60, 60)
         self.deploy_product()
-        self.apply((MANIFESTS / "ingress.yaml").read_text(encoding="utf-8")
-                   .replace("__HOSTNAME__", HOST).replace("__INGRESS_TLS__", "phase1-ingress"))
-        for namespace, name in [(ENGINE, "execution-engine"), (MANAGEMENT, "loomspan-cloud"), ("default", "phase1-traefik")]:
-            self.kube("-n", namespace, "rollout", "status", f"deploy/{name}", "--timeout=120s")
+        self.wait_for_product()
+        self.kube("-n", "default", "rollout", "status", "deploy/phase1-traefik", "--timeout=120s")
         linux_version = self.kube("-n", MANAGEMENT, "exec", "deploy/loomspan-cloud", "--",
                                   "/usr/local/bin/loomspan-cloud", "--version").strip()
         assert linux_version == version, linux_version
@@ -288,6 +288,10 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
                  ENGINE: ["loomspan-engine-server-tls/{tls.crt,tls.key,ca.crt}",
                           "loomspan-engine-readiness-tls/{tls.crt,tls.key,ca.crt}", "loomspan-console-api-key/api-key"],
              })
+
+    def wait_for_product(self):
+        for namespace, name in [(ENGINE, "execution-engine"), (MANAGEMENT, "loomspan-cloud")]:
+            self.kube("-n", namespace, "rollout", "status", f"deploy/{name}", "--timeout=120s")
 
     def deploy_traefik(self):
         labels = {"app": "phase1-traefik"}
@@ -343,20 +347,6 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
             "packs", "engine-traces", "manual-uploads", "application-logs", "catalogs", "config"]]
         self.docker("exec", self.scope, "mkdir", "-p", *dirs)
         self.docker("exec", self.scope, "chown", "10001:10001", *dirs)
-        config = self.dir / "cloud.yaml"
-        config.write_text(f"""startup:
-  issuer: {ISSUER}
-  postgres:
-    host: {DB_SERVICE}
-    port: 5432
-    database: {DB}
-    user: loomspan
-    tls:
-      mode: disable
-    password-file: /etc/loomspan/postgres/password
-reloadable: {{}}
-""", encoding="ascii")
-        self.docker("cp", config, f"{self.scope}:{DATA_ROOT}/config/cloud.yaml")
         for namespace, claim, directory in [(MANAGEMENT, "loomspan-data", DATA_ROOT), (ENGINE, "loomspan-engine-traces", dirs[1])]:
             volume = claim + "-phase1"
             self.apply(object_spec("v1", "PersistentVolume", volume,
@@ -369,10 +359,65 @@ reloadable: {{}}
                                          "volumeName": volume, "resources": {"requests": {"storage": "1Gi"}}}))
             self.kube("-n", namespace, "wait", "--for=jsonpath={.status.phase}=Bound", f"pvc/{claim}", "--timeout=90s")
 
+    def write_mission_config(self, default, maximum):
+        config = self.dir / "cloud.yaml"
+        config.write_text(f"""startup:
+  mission-timeout-default: {default}s
+  mission-timeout-maximum: {maximum}s
+  issuer: {ISSUER}
+  postgres:
+    host: {DB_SERVICE}
+    port: 5432
+    database: {DB}
+    user: loomspan
+    tls:
+      mode: disable
+    password-file: /etc/loomspan/postgres/password
+reloadable: {{}}
+""", encoding="ascii")
+        target = f"{DATA_ROOT}/config/cloud.yaml"
+        self.docker("cp", config, f"{self.scope}:{target}.new")
+        self.docker("exec", self.scope, "mv", f"{target}.new", target)
+
+    def inspect_mission_config(self):
+        name = "phase1-inspect-mission"
+        manifest = (MANIFESTS / "mission-timeout-inspector.yaml").read_text(encoding="utf-8")
+        inspector, = self.decode_manifests(manifest.replace("__NAME__", name).replace("__IMAGE__", self.cloud_image))
+        inspector["spec"]["containers"][0]["imagePullPolicy"] = "Never"
+        self.apply(inspector)
+        try:
+            self.kube("-n", MANAGEMENT, "wait", "--for=jsonpath={.status.phase}=Succeeded", f"pod/{name}", "--timeout=45s")
+            return json.loads(self.kube("-n", MANAGEMENT, "logs", name))
+        finally:
+            self.kube("-n", MANAGEMENT, "delete", "pod", name, "--ignore-not-found", "--timeout=30s")
+
+    def stop_workload(self, namespace, app):
+        self.kube("-n", namespace, "scale", f"deploy/{app}", "--replicas=0")
+
+        def stopped():
+            deploy = json.loads(self.kube("-n", namespace, "get", f"deploy/{app}", "-o", "json"))
+            status = deploy["status"]
+            if status.get("observedGeneration", 0) < deploy["metadata"]["generation"] or status.get("replicas", 0):
+                return False
+            pods = json.loads(self.kube("-n", namespace, "get", "pods", "-l",
+                                       f"app.kubernetes.io/name={app}", "-o", "json"))
+            return not pods["items"]
+
+        wait_until(stopped, f"{app} workload and its pods exiting", seconds=120)
+
     def deploy_product(self):
+        policy = self.inspect_mission_config()
+        invoke_service = (MANIFESTS / "invoke-service.yaml").read_text(encoding="utf-8")
+        ingress = (MANIFESTS / "ingress.yaml").read_text(encoding="utf-8")
+        self.apply(invoke_service.replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]))
+        self.apply(ingress.replace("__HOSTNAME__", HOST).replace("__INGRESS_TLS__", "phase1-ingress")
+                   .replace("__PUBLIC_BUDGET__", policy["public"])
+                   .replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]))
         backend = (MANIFESTS / "backend.yaml").read_text(encoding="utf-8")
         backend = (backend.replace("__IMAGE__", self.cloud_image).replace("__POSTGRES_SECRET__", "phase1-postgres")
-                   .replace("__POSTGRES_KEY__", "password").replace("              __POSTGRES_CA_ITEM__\n", ""))
+                   .replace("__POSTGRES_KEY__", "password").replace("              __POSTGRES_CA_ITEM__\n", "")
+                   .replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]).replace("__MISSION_DEFAULT__", policy["default"])
+                   .replace("__MISSION_MAXIMUM__", policy["maximum"]))
         engine = (MANIFESTS / "engine.yaml").read_text(encoding="utf-8").replace("__ENGINE_IMAGE__", self.engine_image)
         cloud_deploy, service = self.decode_manifests(backend)
         engine_deploy, = self.decode_manifests(engine)
@@ -387,6 +432,7 @@ reloadable: {{}}
         java["env"].append({"name": "SPRING_MAIN_SOURCES",
                             "value": "ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration"})
         self.apply(cloud_deploy, service, engine_deploy)
+        self.policy = policy
 
     def decode_manifests(self, manifest):
         remaining = self.kube("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest).lstrip()
@@ -428,13 +474,16 @@ curl --disable --config - --silent --show-error --fail --noproxy '*' --connect-t
 """
         return json.loads(self.kube("-n", ENGINE, "exec", "deploy/execution-engine", "--", "/bin/sh", "-ec", script))
 
-    def route(self):
+    def route(self, expected_seconds=90):
         routers = json.loads(self.kube("-n", "default", "exec", "deploy/phase1-traefik", "--",
                                       "wget", "-qO-", "http://127.0.0.1:8080/api/http/routers"))
         invoke = [row for row in routers if row.get("priority") == 200 and HOST in row.get("rule", "")]
         if len(invoke) != 1 or invoke[0]["status"] != "enabled":
             return None
-        assert invoke[0]["respondingTimeouts"] == {"readTimeout": "1m30s", "writeTimeout": "1m30s"}, invoke[0]
+        minutes, seconds = divmod(expected_seconds, 60)
+        expected = f"{minutes}m{seconds}s" if minutes else f"{seconds}s"
+        if invoke[0]["respondingTimeouts"] != {"readTimeout": expected, "writeTimeout": expected}:
+            return None
         return invoke[0]
 
     def cleanup(self):
@@ -468,7 +517,7 @@ class PublicClient:
         self.trust = ssl.create_default_context(cafile=str(fixture.dir / "fixture-ca.pem"))
         self.token = token
 
-    def request(self, path, body=None, *, token=None, kind="application/json", chunked=False, rate=None):
+    def request(self, path, body=None, *, method=None, token=None, kind="application/json", chunked=False, rate=None):
         headers = {"Authorization": "Bearer " + (self.token if token is None else token)}
         if body is not None:
             headers["Content-Type"] = kind
@@ -490,7 +539,8 @@ class PublicClient:
         connection = LocalHTTPS(HOST, port=self.port, context=self.trust, timeout=220)
         start = time.monotonic()
         try:
-            connection.request("GET" if body is None else "POST", path, body=body, headers=headers, encode_chunked=chunked)
+            operation = method or ("GET" if body is None else "POST")
+            connection.request(operation, path, body=body, headers=headers, encode_chunked=chunked)
             response = connection.getresponse()
             data = response.read()
             elapsed = time.monotonic() - start
@@ -501,12 +551,13 @@ class PublicClient:
             connection.close()
 
 
-def pack(namespace):
+def pack(namespace, release="staged"):
     stream = io.BytesIO()
     sources = [
         ("SKILL.md", (SAMPLE / "SKILL.md").read_bytes().replace(b"APPLICATION_NAMESPACE", namespace.encode(), 1)),
         ("loomspan/execution.yaml", (SAMPLE / "execution.yaml").read_bytes()),
-        ("loomspan/skills/echo-authored.yaml", (SAMPLE / "echo-authored.yaml").read_bytes()),
+        ("loomspan/skills/echo-authored.yaml", (SAMPLE / "echo-authored.yaml").read_bytes().replace(
+            b"release: staged", f"release: {release}".encode(), 1)),
     ]
     with ZipFile(stream, mode="w", compression=ZIP_DEFLATED) as archive:
         for name, data in sources:
@@ -519,6 +570,118 @@ def expect(response, want_status, **fields):
     assert actual == want_status and isinstance(body, dict), (want_status, response)
     assert all(body.get(key) == value for key, value in fields.items()), (fields, response)
     return body
+
+
+def mission_timeout_rollout(fixture):
+    fixture.stage = "mission timeout startup policy"
+    client = PublicClient(fixture, fixture.mint("-email", "Owner@Example.com"))
+    route = wait_until(fixture.route, "90s Invoke route")
+    wait_until(lambda: client.request(ENTRY + "/u9-missing/requests/u9-missing")[0] == 404, "public Cloud API")
+    inherit, explicit = [
+        expect(client.request(ENTRY, {"slug": slug}), 201, existing=False)["namespace"]
+        for slug in ("inherit", "override")
+    ]
+    for namespace in (inherit, explicit):
+        assert re.fullmatch(r"u[0-9]+-(?:inherit|override)", namespace)
+    engine_id = fixture.snapshot()["instanceId"]
+
+    def override(duration, status=204):
+        reply = client.request(f"{ENTRY}/{explicit}/settings/mission-timeout", {"override": duration}, method="PUT")
+        assert reply[0] == status, reply
+
+    def publish(namespace, release, timeout):
+        prefix = f"{ENTRY}/{namespace}"
+        data = pack(namespace, release)
+
+        def validated():
+            stage = expect(client.request(prefix + "/staging", data, kind="application/zip"), 200)
+            return stage if stage["validation"]["status"] == "completed" else None
+
+        staged = wait_until(validated, "completed validation against the authenticated JVM")
+        assert staged["validation"]["engineReport"]["valid"], staged
+        receipt = expect(client.request(prefix + "/publish", {"selectedRevisionId": staged["stagedRevisionId"]}),
+                         200, status="succeeded")
+        snapshot = fixture.snapshot()
+        assert snapshot["instanceId"] == engine_id
+        active, = [row for row in snapshot["namespaces"] if row["namespace"] == namespace]
+        assert active["publicationVersion"] == receipt["targetVersion"] and active["missionTimeout"] == timeout, active
+        emit("timeoutGeneration", namespace=namespace, active=timeout, instanceId=engine_id,
+             version=active["publicationVersion"], generation=active["generationId"])
+
+    def invoke(namespace, status, result=None, timeout=None):
+        started = len(fixture.engine_log("MILESTONE_INVOKE_STARTED "))
+        response = client.request(f"{ENTRY}/{namespace}/invoke", {"skill": "echo", "input": {"text": "slow"}})
+        body = expect(response, status, **({"result": result} if result else {}))
+        assert body["sessionId"], body
+        java = [json.loads(line) for line in fixture.engine_log("MILESTONE_INVOKE_RESULT ")]
+        assert len(java) == started + 1 and java[-1]["count"] == started + 1
+        assert java[-1]["sessionId"] == body["sessionId"] and java[-1]["namespace"] == namespace
+        assert java[-1]["status"] == status
+        if timeout is not None:
+            retained_trace(fixture, namespace, body["sessionId"])
+            assert timeout - 0.25 <= response[2] <= timeout + 5, (timeout, response[2], body)
+        else:
+            assert response[2] >= 32, response
+        emit("timeoutInvoke", namespace=namespace, status=status, elapsedSeconds=round(response[2], 3),
+             sessionId=body["sessionId"], expectedTimeoutSeconds=timeout)
+
+    def restart(expected_seconds):
+        nonlocal engine_id
+        old_cloud = fixture.pod(MANAGEMENT, "loomspan-cloud")["metadata"]["uid"]
+        old_invoke = "loomspan-invoke-" + fixture.policy["publicNanoseconds"]
+        fixture.stop_workload(ENGINE, "execution-engine")
+        fixture.stop_workload(MANAGEMENT, "loomspan-cloud")
+        fixture.deploy_product()
+        fixture.wait_for_product()
+        expected = wait_until(lambda: fixture.route(expected_seconds), f"{expected_seconds}s Invoke route")
+        new_cloud = fixture.pod(MANAGEMENT, "loomspan-cloud")
+        new_engine = fixture.snapshot()["instanceId"]
+        assert new_cloud["metadata"]["uid"] != old_cloud and new_engine != engine_id
+        engine_id = new_engine
+        public_nanos = str(expected_seconds * 1_000_000_000)
+        assert new_cloud["metadata"]["labels"]["loomspan.ai/invoke-budget-ns"] == public_nanos
+        service_name = f"loomspan-invoke-{public_nanos}"
+        ingress = json.loads(fixture.kube("-n", MANAGEMENT, "get", "ingressroute", "loomspan-cloud", "-o", "json"))
+        configured, = [row for row in ingress["spec"]["routes"] if row["priority"] == 200]
+        service, = configured["services"]
+        assert service["name"] == service_name and service["port"] == 8080 and service["nativeLB"] is True
+        new_service = json.loads(fixture.kube("-n", MANAGEMENT, "get", "service", service_name, "-o", "json"))
+        previous = json.loads(fixture.kube("-n", MANAGEMENT, "get", "service", old_invoke, "-o", "json"))
+        assert new_service["spec"]["selector"]["loomspan.ai/invoke-budget-ns"] == public_nanos
+        assert previous["spec"]["clusterIP"] != new_service["spec"]["clusterIP"]
+        slices = json.loads(fixture.kube("-n", MANAGEMENT, "get", "endpointslices", "-l",
+                                        f"kubernetes.io/service-name={old_invoke}", "-o", "json"))
+        assert not any(endpoint.get("conditions", {}).get("ready")
+                       for endpoint_slice in slices["items"] for endpoint in (endpoint_slice.get("endpoints") or [])), slices
+        fixture.kube("-n", MANAGEMENT, "delete", "service", old_invoke, "--timeout=30s")
+        wait_until(lambda: client.request(ENTRY + "/u9-missing/requests/u9-missing")[0] == 404, "replacement Cloud API")
+        emit("timeoutRollout", budgets=expected["respondingTimeouts"], policy=fixture.policy,
+             cloudUid=new_cloud["metadata"]["uid"], instanceId=engine_id, priorInvokeServiceEmpty=True)
+
+    emit("timeoutRollout", budgets=route["respondingTimeouts"], policy=fixture.policy, instanceId=engine_id)
+    override("50s")
+    publish(inherit, "inherited-first", "15s")
+    publish(explicit, "override-first", "50s")
+    invoke(inherit, 500, timeout=15)
+    invoke(explicit, 200, "override-first/slow")
+    fixture.write_mission_config(40, 90)
+    time.sleep(2.5)  # Allow the production config poll before checking the retained startup policy.
+    override("70s", status=400)
+    route_after_edit = wait_until(fixture.route, "unchanged 90s Invoke route after file edit")
+    assert route_after_edit["respondingTimeouts"] == route["respondingTimeouts"]
+    publish(inherit, "inherited-after-edit", "15s")
+
+    fixture.stage = "mission timeout increase through ingress"
+    restart(120)
+    publish(inherit, "inherited-increase", "40s")
+    invoke(inherit, 200, "inherited-increase/slow")
+
+    fixture.stage = "mission timeout decrease through ingress"
+    fixture.write_mission_config(15, 25)
+    restart(55)
+    assert fixture.sql(f"SELECT mission_timeout_override_ns FROM cloud_applications WHERE namespace='{explicit}'") == "50000000000"
+    publish(explicit, "override-capped", "25s")
+    invoke(explicit, 500, timeout=25)
 
 
 def retained_trace(fixture, namespace, session):
@@ -702,6 +865,7 @@ def main():
     parser.add_argument("--rbac", required=True, type=Path)
     parser.add_argument("--context", required=True)
     parser.add_argument("--openssl", required=True)
+    parser.add_argument("--mission-timeout-rollout", action="store_true")
     args = parser.parse_args()
     if not __debug__:
         parser.error("run without Python optimization so all acceptance assertions execute")
@@ -714,7 +878,10 @@ def main():
             fixture.build_images(engine_context, cloud_context)
             fixture.start_node()
             fixture.deploy(version)
-            walkthrough(fixture)
+            if args.mission_timeout_rollout:
+                mission_timeout_rollout(fixture)
+            else:
+                walkthrough(fixture)
             emit("complete", scope=fixture.scope)
         except Exception:
             emit("failed", scope=fixture.scope, stage=fixture.stage)

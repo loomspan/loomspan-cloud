@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: loomspan-invoke-__PUBLIC_NANOS__
+  namespace: loomspan-management
+  labels:
+    app.kubernetes.io/managed-by: loomspan-installer
+    app.kubernetes.io/component: invoke
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: loomspan-cloud
+    loomspan.ai/invoke-budget-ns: '__PUBLIC_NANOS__'
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

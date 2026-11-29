@@ -61,7 +61,7 @@ func (backend *Backend) invokeApplication(writer http.ResponseWriter, request *h
 		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with a skill string and an input object.")
 		return
 	}
-	result, rejection, err := backend.invoke(request.Context(), state.DB, app, caller, body.Skill, body.Input)
+	result, rejection, err := backend.invoke(request.Context(), state, app, caller, body.Skill, body.Input)
 	switch {
 	case rejection != nil:
 		writeInvocationRejection(writer, *rejection)

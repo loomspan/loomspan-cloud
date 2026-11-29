@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
@@ -19,16 +23,64 @@ func main() {
 		fmt.Println(release.ProductVersion())
 		return
 	}
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: loomspan-cloud [--version]")
+	if len(os.Args) == 2 && os.Args[1] == "--print-invoke-budgets" {
+		if err := printInvokeBudgets(os.Stdout, cloudconfig.DefaultPath); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	deps, err := startupArguments(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cloudbackend.NewInCluster(), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, cloudbackend.StartupDependencies{}); err != nil {
+	if err := run(ctx, cloudbackend.NewInCluster(), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, deps); err != nil {
 		slog.Error("Full Cloud server stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
+	if len(args) == 0 {
+		return cloudbackend.StartupDependencies{}, nil
+	}
+	if len(args) != 3 || args[0] != "--expect-mission-timeout" {
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --expect-mission-timeout DEFAULT MAXIMUM]")
+	}
+	defaultTimeout, defaultErr := time.ParseDuration(args[1])
+	maximum, maximumErr := time.ParseDuration(args[2])
+	policy := cloudconfig.MissionTimeoutPolicy{Default: defaultTimeout, Maximum: maximum}
+	if defaultErr != nil || maximumErr != nil || policy.Validate() != nil {
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("expected a valid installed default and maximum mission timeout")
+	}
+	return cloudbackend.StartupDependencies{ExpectedMissionTimeout: &policy}, nil
+}
+
+func printInvokeBudgets(out io.Writer, path string) error {
+	policy, err := cloudconfig.ReadMissionTimeoutPolicy(path)
+	if err != nil {
+		return err
+	}
+	canonical := func(duration time.Duration) string {
+		if duration%time.Second == 0 {
+			return strconv.FormatInt(int64(duration/time.Second), 10) + "s"
+		}
+		return strconv.FormatInt(duration.Nanoseconds(), 10) + "ns"
+	}
+	return json.NewEncoder(out).Encode(struct {
+		Default           string `json:"default"`
+		Maximum           string `json:"maximum"`
+		Engine            string `json:"engine"`
+		Public            string `json:"public"`
+		PublicNanoseconds string `json:"publicNanoseconds"`
+	}{
+		Default: canonical(policy.Default), Maximum: canonical(policy.Maximum),
+		Engine: canonical(policy.EngineInvokeBudget()), Public: canonical(policy.PublicInvokeBudget()),
+		PublicNanoseconds: strconv.FormatInt(policy.PublicInvokeBudget().Nanoseconds(), 10),
+	})
 }
 
 func run(ctx context.Context, backend *cloudbackend.Backend, address, configPath string, deps cloudbackend.StartupDependencies) error {

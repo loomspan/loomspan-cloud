@@ -74,7 +74,7 @@ function Read-Kube([string]$Resource, [string]$Name, [string]$Namespace) {
     $arguments = @('get', $Resource)
     if ($Name) { $arguments += @($Name, '--ignore-not-found') }
     if ($Namespace) { $arguments += @('-n', $Namespace) }
-    $result = Invoke-Kube ($arguments + @('-o', 'json'))
+    $result = Invoke-Kube ($arguments + @('-o', 'json', '--request-timeout=10s'))
     if ($result.Trim()) { return ConvertFrom-Json -InputObject $result -AsHashtable }
 }
 
@@ -100,6 +100,81 @@ function Apply-Manifest([string]$Manifest) {
 
 function Create-Manifest([string]$Manifest) {
     $null = Invoke-Kube @('create', '-f', '-') $Manifest
+}
+
+function Read-MissionTimeoutPolicy {
+    $name = 'loomspan-timeout-inspector-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    Create-Manifest (Render 'mission-timeout-inspector' @{ NAME = $name; IMAGE = "'$Image'" })
+    try {
+        $deadline = [System.Diagnostics.Stopwatch]::StartNew()
+        do {
+            $pod = Read-Kube 'pod' $name $management
+            if ($pod.status.phase -in @('Succeeded', 'Failed')) { break }
+            Start-Sleep -Milliseconds 500
+        } while ($deadline.Elapsed.TotalSeconds -lt 100)
+        if ($pod.status.phase -notin @('Succeeded', 'Failed')) {
+            throw 'Timed out inspecting the mounted mission timeout policy. Check the Cloud image and config mount before retrying.'
+        }
+        $output = Invoke-Kube @('logs', $name, '-n', $management, '--limit-bytes=1024', '--request-timeout=10s')
+        if ($pod.status.phase -eq 'Failed') {
+            $reason = 'Check startup.mission-timeout-default and startup.mission-timeout-maximum in cloud.yaml.'
+            if ($output -cmatch '^startup\.mission-timeout-(?:default|maximum)(?:: [A-Za-z0-9 ]+| must not exceed startup\.mission-timeout-maximum)\s*$') {
+                $reason = $output.Trim()
+            }
+            throw "Mounted mission timeout policy inspection failed. $reason"
+        }
+        try {
+            $selection = ConvertFrom-Json -InputObject $output -AsHashtable
+        } catch {
+            throw 'The Cloud policy inspector did not return valid JSON.'
+        }
+        if ($selection -isnot [System.Collections.IDictionary]) {
+            throw 'The Cloud policy inspector did not return a policy record.'
+        }
+        foreach ($field in @('default', 'maximum', 'engine', 'public')) {
+            if ($selection[$field] -isnot [string] -or $selection[$field] -cnotmatch '^[1-9][0-9]{0,18}(?:s|ns)$') {
+                throw "The Cloud policy inspector did not return a canonical $field duration."
+            }
+        }
+        if ($selection.publicNanoseconds -isnot [string] -or $selection.publicNanoseconds -cnotmatch '^[1-9][0-9]{0,18}$') {
+            throw 'The Cloud policy inspector did not return a canonical public budget label.'
+        }
+        return $selection
+    } finally {
+        $null = Invoke-Kube @('delete', 'pod', $name, '-n', $management, '--ignore-not-found', '--timeout=30s')
+    }
+}
+
+function Stop-Workload([string]$Namespace, [string]$Name) {
+    $deployment = Read-Kube 'deployment' $Name $Namespace
+    if ($deployment -and $deployment.spec.replicas -ne 0) {
+        $null = Invoke-Kube @('scale', "deployment/$Name", '--replicas=0', '-n', $Namespace, '--request-timeout=10s')
+    }
+    $deadline = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $deployment = Read-Kube 'deployment' $Name $Namespace
+        $observed = !$deployment -or ($deployment.spec.replicas -eq 0 -and [long]$deployment.status.replicas -eq 0 -and
+            [long]$deployment.status.observedGeneration -ge [long]$deployment.metadata.generation)
+        if ($observed) {
+            $selected = Invoke-Kube @('get', 'pods', '-n', $Namespace, '-l', "app.kubernetes.io/name=$Name", '-o', 'json', '--request-timeout=10s')
+            if (!(ConvertFrom-Json -InputObject $selected -AsHashtable).items) { return }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($deadline.Elapsed.TotalSeconds -lt 120)
+    throw "Timed out waiting for deployment/$Name ($Namespace) and its pods to stop. Check workload termination before retrying."
+}
+
+function Remove-ObsoleteInvokeServices([string]$Current) {
+    $services = Invoke-Kube @('get', 'service', '-n', $management, '-l',
+        'app.kubernetes.io/managed-by=loomspan-installer,app.kubernetes.io/component=invoke', '-o', 'json', '--request-timeout=10s')
+    foreach ($service in (ConvertFrom-Json -InputObject $services -AsHashtable).items) {
+        $name = $service.metadata.name
+        if ($service.metadata.namespace -ceq $management -and $name -cne $Current -and $name -cmatch '^loomspan-invoke-[1-9][0-9]{0,18}$' -and
+            $service.metadata.labels['app.kubernetes.io/managed-by'] -ceq 'loomspan-installer' -and
+            $service.metadata.labels['app.kubernetes.io/component'] -ceq 'invoke') {
+            $null = Invoke-Kube @('delete', 'service', $name, '-n', $management, '--ignore-not-found', '--timeout=30s')
+        }
+    }
 }
 
 function Assert-Storage([bool]$Condition, [string]$Resource, [string]$Requirement) {
@@ -476,9 +551,6 @@ Assert-SecretInputs
 $null = Confirm-ConsoleKeys
 $certificates = Render 'engine-certificates' @{ CLUSTER_ISSUER = "'$ClusterIssuer'" }
 $null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $certificates
-$ingress = Render 'ingress' @{ HOSTNAME = $Hostname; INGRESS_TLS = "'$IngressTlsSecret'" }
-$null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $ingress
-
 if ($Mode -eq 'Reconcile') {
     $state = Require-Kube 'configmap' $stateName $management
     $storage = Read-LonghornStorage
@@ -533,6 +605,14 @@ if ($Mode -eq 'Reconcile') {
     })
 }
 
+$policy = Read-MissionTimeoutPolicy
+$ingress = Render 'ingress' @{
+    HOSTNAME = $Hostname
+    INGRESS_TLS = "'$IngressTlsSecret'"
+    PUBLIC_BUDGET = $policy.public
+    PUBLIC_NANOS = $policy.publicNanoseconds
+}
+$null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $ingress
 if (Read-Kube 'configmap' 'loomspan-initial-config' $management) {
     $null = Invoke-Kube @('delete', 'configmap', 'loomspan-initial-config', '-n', $management, '--ignore-not-found')
 }
@@ -543,12 +623,27 @@ Apply-Manifest (Render 'engine-network-policy')
 Apply-Manifest $certificates
 Set-ConsoleKeys
 Apply-Manifest (Render 'storage-keepalive' @{ IMAGE = "'$Image'" })
+
+if ($Mode -eq 'Reconcile') {
+    $backend = Read-Kube 'deployment' 'loomspan-cloud' $management
+    $previousArguments = @($backend.spec.template.spec.containers | Where-Object name -CEQ 'cloud' | ForEach-Object args)
+    $installed = @('--expect-mission-timeout', $policy.default, $policy.maximum)
+    if (($previousArguments -join ',') -cne ($installed -join ',')) {
+        Stop-Workload $engine 'execution-engine'
+        Stop-Workload $management 'loomspan-cloud'
+    }
+}
+Apply-Manifest (Render 'invoke-service' @{ PUBLIC_NANOS = $policy.publicNanoseconds })
+Apply-Manifest $ingress
+Remove-ObsoleteInvokeServices "loomspan-invoke-$($policy.publicNanoseconds)"
 Apply-Manifest (Render 'engine' @{ ENGINE_IMAGE = "'$EngineImage'" })
 Apply-Manifest (Render 'backend' @{
     IMAGE = "'$Image'"
     POSTGRES_SECRET = "'$PostgresSecret'"
     POSTGRES_KEY = "'$PostgresPasswordKey'"
     POSTGRES_CA_ITEM = $caItem
+    MISSION_DEFAULT = $policy.default
+    MISSION_MAXIMUM = $policy.maximum
+    PUBLIC_NANOS = $policy.publicNanoseconds
 })
-Apply-Manifest $ingress
 Write-Output "Applied Full Cloud in $Context for https://$Hostname. Storage volume: $($storage.volumeHandle). Check certificate issuance, the engine snapshot probe and backend readiness."

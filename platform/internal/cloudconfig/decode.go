@@ -40,6 +40,20 @@ func ReadReloadable(path string) (*Reloadable, error) {
 	return decodeReloadable(fields["reloadable"])
 }
 
+// ReadMissionTimeoutPolicy inspects the installed timeout settings without
+// initializing other startup dependencies.
+func ReadMissionTimeoutPolicy(path string) (MissionTimeoutPolicy, error) {
+	root, err := read(path)
+	if err != nil {
+		return MissionTimeoutPolicy{}, err
+	}
+	fields, err := startupFields(root["startup"])
+	if err != nil {
+		return MissionTimeoutPolicy{}, err
+	}
+	return decodeMissionTimeoutPolicy(fields)
+}
+
 func read(path string) (map[string]*yaml.Node, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -107,10 +121,15 @@ func integer(node *yaml.Node, path string) (int64, error) {
 	return value, nil
 }
 
+const missionTimeoutDefaultKey = "mission-timeout-default"
+const missionTimeoutMaximumKey = "mission-timeout-maximum"
+
+func startupFields(node *yaml.Node) (map[string]*yaml.Node, error) {
+	return mapping(node, "startup", "issuer", "postgres", missionTimeoutDefaultKey, missionTimeoutMaximumKey)
+}
+
 func decodeStartup(node *yaml.Node) (Startup, error) {
-	const defaultKey = "mission-timeout-default"
-	const maximumKey = "mission-timeout-maximum"
-	fields, err := mapping(node, "startup", "issuer", "postgres", defaultKey, maximumKey)
+	fields, err := startupFields(node)
 	if err != nil {
 		return Startup{}, err
 	}
@@ -135,29 +154,34 @@ func decodeStartup(node *yaml.Node) (Startup, error) {
 			return Startup{}, errors.New("startup.issuer: port must be between 1 and 65535")
 		}
 	}
+	policy, err := decodeMissionTimeoutPolicy(fields)
+	if err != nil {
+		return Startup{}, err
+	}
+	database, err := decodePostgres(fields["postgres"])
+	return Startup{Issuer: issuer, Postgres: database, MissionTimeout: policy}, err
+}
+
+func decodeMissionTimeoutPolicy(fields map[string]*yaml.Node) (MissionTimeoutPolicy, error) {
 	policy := DefaultMissionTimeoutPolicy()
 	for _, setting := range []struct {
 		key   string
 		value *time.Duration
-	}{{defaultKey, &policy.Default}, {maximumKey, &policy.Maximum}} {
+	}{{missionTimeoutDefaultKey, &policy.Default}, {missionTimeoutMaximumKey, &policy.Maximum}} {
 		if field := fields[setting.key]; field != nil {
 			path := "startup." + setting.key
 			raw, err := requiredString(field, path)
 			if err != nil {
-				return Startup{}, err
+				return MissionTimeoutPolicy{}, err
 			}
 			duration, err := time.ParseDuration(raw)
 			if err != nil || duration <= 0 {
-				return Startup{}, fmt.Errorf("%s: expected a positive duration with an explicit unit", path)
+				return MissionTimeoutPolicy{}, fmt.Errorf("%s: expected a positive duration with an explicit unit", path)
 			}
 			*setting.value = duration
 		}
 	}
-	if policy.Default > policy.Maximum {
-		return Startup{}, errors.New("startup.mission-timeout-default must not exceed startup.mission-timeout-maximum")
-	}
-	database, err := decodePostgres(fields["postgres"])
-	return Startup{Issuer: issuer, Postgres: database, MissionTimeout: policy}, err
+	return policy, policy.Validate()
 }
 
 func decodePostgres(node *yaml.Node) (Postgres, error) {

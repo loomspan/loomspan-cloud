@@ -31,11 +31,11 @@ func admitInvocation(ctx context.Context, operations *ApplicationOperations, cal
 	}
 }
 
-func (backend *Backend) invoke(ctx context.Context, db *sql.DB, app Application, caller cloudauth.Caller,
+func (backend *Backend) invoke(ctx context.Context, state *RuntimeState, app Application, caller cloudauth.Caller,
 	skill string, input json.RawMessage,
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	query, cancel := context.WithTimeout(ctx, reportSQLTimeout)
-	_, err := currentConfirmedPublication(query, db, app.Namespace)
+	_, err := currentConfirmedPublication(query, state.DB, app.Namespace)
 	cancel()
 	if errors.Is(err, sql.ErrNoRows) {
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusConflict, "not_yet_published", "Application has no confirmed publication."}, nil
@@ -52,6 +52,6 @@ func (backend *Backend) invoke(ctx context.Context, db *sql.DB, app Application,
 		Skill:     skill,
 		Input:     input,
 		Caller:    applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: []string{}},
-	})
+	}, state.Startup.MissionTimeout.EngineInvokeBudget())
 	return result, nil, nil
 }
