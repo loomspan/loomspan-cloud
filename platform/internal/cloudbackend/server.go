@@ -84,6 +84,7 @@ func (backend *Backend) servingHandler() http.Handler {
 			switch pattern {
 			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
+				"GET " + packHistoryPath, "GET " + packDownloadPath,
 				"GET " + applicationVariablesPath, "PUT " + applicationVariablesPath, "DELETE " + applicationVariablesPath:
 			default:
 				http.Error(writer, "service unavailable", http.StatusServiceUnavailable)

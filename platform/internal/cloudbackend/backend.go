@@ -33,6 +33,8 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("POST "+validateApplicationPath, backend.validateApplication)
 	backend.api.routes.HandleFunc("POST "+publishApplicationPath, backend.publishApplication)
 	backend.api.routes.HandleFunc("GET "+publicationRequestPath, backend.publicationRequest)
+	backend.api.routes.HandleFunc("GET "+packHistoryPath, backend.listRetainedPacks)
+	backend.api.routes.HandleFunc("GET "+packDownloadPath, backend.downloadRetainedPack)
 	backend.api.routes.HandleFunc("POST "+invokeApplicationPath, backend.invokeApplication)
 	backend.api.routes.HandleFunc("GET "+applicationVariablesPath, backend.listApplicationVariables)
 	backend.api.routes.HandleFunc("PUT "+applicationVariablesPath, backend.setApplicationVariable)

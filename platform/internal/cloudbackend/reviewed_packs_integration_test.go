@@ -36,12 +36,18 @@ type reviewedPackFixture struct {
 	backend           *Backend
 	db                *sql.DB
 	base, owner, root string
+	foreign           string
 	namespace         string
 	source            stagePodSource
 	exchanges         chan reviewedPackExchange
 }
 
 func startReviewedPackFixture(t *testing.T, suffix string) reviewedPackFixture {
+	t.Helper()
+	return startReviewedPackFixtureWithObservation(t, suffix, func() string { return "[]" })
+}
+
+func startReviewedPackFixtureWithObservation(t *testing.T, suffix string, namespaces func() string) reviewedPackFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -69,11 +75,20 @@ func startReviewedPackFixture(t *testing.T, suffix string) reviewedPackFixture {
 		exchanges <- exchange
 		select {
 		case reply := <-exchange.reply:
+			if reply.status == 0 {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				conn.Close()
+				return
+			}
 			w.WriteHeader(reply.status)
 			fmt.Fprint(w, reply.body)
 		case <-req.Context().Done():
 		}
-	}, func() string { return "[]" }))
+	}, namespaces))
 	source := controlledStagePodSource()
 	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), source.run)
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
@@ -85,7 +100,7 @@ func startReviewedPackFixture(t *testing.T, suffix string) reviewedPackFixture {
 	waitStagePlacement(t, backend)
 	return reviewedPackFixture{
 		ctx: ctx, backend: backend, db: stateOf(t, backend).DB, base: base, owner: owner,
-		root: root, namespace: namespace, source: source, exchanges: exchanges,
+		root: root, foreign: issuer.bearer(t, "other@example.test"), namespace: namespace, source: source, exchanges: exchanges,
 	}
 }
 

@@ -27,6 +27,7 @@ type RuntimeState struct {
 	Applications *ApplicationOperations
 	staging      *stagingOperations
 	publications *publicationOperations
+	packHistory  retainedPackOperations
 	variables    variableSettingsStore
 	logger       *slog.Logger
 }
@@ -102,9 +103,11 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		packRoot = cloudconfig.PackRoot
 	}
 	state.variables = postgresVariableStore{db: db, key: key}
-	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packStore{root: packRoot}},
+	packs := packStore{root: packRoot}
+	state.packHistory = retainedPackOperations{db: db, packs: packs}
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)
-	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packStore{root: packRoot}, missionTimeout: state.Startup.MissionTimeout},
+	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout},
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
 	state.logger = loop.logger
 	current.Store(state)

@@ -17,7 +17,11 @@ import (
 
 type packStore struct{ root string }
 
-var errPackMissing = errors.New("retained pack is missing")
+var (
+	errPackMissing        = errors.New("retained pack is missing")
+	errPackNotRegular     = errors.New("stored pack must be a regular file")
+	errPackDigestMismatch = errors.New("stored pack does not match its digest")
+)
 
 // openNamespace returns confined handles; an archive member name never reaches the filesystem.
 func (store packStore) openNamespace(namespace string, create bool) (*os.Root, *os.Root, error) {
@@ -49,6 +53,9 @@ func (store packStore) openNamespace(namespace string, create bool) (*os.Root, *
 	app, err := packs.OpenRoot(namespace)
 	if err != nil {
 		packs.Close()
+		if !create && errors.Is(err, os.ErrNotExist) {
+			return nil, nil, errors.Join(errPackMissing, err)
+		}
 		return nil, nil, err
 	}
 	opened, err := app.Stat(".")
@@ -79,7 +86,7 @@ func (store packStore) retained(namespace string, digest [sha256.Size]byte) erro
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return errors.New("stored pack must be a regular file")
+		return errPackNotRegular
 	}
 	return nil
 }
@@ -107,7 +114,7 @@ func readStoredPack(root *os.Root, filename string, digest [sha256.Size]byte) ([
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("stored pack must be a regular file")
+		return nil, errPackNotRegular
 	}
 	file, err := root.Open(filename)
 	if err != nil {
@@ -126,7 +133,7 @@ func readStoredPack(root *os.Root, filename string, digest [sha256.Size]byte) ([
 		return nil, err
 	}
 	if len(data) > publicationpack.MaxZIPBytes || sha256.Sum256(data) != digest {
-		return nil, errors.New("stored pack does not match its digest")
+		return nil, errPackDigestMismatch
 	}
 	return data, nil
 }
