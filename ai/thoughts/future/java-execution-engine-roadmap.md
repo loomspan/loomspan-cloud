@@ -34,7 +34,7 @@ V1 deliberately runs a single engine for testing and accepts downtime during eng
 
 When K3s begins a planned pod shutdown, the engine stops accepting new invocations and becomes unready. It rejects any invocation arriving after admission closes as rejected before execution, including requests already in transit from Go.
 
-Set `loomspan.shutdown.timeout=60s` for V1. When Framework closes admission, all previously admitted invocations share a single 60-second drain window. Each invocation keeps its original mission deadline. Shutdown can proceed as soon as all admitted invocations finish. Configure the K3s pod termination grace period to allow the full drain window plus time to deliver final responses and exit.
+Set `loomspan.shutdown.timeout=60s` for V1. When Framework closes admission, all previously admitted invocations share a single 60-second drain window. Each invocation keeps its original mission deadline. If a mission still has time remaining when the drain window expires, shutdown may interrupt it. Shutdown can proceed earlier if all admitted invocations finish. Size the K3s pod termination grace period for the fixed drain window plus time to deliver final responses and exit.
 
 Once Go observes that an engine pod is terminating, it stops sending publish and validate requests to that pod. In single-engine V1, Go tells the caller that the engine is shutting down, the request was not sent, and they can retry when the engine is available.
 
@@ -48,13 +48,13 @@ For requests already dispatched, Go handles any engine response normally. If shu
 | Cloud Java wrapper in the execution engine | Accept the settings from the authenticated Go backend. Reject missing or invalid administrative settings. Construct one in-memory Framework execution configuration from the portable sections and Cloud's supplied session and trace settings. Call `SkillReloader.validate` for a staged check, or the private, versioned, explicit-map `prepare` overload followed by `publish` for publication. Include the offending path in the message for an invalid administrative setting. |
 | Embedded Loomspan Framework | Validate the composed candidate, resolve application variables during preparation, and capture the settings with the generation. Enforce mission timeout, depth, the six session quotas, and attachment size during execution. The entry generation's trace persistence policy determines which completed traces are retained. A failed preparation leaves the serving generation in place. |
 
-Trace persistence is the configurable administrative runtime setting in V1. New applications use `ONERROR`. Users with Manager access can select `NEVER`, `ONERROR`, or `ALWAYS`.
+Users with Manager access can configure trace persistence and mission timeout. New applications use `ONERROR` and inherit the installation's default mission timeout. A Manager can select `NEVER`, `ONERROR`, or `ALWAYS` for trace persistence and set or clear a [namespace timeout override](go-backend-roadmap.md#mission-timeout-policy).
 
-Cloud supplies the following session limits explicitly on each publish request. Console displays them read-only. These values are Cloud policy, so changing the embedded Framework version alone does not change them.
+Cloud supplies the following session limits explicitly on each publish request. Console displays depth, attachment size, and quotas as read-only Cloud policy.
 
 | Session limit | V1 value |
 | --- | ---: |
-| Mission timeout | 60 seconds |
+| Mission timeout | Effective namespace override or installation default, bounded by the installation maximum |
 | Maximum call depth | 32 |
 | Framework maximum size per attachment | 20 MiB |
 | Skill invocations per session | 64 |

@@ -1,5 +1,9 @@
 # Go backend roadmap
 
+## Verification across phases
+
+Verify each phase during implementation with automated tests. Schedule manual acceptance after all four Go backend phases are implemented. Carry scenarios that require a person or an operator-designated environment into that final acceptance pass, identifying which checks still need verification.
+
 ## Go backend components
 
 The [Phase 1 Cloud REST API](phase-1-rest-api.md) specifies public routes, request bodies, statuses and response fields for the first application workflow.
@@ -49,6 +53,18 @@ The `reloadable` section holds three independent installation-wide quota default
 At startup and on reload, Go validates each override’s namespace syntax and quota values locally, without a database lookup. Go accepts a valid override for a well-formed namespace name even when the application does not yet exist. The key uses the application namespace syntax defined under Application creation. An override applies whenever that namespace exists, including after deletion and recreation while the operator still has the override in YAML. A malformed entry follows the per-application error handling above.
 
 An explicit namespace override of `0` sets that quota to zero bytes.
+
+### Mission timeout policy
+
+The operator configures an installation-wide default mission timeout and maximum mission timeout in `startup`. Both are positive durations with explicit units, and the default must be at or below the maximum. An existing installation with neither setting uses 60 seconds for both, preserving its Phase 1 behavior. The installer applies policy changes on rollout.
+
+Each application inherits the installation default until a user with Manager access saves a namespace override in Postgres. Accept a positive override up to and including the installation maximum. Reject an invalid edit and preserve the previous selection. Clearing the override resumes inheritance. For validation, Publish, Restart, and restore, Go resolves the effective timeout from the override or the current installation default. A successful installation applies it to the new generation. Already admitted missions keep their original deadline.
+
+The installer sizes the Go-to-engine Invoke deadline and the public Go and ingress Invoke budgets from the **installation maximum**. Allow time for request upload, dispatch and response delivery. With a 60-second maximum, preserve the Phase 1 engine exchange and public budgets of 75 and 90 seconds respectively. Increasing the maximum requires the wider transport budgets to be in place before applications can use it. Saving a namespace override within the maximum requires no deployment change.
+
+Planned engine shutdown uses a fixed 60-second drain window for all namespaces, regardless of the installation maximum or a namespace override. A mission still running when that window expires may be interrupted before its own deadline.
+
+Before reducing the maximum, check the proposed default, saved overrides, and generations that can still serve or have admitted work above the proposed ceiling. Include any pending installation that could activate such a generation. If the reduction would invalidate a selection or shorten the transport window for that work, retain the existing policy and identify the affected applications. Apply the smaller budgets once the settings fit and the affected work has drained.
 
 ## Application creation
 
@@ -202,7 +218,7 @@ For each staged revision, the Cloud API keeps the last completed validation resu
 
 For a Publish request, Go fixes the selected pack revision, reads the required variable values and effective runtime settings, and holds them in memory. Go uses those values for its checks and sends the same values and settings with that revision for installation. The engine checks the combination it actually installs. V1 leaves the timing of edits that overlap those reads unspecified and requires no configuration version history or edit lock. Users save settings before selecting Publish. If they edit settings during Publish, they can select Restart afterward to apply the latest saved values. Console shows the confirmed active settings separately from subsequent edits. [Administrative runtime settings](java-execution-engine-roadmap.md#administrative-runtime-settings)
 
-Go reads the application's active trace persistence policy from `tracePersistencePolicy` on the matching namespace entry in a fresh authenticated instance snapshot. Console compares that observed policy with the application's saved selection. A fresh snapshot supplies the active policy after a Go restart or a lost publish response. To confirm that a particular restart completed, Go still applies the [JVM and generation checks](#restarting-an-application).
+Go reads the application's active trace persistence policy and mission timeout from `tracePersistencePolicy` and `missionTimeout` on the matching namespace entry in a fresh authenticated instance snapshot. Application status shows the observed timeout alongside the saved override or inherited selection and its effective duration. A fresh snapshot supplies the active settings after a Go restart or a lost publish response. If fresh observation is unavailable, report the active timeout as unknown. To confirm that a particular restart completed, Go still applies the [JVM and generation checks](#restarting-an-application).
 
 ### Publishing a reviewed revision
 
@@ -304,6 +320,12 @@ For a REST Publish held behind earlier work on the same application, the caller 
 Framework rejects an earlier candidate as stale if the newer generation becomes active after the earlier candidate captured its base generation. V1 accepts the remaining risk that a delayed earlier request can first enter preparation after the newer generation is active and replace it on the engine. Go still applies the current-publication transaction check above.
 
 To try again, the caller submits a new Publish or Restart. Go checks current permissions and applies the ordinary rules for the selected operation, including the already-published check for Publish. Each newly accepted operation receives its own request ID and uses the application’s current saved variables and effective runtime settings. The original request remains available for status lookup under its own ID.
+
+#### Original JVM exits before confirmation
+
+If an Install reply is lost and Kubernetes confirms the original JVM exited before Go obtained confirmation, the original Publish or Restart request keeps its request ID and status `unconfirmed`. JVM exit establishes that the Install can no longer take effect on that JVM. Its historical outcome remains unknown. A Console disconnect alone leaves same-JVM confirmation possible.
+
+Go restores the durably current publication on the replacement JVM. The replacement snapshot confirms that restore only, including when a Restart targeted the same version. For example, if A is durably current and Publish B loses its reply before the original JVM exits, Go restores A and a lookup of B's request ID still returns `unconfirmed`. Go never resends B's original Install.
 
 ### Restarting an application
 
