@@ -482,7 +482,7 @@ func sendPodEvent(t *testing.T, events chan<- string, kind, pod string) {
 func assertNoDispatch(t *testing.T, backend *Backend) {
 	t.Helper()
 	if _, ok := backend.PlacementTarget(); ok {
-		t.Fatal("unexpected Validate/Install dispatch")
+		t.Fatal("unexpected Validate/Publish dispatch")
 	}
 	if _, ok := backend.InvokeTarget("sales"); ok {
 		t.Fatal("unexpected Invoke dispatch")

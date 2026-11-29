@@ -25,6 +25,11 @@ const (
 	publicationFailed      publicationStatus = "failed"
 )
 
+const (
+	publicationOperationPublish = "publish"
+	publicationOperationRestart = "restart"
+)
+
 const unconfirmedMessage = "Installation is unconfirmed and may still complete."
 
 var errPublicationUnavailable = errors.New("publication storage unavailable")
@@ -80,10 +85,17 @@ type publicationOutcome struct {
 	confirmedAt time.Time
 }
 
+type publicationDispatch struct {
+	identity             EngineIdentity
+	preRestartGeneration *string
+	preRestartAbsent     bool
+}
+
 type publicationStore interface {
 	accept(context.Context, string, string, string) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
+	recordDispatch(context.Context, publicationIntent, publicationDispatch) error
 	record(context.Context, publicationIntent, publicationOutcome) (publicationReceipt, error)
 }
 
@@ -114,8 +126,9 @@ func currentConfirmedPublication(ctx context.Context, query stagingQuery, namesp
 	var digest storedDigest
 	err := query.QueryRowContext(ctx, `SELECT p.target_version, p.revision_id, p.digest
 		FROM cloud_applications a JOIN cloud_publication_requests p
-		ON p.namespace = a.namespace AND p.target_version = a.current_publication
-		WHERE a.namespace = $1 AND p.status = 'succeeded'`, namespace).Scan(&current.Version, &current.RevisionID, &digest)
+		ON p.namespace = a.namespace AND p.request_id = a.current_publication_request_id
+		WHERE a.namespace = $1 AND p.operation = 'publish' AND p.status = 'succeeded'`, namespace).
+		Scan(&current.Version, &current.RevisionID, &digest)
 	current.Digest = [sha256.Size]byte(digest)
 	return current, err
 }
@@ -125,7 +138,15 @@ func (store postgresPublicationStore) readPack(intent publicationIntent) ([]byte
 }
 
 func (store postgresPublicationStore) accept(ctx context.Context, namespace, actor, selected string) (publicationIntent, error) {
-	intent, err := store.admit(ctx, namespace, actor, selected)
+	return store.acceptOperation(ctx, namespace, actor, publicationOperationPublish, selected)
+}
+
+func (store postgresPublicationStore) acceptRestart(ctx context.Context, namespace, actor string) (publicationIntent, error) {
+	return store.acceptOperation(ctx, namespace, actor, publicationOperationRestart, "")
+}
+
+func (store postgresPublicationStore) acceptOperation(ctx context.Context, namespace, actor, operation, selected string) (publicationIntent, error) {
+	intent, err := store.admit(ctx, namespace, actor, operation, selected)
 	if err == nil {
 		return intent, err
 	}
@@ -137,7 +158,7 @@ func (store postgresPublicationStore) accept(ctx context.Context, namespace, act
 	return publicationIntent{}, fmt.Errorf("%w: %w", errPublicationUnavailable, err)
 }
 
-func (store postgresPublicationStore) admit(ctx context.Context, namespace, actor, selected string) (publicationIntent, error) {
+func (store postgresPublicationStore) admit(ctx context.Context, namespace, actor, operation, selected string) (publicationIntent, error) {
 	attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := store.db.BeginTx(attempt, nil)
@@ -149,41 +170,38 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 	if err != nil {
 		return publicationIntent{}, err
 	}
-	if app.CurrentStagedRevision == nil {
-		return publicationIntent{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
-	}
-	if staged := *app.CurrentStagedRevision; staged != selected {
-		return publicationIntent{}, publicationSelection{
-			Code: "stale_selection", SelectedRevisionID: selected, CurrentStagedRevisionID: staged,
-			Message: fmt.Sprintf("Selected revision %q differs from the current staged revision %q.", selected, staged),
+	var pack ConfirmedPublication
+	if operation == publicationOperationRestart {
+		if app.CurrentPublicationRequestID == nil {
+			return publicationIntent{}, publicationSelection{Code: "not_yet_published", Message: "Publish a pack first."}
 		}
+		pack, err = currentConfirmedPublication(attempt, tx, namespace)
+	} else {
+		pack, err = selectPublicationPack(attempt, tx, app, selected)
 	}
-	if app.CurrentPublication != nil {
-		current, err := currentConfirmedPublication(attempt, tx, namespace)
-		if err != nil {
-			return publicationIntent{}, err
-		}
-		if current.RevisionID == selected {
-			return publicationIntent{}, publicationSelection{Code: "already_published", Message: "This revision is already published."}
-		}
-	}
-	intent := publicationIntent{key: revisionKey{namespace, selected}, settings: effectivePublicationSettings(app)}
-	var digest storedDigest
-	if err := tx.QueryRowContext(attempt, `SELECT digest FROM cloud_staged_revisions
-		WHERE namespace = $1 AND revision_id = $2`, namespace, selected).Scan(&digest); err != nil {
+	if err != nil {
 		return publicationIntent{}, err
 	}
-	intent.digest = [sha256.Size]byte(digest)
-	if _, err := store.readPack(intent); err != nil {
+	if err := store.packs.retained(namespace, pack.Digest); err != nil {
 		if errors.Is(err, errPackMissing) {
-			return publicationIntent{}, publicationSelection{Message: "Re-upload the selected ZIP before publishing."}
+			message := "Re-upload the selected ZIP before publishing."
+			if operation == publicationOperationRestart {
+				message = "Re-upload the published ZIP before restarting."
+			}
+			return publicationIntent{}, publicationSelection{Message: message}
 		}
 		return publicationIntent{}, err
 	}
-	intent.receipt = publicationReceipt{RequestID: rand.Text(), Operation: "publish", TargetVersion: rand.Text(), Status: publicationPending}
+	if operation == publicationOperationPublish {
+		pack.Version = rand.Text()
+	}
+	intent := publicationIntent{
+		key: revisionKey{namespace, pack.RevisionID}, digest: pack.Digest, settings: effectivePublicationSettings(app),
+		receipt: publicationReceipt{RequestID: rand.Text(), Operation: operation, TargetVersion: pack.Version, Status: publicationPending},
+	}
 	if _, err := tx.ExecContext(attempt, `INSERT INTO cloud_publication_requests
 		(namespace, request_id, target_version, operation, actor, revision_id, digest) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		namespace, intent.receipt.RequestID, intent.receipt.TargetVersion, intent.receipt.Operation, actor, selected,
+		namespace, intent.receipt.RequestID, intent.receipt.TargetVersion, intent.receipt.Operation, actor, pack.RevisionID,
 		hex.EncodeToString(intent.digest[:])); err != nil {
 		return publicationIntent{}, err
 	}
@@ -196,6 +214,31 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 		}
 	}
 	return intent, nil
+}
+
+func selectPublicationPack(ctx context.Context, query stagingQuery, app Application, selected string) (ConfirmedPublication, error) {
+	if app.CurrentStagedRevision == nil {
+		return ConfirmedPublication{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
+	}
+	if staged := *app.CurrentStagedRevision; staged != selected {
+		return ConfirmedPublication{}, publicationSelection{
+			Code: "stale_selection", SelectedRevisionID: selected, CurrentStagedRevisionID: staged,
+			Message: fmt.Sprintf("Selected revision %q differs from the current staged revision %q.", selected, staged),
+		}
+	}
+	if app.CurrentPublicationRequestID != nil {
+		current, err := currentConfirmedPublication(ctx, query, app.Namespace)
+		if err != nil {
+			return ConfirmedPublication{}, err
+		}
+		if current.RevisionID == selected {
+			return ConfirmedPublication{}, publicationSelection{Code: "already_published", Message: "This revision is already published."}
+		}
+	}
+	var digest storedDigest
+	err := query.QueryRowContext(ctx, `SELECT digest FROM cloud_staged_revisions
+		WHERE namespace = $1 AND revision_id = $2`, app.Namespace, selected).Scan(&digest)
+	return ConfirmedPublication{RevisionID: selected, Digest: [sha256.Size]byte(digest)}, err
 }
 
 func (store postgresPublicationStore) resolveAdmission(ctx context.Context, intent publicationIntent) error {
@@ -233,17 +276,42 @@ func (store postgresPublicationStore) readReceipt(ctx context.Context, namespace
 	return readPublicationReceipt(ctx, store.db, namespace, id)
 }
 
+const publicationReceiptColumns = `request_id, operation, target_version, status, diagnostic, confirmed_at, failure_status`
+
 func readPublicationReceipt(ctx context.Context, query stagingQuery, namespace, id string) (publicationReceipt, error) {
 	// Invalid PostgreSQL text cannot name a durable request.
 	if strings.ContainsRune(id, 0) || !utf8.ValidString(id) {
 		return publicationReceipt{}, sql.ErrNoRows
 	}
+	return scanPublicationReceipt(query.QueryRowContext(ctx, `SELECT `+publicationReceiptColumns+`
+		FROM cloud_publication_requests WHERE namespace = $1 AND request_id = $2`, namespace, id))
+}
+
+func (store postgresPublicationStore) latestReceipt(ctx context.Context, namespace string) (publicationReceipt, error) {
+	return scanPublicationReceipt(store.db.QueryRowContext(ctx, `SELECT `+publicationReceiptColumns+`
+		FROM cloud_publication_requests WHERE namespace = $1 ORDER BY acceptance_order DESC LIMIT 1`, namespace))
+}
+
+type publicationConfirmation struct {
+	Operation   string    `json:"operation"`
+	ConfirmedAt time.Time `json:"confirmedAt"`
+}
+
+func (store postgresPublicationStore) lastConfirmation(ctx context.Context, namespace string) (publicationConfirmation, error) {
+	var confirmation publicationConfirmation
+	err := store.db.QueryRowContext(ctx, `SELECT operation, confirmed_at FROM cloud_publication_requests
+		WHERE namespace = $1 AND confirmed_at IS NOT NULL ORDER BY confirmed_at DESC, acceptance_order DESC LIMIT 1`, namespace).
+		Scan(&confirmation.Operation, &confirmation.ConfirmedAt)
+	return confirmation, err
+}
+
+func scanPublicationReceipt(row *sql.Row) (publicationReceipt, error) {
 	var receipt publicationReceipt
 	var diagnostic []byte
 	var failureStatus sql.NullInt64
-	err := query.QueryRowContext(ctx, `SELECT request_id, operation, target_version, status, diagnostic, confirmed_at, failure_status
-		FROM cloud_publication_requests WHERE namespace = $1 AND request_id = $2`, namespace, id).
-		Scan(&receipt.RequestID, &receipt.Operation, &receipt.TargetVersion, &receipt.Status, &diagnostic, &receipt.ConfirmedAt, &failureStatus)
+	if err := row.Scan(&receipt.RequestID, &receipt.Operation, &receipt.TargetVersion, &receipt.Status, &diagnostic, &receipt.ConfirmedAt, &failureStatus); err != nil {
+		return publicationReceipt{}, err
+	}
 	switch receipt.Status {
 	case publicationFailed:
 		message := string(diagnostic)
@@ -252,7 +320,26 @@ func readPublicationReceipt(ctx context.Context, query stagingQuery, namespace, 
 	case publicationUnconfirmed:
 		receipt = receipt.asUnconfirmed()
 	}
-	return receipt, err
+	return receipt, nil
+}
+
+func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent, dispatch publicationDispatch) error {
+	result, err := store.db.ExecContext(ctx, `UPDATE cloud_publication_requests
+		SET pod_uid = $3, instance_id = $4, pre_restart_generation_id = $5, pre_restart_namespace_absent = $6
+		WHERE namespace = $1 AND request_id = $2 AND status = 'pending' AND pod_uid IS NULL`,
+		intent.key.namespace, intent.receipt.RequestID, dispatch.identity.PodUID, dispatch.identity.InstanceID,
+		dispatch.preRestartGeneration, dispatch.preRestartAbsent)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("publication receipt has no pending dispatch to record")
+	}
+	return nil
 }
 
 func (store postgresPublicationStore) record(ctx context.Context, intent publicationIntent, outcome publicationOutcome) (publicationReceipt, error) {
@@ -278,11 +365,10 @@ func (store postgresPublicationStore) record(ctx context.Context, intent publica
 		failure, diagnostic = outcome.failureCode, []byte(outcome.message)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE cloud_publication_requests
-		SET status = $3, pod_uid = NULLIF($4,''), instance_id = NULLIF($5,''),
-		confirmed_at = $6, failure_status = $7, diagnostic = $8
+		SET status = $3, confirmed_at = $4, failure_status = $5, diagnostic = $6
 		WHERE namespace = $1 AND request_id = $2
 		AND (status = 'pending' OR (status = 'unconfirmed' AND $3 = 'succeeded'))`,
-		namespace, id, outcome.status, outcome.identity.PodUID, outcome.identity.InstanceID, confirmation, failure, diagnostic)
+		namespace, id, outcome.status, confirmation, failure, diagnostic)
 	if err != nil {
 		return publicationReceipt{}, err
 	}
@@ -291,8 +377,12 @@ func (store postgresPublicationStore) record(ctx context.Context, intent publica
 		return publicationReceipt{}, err
 	}
 	if count == 1 && outcome.status == publicationSucceeded {
-		if _, err := tx.ExecContext(ctx, `UPDATE cloud_applications a SET current_publication = p.target_version
-			FROM cloud_publication_requests p WHERE a.namespace = $1 AND p.namespace = a.namespace AND p.request_id = $2
+		if _, err := tx.ExecContext(ctx, `UPDATE cloud_applications a SET current_publication_request_id = origin.request_id
+			FROM cloud_publication_requests p JOIN cloud_publication_requests origin
+			ON origin.namespace = p.namespace AND origin.target_version = p.target_version
+				AND origin.revision_id = p.revision_id AND origin.digest = p.digest
+				AND origin.operation = 'publish' AND origin.status = 'succeeded'
+			WHERE a.namespace = $1 AND p.namespace = a.namespace AND p.request_id = $2
 			AND NOT EXISTS (SELECT 1 FROM cloud_publication_requests newer
 				WHERE newer.namespace = p.namespace AND newer.acceptance_order > p.acceptance_order)`, namespace, id); err != nil {
 			return publicationReceipt{}, err

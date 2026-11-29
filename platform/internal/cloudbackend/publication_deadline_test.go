@@ -30,12 +30,12 @@ func TestPublishOutboundDeadline(t *testing.T) {
 		httpStatus    int
 		status        publicationStatus
 	}{
-		{"slow validate and 25-second Install headers", 11 * time.Second, "complete", 25 * time.Second, "ack", 200, publicationSucceeded},
+		{"slow validate and 25-second Publish headers", 11 * time.Second, "complete", 25 * time.Second, "ack", 200, publicationSucceeded},
 		{"silent Validate", 30 * time.Second, "silent", 0, "", 503, publicationFailed},
 		{"incomplete Validate", 30 * time.Second, "incomplete", 0, "", 503, publicationFailed},
-		{"Install connection refused before sending", 0, "complete", 0, "unsent", 503, publicationFailed},
-		{"Install loses reply at four seconds", 0, "complete", 4 * time.Second, "drop", 202, publicationUnconfirmed},
-		{"Install silent through outbound deadline", 0, "complete", 30 * time.Second, "silent", 202, publicationUnconfirmed},
+		{"Publish connection refused before sending", 0, "complete", 0, "unsent", 503, publicationFailed},
+		{"Publish loses reply at four seconds", 0, "complete", 4 * time.Second, "drop", 202, publicationUnconfirmed},
+		{"Publish silent through outbound deadline", 0, "complete", 30 * time.Second, "silent", 202, publicationUnconfirmed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := isolate(t, fmt.Sprintf("pub_deadline_%d", index))
@@ -149,20 +149,20 @@ func TestPublishOutboundDeadline(t *testing.T) {
 			checkWallClock(t, "Publish", elapsed, expected)
 			if tc.installMode == "" {
 				if installs.Load() != 0 || receipt.Message == nil || *receipt.Message != "Fresh validation was unavailable. Retry Publish." {
-					t.Fatalf("timed out Validate Install calls %d, receipt %+v", installs.Load(), receipt)
+					t.Fatalf("timed out Validate Publish calls %d, receipt %+v", installs.Load(), receipt)
 				}
 				return
 			}
 			if tc.installMode == "unsent" {
-				const want = "Could not connect to the execution engine. No Install request was sent."
+				const want = "Could not connect to the execution engine. No Publish request was sent."
 				if installs.Load() != 0 || receipt.Message == nil || *receipt.Message != want ||
 					lookedUp.Message == nil || *lookedUp.Message != want {
-					t.Fatalf("unsent Install calls %d, POST receipt %+v, GET receipt %+v", installs.Load(), receipt, lookedUp)
+					t.Fatalf("unsent Publish calls %d, POST receipt %+v, GET receipt %+v", installs.Load(), receipt, lookedUp)
 				}
 				return
 			}
 			if installs.Load() != 1 {
-				t.Fatalf("Install calls = %d", installs.Load())
+				t.Fatalf("Publish calls = %d", installs.Load())
 			}
 			installedAt := <-dispatched
 			if tc.status == publicationUnconfirmed {
@@ -170,7 +170,7 @@ func TestPublishOutboundDeadline(t *testing.T) {
 				case at := <-refreshed:
 					checkWallClock(t, "first original-identity refresh", at.Sub(installedAt), tc.installDelay)
 				case <-time.After(time.Second):
-					t.Fatal("unconfirmed Install did not request an immediate refresh")
+					t.Fatal("unconfirmed Publish did not request an immediate refresh")
 				}
 			}
 			if tc.installMode == "drop" {
@@ -197,10 +197,10 @@ func TestPublishOutboundDeadline(t *testing.T) {
 				})
 				if confirmed.RequestID != receipt.RequestID || confirmed.TargetVersion != receipt.TargetVersion ||
 					confirmed.ConfirmedAt == nil || installs.Load() != 1 {
-					t.Fatalf("late confirmation = %+v, Install calls %d", confirmed, installs.Load())
+					t.Fatalf("late confirmation = %+v, Publish calls %d", confirmed, installs.Load())
 				}
 				publicationCall(ctx, http.MethodGet, base, namespace, bearer, queuedID).receipt(t, 200, publicationPending)
-				assertCount(t, staging.db, "SELECT count(*) FROM cloud_applications WHERE current_publication IS NOT NULL", 0)
+				assertCount(t, staging.db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id IS NOT NULL", 0)
 			}
 		})
 	}

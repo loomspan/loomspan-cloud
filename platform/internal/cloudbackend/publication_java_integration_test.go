@@ -82,12 +82,12 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 				return matchesJavaPublication(row, namespace, confirmed.Version)
 			})
 	})
-	eventually(t, "two Java Validate exchanges and exactly one Install", func() bool {
-		return javaValidateCalls(logDir) == 2 && javaInstallCalls(logDir) == 1
+	eventually(t, "two Java Validate exchanges and exactly one Publish", func() bool {
+		return javaValidateCalls(logDir) == 2 && javaPublishCalls(logDir) == 1
 	})
 	publicationCall(ctx, http.MethodPost, base, namespace, bearer, stage.RevisionID).
 		want(t, 200, "already_published", "This revision is already published.")
-	if javaValidateCalls(logDir) != 2 || javaInstallCalls(logDir) != 1 {
+	if javaValidateCalls(logDir) != 2 || javaPublishCalls(logDir) != 1 {
 		t.Fatal("no-op called Java")
 	}
 	t.Logf("confirmed %s version %s for request %s and retained original ZIP SHA-256 %x", namespace,
@@ -99,7 +99,7 @@ func matchesJavaPublication(row applicationclient.NamespacePublication, namespac
 		row.TracePersistencePolicy == "ONERROR"
 }
 
-func javaInstallCalls(dir string) int {
+func javaPublishCalls(dir string) int {
 	logs, _ := filepath.Glob(filepath.Join(dir, "access_log*"))
 	count := 0
 	for _, name := range logs {

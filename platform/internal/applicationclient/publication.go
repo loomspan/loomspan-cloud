@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-// PublicationDeadline applies independently to each outbound Validate and Install exchange.
+// PublicationDeadline applies independently to each outbound Validate and Publish exchange.
 const PublicationDeadline = 30 * time.Second
 
 const maxValidationReportBytes = 16 << 20
@@ -147,42 +147,42 @@ func engineExchangeContext(ctx context.Context, deadline time.Duration) (context
 	return context.WithValue(requestCtx, engineExchangeContextKey{}, requestCtx), cancel
 }
 
-type InstallDisposition uint8
+type PublishDisposition uint8
 
 const (
-	InstallUnsent InstallDisposition = iota
-	InstallAcknowledged
-	InstallRejected
-	InstallAmbiguous
+	PublishUnsent PublishDisposition = iota
+	PublishAcknowledged
+	PublishRejected
+	PublishAmbiguous
 )
 
-type InstallResult struct {
-	Disposition InstallDisposition
+type PublishResult struct {
+	Disposition PublishDisposition
 	Status      int
 	Message     string
 	ObservedAt  time.Time
 }
 
-type installMetadata struct {
+type publishMetadata struct {
 	Namespace          string            `json:"namespace"`
 	PublicationVersion string            `json:"publicationVersion"`
 	RuntimeSettings    RuntimeSettings   `json:"runtimeSettings"`
 	VariableValues     map[string]string `json:"variableValues"`
 }
 
-// Install sends exactly one request on a fresh authenticated connection.
-func (client *Client) Install(ctx context.Context, namespace, version string, data []byte,
+// Publish sends exactly one request on a fresh authenticated connection.
+func (client *Client) Publish(ctx context.Context, namespace, version string, data []byte,
 	settings RuntimeSettings, values map[string]string,
-) InstallResult {
+) PublishResult {
 	if client.publicationHTTP == nil {
-		return InstallResult{Disposition: InstallUnsent}
+		return PublishResult{Disposition: PublishUnsent}
 	}
 	if values == nil {
 		values = map[string]string{}
 	}
-	payload, contentType, err := publicationBody(data, installMetadata{namespace, version, settings, values})
+	payload, contentType, err := publicationBody(data, publishMetadata{namespace, version, settings, values})
 	if err != nil {
-		return InstallResult{Disposition: InstallUnsent}
+		return PublishResult{Disposition: PublishUnsent}
 	}
 	transport := singleUseEngineTransport(client.transport)
 	defer transport.CloseIdleConnections()
@@ -194,29 +194,29 @@ func (client *Client) Install(ctx context.Context, namespace, version string, da
 	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(requestCtx, trace), http.MethodPost,
 		client.address.String()+"/internal/v1/publish", payload)
 	if err != nil {
-		return InstallResult{Disposition: InstallUnsent}
+		return PublishResult{Disposition: PublishUnsent}
 	}
 	request.GetBody = nil
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", "text/plain")
 	httpClient := &http.Client{Transport: transport, CheckRedirect: client.publicationHTTP.CheckRedirect}
-	ambiguous := func() InstallResult {
+	ambiguous := func() PublishResult {
 		observedAt := time.Now()
 		if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
 			observedAt, _ = requestCtx.Deadline()
 		}
-		return InstallResult{Disposition: InstallAmbiguous, ObservedAt: observedAt}
+		return PublishResult{Disposition: PublishAmbiguous, ObservedAt: observedAt}
 	}
 	response, err := httpClient.Do(request)
 	if err != nil {
 		if !handedOff.Load() {
-			return InstallResult{Disposition: InstallUnsent}
+			return PublishResult{Disposition: PublishUnsent}
 		}
 		return ambiguous()
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNoContent {
-		return InstallResult{Disposition: InstallAcknowledged, ObservedAt: time.Now()}
+		return PublishResult{Disposition: PublishAcknowledged, ObservedAt: time.Now()}
 	}
 	mediaType, parameters, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	charset := parameters["charset"]
@@ -229,7 +229,7 @@ func (client *Client) Install(ctx context.Context, namespace, version string, da
 	if err != nil || !utf8.Valid(data) {
 		return ambiguous()
 	}
-	return InstallResult{Disposition: InstallRejected, Status: response.StatusCode, Message: string(data)}
+	return PublishResult{Disposition: PublishRejected, Status: response.StatusCode, Message: string(data)}
 }
 
 func publicationBody(data []byte, metadata any) (*bytes.Buffer, string, error) {

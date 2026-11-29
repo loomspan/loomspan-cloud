@@ -54,7 +54,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, stageNamespace)
-		if err != nil || app.CurrentPublication != nil || app.CurrentStagedRevision != nil {
+		if err != nil || app.CurrentPublicationRequestID != nil || app.CurrentStagedRevision != nil {
 			t.Fatalf("upgraded application = %+v, %v", app, err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id = 3 AND is_applied", 1)
@@ -157,7 +157,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			revisionA.CheckedAt != nil || currentStage(t, db, namespace) != keyA.id || engineCalls.Load() != 0 {
 			t.Fatalf("offline durable revision = %+v, %v", revisionA, err)
 		}
-		seedConfirmedPublication(t, db, namespace, keyA.id, "serving")
+		servingRequest := seedConfirmedPublication(t, db, namespace, keyA.id, "serving")
 		retained, err := (packStore{root}).read(namespace, revisionA.Digest)
 		if err != nil || !bytes.Equal(retained, packA) {
 			t.Fatalf("selected verified ZIP read differs from original: %v", err)
@@ -242,7 +242,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal("saved completed valid report dispatched again")
 		}
 		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
-		if err != nil || app.CurrentPublication == nil || *app.CurrentPublication != "serving" {
+		if err != nil || app.CurrentPublicationRequestID == nil || *app.CurrentPublicationRequestID != servingRequest {
 			t.Fatal("Stage changed the publication pointer")
 		}
 

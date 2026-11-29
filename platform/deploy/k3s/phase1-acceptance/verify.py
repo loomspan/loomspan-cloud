@@ -586,9 +586,9 @@ def walkthrough(fixture):
     request_id, version = receipt["requestId"], receipt["targetVersion"]
     assert receipt["confirmedAt"] and expect(client.request(prefix + "/requests/" + request_id), 200) == receipt
     durable = json.loads(fixture.sql(f"""
-SELECT json_build_object('version', a.current_publication, 'revision', p.revision_id, 'digest', p.digest, 'request', p.request_id,
+SELECT json_build_object('version', p.target_version, 'revision', p.revision_id, 'digest', p.digest, 'request', p.request_id,
                          'podUid', p.pod_uid, 'instanceId', p.instance_id, 'tracePolicy', a.trace_persistence)::text
-FROM cloud_applications a JOIN cloud_publication_requests p ON p.namespace=a.namespace AND p.target_version=a.current_publication
+FROM cloud_applications a JOIN cloud_publication_requests p ON p.namespace=a.namespace AND p.request_id=a.current_publication_request_id
 WHERE a.namespace='{namespace}' AND p.status='succeeded'
 """))
     assert {key: durable[key] for key in ("version", "revision", "digest", "request", "tracePolicy")} == {
@@ -677,7 +677,7 @@ WHERE a.namespace='{namespace}' AND p.status='succeeded'
     assert after == checksum
     expect(call(hello), 503, **offline)
     assert started() == [] and fixture.sql(
-        f"SELECT current_publication FROM cloud_applications WHERE namespace='{namespace}'") == version
+        f"SELECT current_publication_request_id FROM cloud_applications WHERE namespace='{namespace}'") == request_id
     emit("trace", sessionId=fail["sessionId"], path=path.removeprefix(TRACE_ROOT + "/"),
          sha256=checksum, terminal="TRACE_COMPLETED", oldUid=durable["podUid"], newUid=replacement,
          offlineStatus=503, newJavaCalls=0, mountedAt=[MANAGEMENT, ENGINE])

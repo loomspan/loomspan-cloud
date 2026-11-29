@@ -63,7 +63,28 @@ func (store packStore) openNamespace(namespace string, create bool) (*os.Root, *
 	return packs, app, nil
 }
 
-// read opens the verified content-addressed ZIP while the application row lock protects it.
+// retained checks the selected ZIP's metadata while the application row is locked.
+func (store packStore) retained(namespace string, digest [sha256.Size]byte) error {
+	packs, app, err := store.openNamespace(namespace, false)
+	if err != nil {
+		return err
+	}
+	defer packs.Close()
+	defer app.Close()
+	info, err := app.Lstat(packFilename(digest))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.Join(errPackMissing, err)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("stored pack must be a regular file")
+	}
+	return nil
+}
+
+// read opens and verifies a ZIP protected by an accepted receipt.
 func (store packStore) read(namespace string, digest [sha256.Size]byte) ([]byte, error) {
 	packs, app, err := store.openNamespace(namespace, false)
 	if err != nil {

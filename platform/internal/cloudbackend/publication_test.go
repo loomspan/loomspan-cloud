@@ -84,15 +84,15 @@ func memoryPublicationOps(t *testing.T, refresh func(context.Context, EngineIden
 
 var originalPublicationEngine = EngineIdentity{PodUID: "original", InstanceID: jvmOne}
 
-func acknowledgedPublication() (publicationOutcome, applicationclient.InstallResult) {
+func acknowledgedPublication() (publicationOutcome, applicationclient.PublishResult) {
 	at := time.Now()
 	return publicationOutcome{status: publicationSucceeded, confirmedAt: at, identity: originalPublicationEngine},
-		applicationclient.InstallResult{Disposition: applicationclient.InstallAcknowledged, ObservedAt: at}
+		applicationclient.PublishResult{Disposition: applicationclient.PublishAcknowledged, ObservedAt: at}
 }
 
-func ambiguousPublication() (publicationOutcome, applicationclient.InstallResult) {
+func ambiguousPublication() (publicationOutcome, applicationclient.PublishResult) {
 	return publicationOutcome{identity: originalPublicationEngine},
-		applicationclient.InstallResult{Disposition: applicationclient.InstallAmbiguous, ObservedAt: time.Now()}
+		applicationclient.PublishResult{Disposition: applicationclient.PublishAmbiguous, ObservedAt: time.Now()}
 }
 
 func TestPublishQueueDeadline(t *testing.T) {
@@ -118,7 +118,7 @@ func TestPublishQueueDeadline(t *testing.T) {
 					at time.Duration
 				}
 				dispatched := make(chan dispatch, 5)
-				ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.InstallResult) {
+				ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 					id := intent.receipt.RequestID
 					dispatched <- dispatch{id, time.Since(start)}
 					switch id {
@@ -256,7 +256,7 @@ func TestPublishConfirmation(t *testing.T) {
 				})
 				failedB := make(chan time.Duration, 1)
 				aCalls := 0
-				ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.InstallResult) {
+				ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 					if intent.receipt.RequestID == "A" {
 						aCalls++
 						time.Sleep(tc.silence)
@@ -264,7 +264,7 @@ func TestPublishConfirmation(t *testing.T) {
 					}
 					failedB <- time.Since(start)
 					return publicationOutcome{status: publicationFailed, failureCode: 409, message: "fixture rejection"},
-						applicationclient.InstallResult{Disposition: applicationclient.InstallRejected}
+						applicationclient.PublishResult{Disposition: applicationclient.PublishRejected}
 				}
 				q, a, err := ops.submit(t.Context(), stageNamespace, "fixture", "A")
 				if err != nil {
@@ -314,7 +314,7 @@ func TestPublishConfirmationDeadlineWithDelayedProgress(t *testing.T) {
 		})
 		gate := make(chan struct{})
 		store.progressGate = gate
-		ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.InstallResult) {
+		ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 			return ambiguousPublication()
 		}
 		queue, attempt, err := ops.submit(t.Context(), stageNamespace, "fixture", "A")
@@ -366,7 +366,7 @@ func TestPublishConfirmationReleasesQueueBeforeDurableSuccess(t *testing.T) {
 		allowCommit := make(chan struct{})
 		store.firstSuccess = allowCommit
 		secondDispatch := make(chan time.Duration, 1)
-		ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.InstallResult) {
+		ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 			if intent.receipt.RequestID == "A" {
 				return ambiguousPublication()
 			}

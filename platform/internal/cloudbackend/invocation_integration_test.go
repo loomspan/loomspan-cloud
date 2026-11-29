@@ -161,7 +161,7 @@ func TestInvokePlacementIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	const durableVersion = "version-confirmed"
-	seedConfirmedPublication(t, db, namespace, staged.ID, durableVersion)
+	durableRequest := seedConfirmedPublication(t, db, namespace, staged.ID, durableVersion)
 	targetAvailable := func() bool { _, ok := backend.InvokeTarget(namespace); return ok }
 	eventually(t, "authenticated eligible namespace", func() bool { return streams.Load() == 1 && targetAvailable() })
 	invoke := func(bearer, app, body string) publishHTTPResult {
@@ -180,9 +180,9 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	}
 	stmt("UPDATE cloud_applications SET lifecycle_state='Active', requests_enabled=false WHERE namespace=$1", namespace)
 	call().want(t, 503, `"reason":"requests_disabled"`)
-	stmt("UPDATE cloud_applications SET requests_enabled=true, current_publication=NULL WHERE namespace=$1", namespace)
+	stmt("UPDATE cloud_applications SET requests_enabled=true, current_publication_request_id=NULL WHERE namespace=$1", namespace)
 	call().want(t, 409, `"reason":"not_yet_published"`)
-	stmt("UPDATE cloud_applications SET current_publication=$2 WHERE namespace=$1", namespace, durableVersion)
+	stmt("UPDATE cloud_applications SET current_publication_request_id=$2 WHERE namespace=$1", namespace, durableRequest)
 	denied := invoke(nonowner, namespace, input)
 	missing := invoke(nonowner, "u9-missing", input)
 	denied.want(t, 404)

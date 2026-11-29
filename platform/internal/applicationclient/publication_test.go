@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-func TestInstallPublicationWire(t *testing.T) {
+func TestEnginePublishWire(t *testing.T) {
 	const dns = "execution-engine.loomspan-engine.svc"
 	const managementURI = "spiffe://loomspan-cloud/management/backend"
 	const diagnostic = "  Échec\x00\r\n original\t\n"
@@ -47,7 +47,7 @@ func TestInstallPublicationWire(t *testing.T) {
 			r.TLS.ServerName != dns || len(r.TLS.PeerCertificates) == 0 ||
 			len(r.TLS.PeerCertificates[0].URIs) != 1 || r.TLS.PeerCertificates[0].URIs[0].String() != managementURI ||
 			r.Header.Get(APIKeyHeader) != "" {
-			t.Errorf("Install management boundary got %s %s %s SNI %q with %d certificates", r.Method, r.URL.Path, r.Proto,
+			t.Errorf("Publish management boundary got %s %s %s SNI %q with %d certificates", r.Method, r.URL.Path, r.Proto,
 				r.TLS.ServerName, len(r.TLS.PeerCertificates))
 		}
 		drop := func() {
@@ -75,13 +75,13 @@ func TestInstallPublicationWire(t *testing.T) {
 		defer file.Close()
 		data, err := io.ReadAll(file)
 		if err != nil || !bytes.Equal(pack, data) || header.Header.Get("Content-Type") != "application/zip" || header.Filename != "pack.zip" {
-			t.Errorf("Install changed ZIP bytes or part metadata: %v", err)
+			t.Errorf("Publish changed ZIP bytes or part metadata: %v", err)
 		}
-		var got installMetadata
+		var got publishMetadata
 		if err := json.Unmarshal([]byte(r.FormValue("metadata")), &got); err != nil ||
 			got.Namespace != "u1-sales" || got.PublicationVersion != "version" || got.RuntimeSettings != settings ||
 			got.VariableValues == nil || len(got.VariableValues) != 0 {
-			t.Errorf("Install metadata = %+v, %v", got, err)
+			t.Errorf("Publish metadata = %+v, %v", got, err)
 		}
 		switch mode.Load() {
 		case "ack":
@@ -139,39 +139,39 @@ func TestInstallPublicationWire(t *testing.T) {
 	client := clientAt(peer.URL, dns)
 	for _, tc := range []struct {
 		mode        string
-		disposition InstallDisposition
+		disposition PublishDisposition
 		status      int
 		message     string
 	}{
-		{"ack", InstallAcknowledged, 0, ""},
-		{"rejection", InstallRejected, 422, diagnostic},
-		{"empty rejection", InstallRejected, 403, ""},
-		{"drop", InstallAmbiguous, 0, ""},
-		{"partial upload", InstallAmbiguous, 0, ""},
-		{"partial diagnostic", InstallAmbiguous, 0, ""},
-		{"noncontract status", InstallAmbiguous, 0, ""},
-		{"noncontract body", InstallAmbiguous, 0, ""},
-		{"bad UTF-8", InstallAmbiguous, 0, ""},
-		{"redirect", InstallAmbiguous, 0, ""},
+		{"ack", PublishAcknowledged, 0, ""},
+		{"rejection", PublishRejected, 422, diagnostic},
+		{"empty rejection", PublishRejected, 403, ""},
+		{"drop", PublishAmbiguous, 0, ""},
+		{"partial upload", PublishAmbiguous, 0, ""},
+		{"partial diagnostic", PublishAmbiguous, 0, ""},
+		{"noncontract status", PublishAmbiguous, 0, ""},
+		{"noncontract body", PublishAmbiguous, 0, ""},
+		{"bad UTF-8", PublishAmbiguous, 0, ""},
+		{"redirect", PublishAmbiguous, 0, ""},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			mode.Store(tc.mode)
 			before := requests.Load()
-			got := client.Install(t.Context(), "u1-sales", "version", pack, settings, map[string]string{})
+			got := client.Publish(t.Context(), "u1-sales", "version", pack, settings, map[string]string{})
 			if got.Disposition != tc.disposition || got.Status != tc.status || got.Message != tc.message ||
 				requests.Load()-before != 1 || redirected.Load() != 0 {
-				t.Fatalf("Install = %+v, sends %d, redirect calls %d", got, requests.Load()-before, redirected.Load())
+				t.Fatalf("Publish = %+v, sends %d, redirect calls %d", got, requests.Load()-before, redirected.Load())
 			}
 		})
 	}
 	before := requests.Load()
 	untrusted := clientAt(peer.URL, "wrong.fixture.test")
-	if got := untrusted.Install(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != InstallUnsent || requests.Load() != before {
-		t.Fatalf("unverified SNI connected or dispatched Install: %+v", got)
+	if got := untrusted.Publish(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != PublishUnsent || requests.Load() != before {
+		t.Fatalf("unverified SNI connected or dispatched Publish: %+v", got)
 	}
 	peer.Close()
-	if got := client.Install(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != InstallUnsent || requests.Load() != before {
-		t.Fatalf("refused connection dispatched Install: %+v", got)
+	if got := client.Publish(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != PublishUnsent || requests.Load() != before {
+		t.Fatalf("refused connection dispatched Publish: %+v", got)
 	}
 }
 

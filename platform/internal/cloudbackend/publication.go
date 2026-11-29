@@ -27,7 +27,7 @@ type publicationOperations struct {
 	store     publicationStore
 	placement func() (EngineTarget, bool, bool)
 	refresh   func(context.Context, EngineIdentity) (applicationclient.Instance, error)
-	exchange  func(publicationIntent) (publicationOutcome, applicationclient.InstallResult)
+	exchange  func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
 	logger    *slog.Logger
 
 	mu      sync.Mutex
@@ -65,7 +65,7 @@ func newPublicationOperations(ctx context.Context, store publicationStore,
 		ctx: ctx, store: store, placement: placement, refresh: refresh, logger: logger,
 		queues: make(map[string]*publicationQueue),
 	}
-	ops.exchange = ops.install
+	ops.exchange = ops.dispatchPublish
 	return ops
 }
 
@@ -282,11 +282,11 @@ func (ops *publicationOperations) run(namespace string, queue *publicationQueue)
 }
 
 func (ops *publicationOperations) execute(queue *publicationQueue, attempt *publicationAttempt) time.Time {
-	outcome, install := ops.exchange(attempt.intent)
-	switch install.Disposition {
-	case applicationclient.InstallAmbiguous:
-		return ops.hold(queue, attempt, outcome.identity, install.ObservedAt)
-	case applicationclient.InstallAcknowledged:
+	outcome, exchange := ops.exchange(attempt.intent)
+	switch exchange.Disposition {
+	case applicationclient.PublishAmbiguous:
+		return ops.hold(queue, attempt, outcome.identity, exchange.ObservedAt)
+	case applicationclient.PublishAcknowledged:
 		// Routing observes a new snapshot independently of receipt delivery.
 		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.identity) })
 	}
@@ -294,13 +294,13 @@ func (ops *publicationOperations) execute(queue *publicationQueue, attempt *publ
 	return publicationRelease(attempt, time.Time{})
 }
 
-func (ops *publicationOperations) install(intent publicationIntent) (publicationOutcome, applicationclient.InstallResult) {
-	fail := func(code int, message string) (publicationOutcome, applicationclient.InstallResult) {
-		return publicationOutcome{status: publicationFailed, failureCode: code, message: message}, applicationclient.InstallResult{}
+func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+	fail := func(code int, message string) (publicationOutcome, applicationclient.PublishResult) {
+		return publicationOutcome{status: publicationFailed, failureCode: code, message: message}, applicationclient.PublishResult{}
 	}
-	noPlacement := func(shutdown bool) (publicationOutcome, applicationclient.InstallResult) {
+	noPlacement := func(shutdown bool) (publicationOutcome, applicationclient.PublishResult) {
 		if shutdown {
-			return fail(http.StatusServiceUnavailable, "An execution engine pod is shutting down. No Install request was sent. Retry when the engine is available.")
+			return fail(http.StatusServiceUnavailable, "An execution engine pod is shutting down. No Publish request was sent. Retry when the engine is available.")
 		}
 		return fail(http.StatusServiceUnavailable, "No current authenticated snapshot from an eligible execution engine is available.")
 	}
@@ -331,20 +331,34 @@ func (ops *publicationOperations) install(intent publicationIntent) (publication
 	if !admitted {
 		return noPlacement(shutdown)
 	}
-	result := target.Client.Install(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
+	markerCtx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
+	err = ops.store.recordDispatch(markerCtx, intent, publicationDispatch{identity: target.Identity})
+	cancel()
+	if err != nil {
+		ops.logger.Warn("Could not record publication dispatch", "reason", databaseReason(err))
+		return fail(http.StatusServiceUnavailable, "Could not record publication dispatch. No Publish request was sent.")
+	}
+	current, admitted, shutdown := ops.placement()
+	if !admitted {
+		return noPlacement(shutdown)
+	}
+	if current.Identity != target.Identity {
+		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
+	}
+	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
 	outcome := publicationOutcome{identity: target.Identity}
 	switch result.Disposition {
-	case applicationclient.InstallAcknowledged:
+	case applicationclient.PublishAcknowledged:
 		outcome.status = publicationSucceeded
 		outcome.confirmedAt = result.ObservedAt
-	case applicationclient.InstallRejected:
+	case applicationclient.PublishRejected:
 		outcome.status = publicationFailed
 		outcome.failureCode = result.Status
 		outcome.message = result.Message
-	case applicationclient.InstallUnsent:
+	case applicationclient.PublishUnsent:
 		outcome.status = publicationFailed
 		outcome.failureCode = http.StatusServiceUnavailable
-		outcome.message = "Could not connect to the execution engine. No Install request was sent."
+		outcome.message = "Could not connect to the execution engine. No Publish request was sent."
 	}
 	return outcome, result
 }

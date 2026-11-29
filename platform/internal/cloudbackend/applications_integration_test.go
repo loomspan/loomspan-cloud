@@ -65,7 +65,7 @@ func TestPostgresOwnerApplicationsIntegration(t *testing.T) {
 	assertDefaults := func(app Application) {
 		t.Helper()
 		if app.OwnerID < 1 || app.State != ApplicationActive || !app.RequestsEnabled ||
-			app.CurrentPublication != nil || app.ExecutionViewsEnabled || app.TracePersistence != "ONERROR" || app.CreatedAt.IsZero() {
+			app.CurrentPublicationRequestID != nil || app.ExecutionViewsEnabled || app.TracePersistence != "ONERROR" || app.CreatedAt.IsZero() {
 			t.Fatalf("unexpected creation defaults: %+v", app)
 		}
 	}
@@ -193,11 +193,11 @@ func TestPostgresOwnerApplicationsIntegration(t *testing.T) {
 	}
 	seeded := time.Unix(1_600_000_000, 0).UTC()
 	exec("INSERT INTO cloud_staged_revisions (namespace, revision_id, digest, format_version, staged_by) VALUES ($1,'fixture-revision',repeat('a',64),1,$2)", namespace, testissuer.OwnerEmail)
-	seedConfirmedPublication(t, state.DB, namespace, "fixture-revision", "fixture-version")
+	requestID := seedConfirmedPublication(t, state.DB, namespace, "fixture-revision", "fixture-version")
 	exec(`UPDATE cloud_applications SET created_at=$2, requests_enabled=false,
 		execution_views_enabled=true, trace_persistence='ALWAYS' WHERE namespace=$1`, namespace, seeded)
 	before := owned(owner, namespace, CallerPermission)
-	if !before.CreatedAt.Equal(seeded) || before.RequestsEnabled || before.CurrentPublication == nil || *before.CurrentPublication != "fixture-version" ||
+	if !before.CreatedAt.Equal(seeded) || before.RequestsEnabled || before.CurrentPublicationRequestID == nil || *before.CurrentPublicationRequestID != requestID ||
 		!before.ExecutionViewsEnabled || before.TracePersistence != "ALWAYS" {
 		t.Fatalf("fixture settings were not stored: %+v", before)
 	}
