@@ -23,15 +23,15 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.5
-          cache-dependency-path: loomspan-console/go.sum
+          cache-dependency-path: platform/go.sum
       - name: Materialize pinned Framework inputs
         shell: bash
-        working-directory: loomspan-console
+        working-directory: platform
         env:
           FRAMEWORK_READ_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEWORK_READ_TOKEN || '' }}
         run: bash ../.github/scripts/materialize-framework-inputs.sh
       - name: Race-test changed skill and evaluation tooling
-        working-directory: loomspan-console
+        working-directory: platform
         run: go test -race ./internal/agentskills ./internal/agenteval ./internal/buildtool
 
   agent-skill:
@@ -47,7 +47,7 @@ jobs:
       - name: Install pinned uv
         run: python -m pip install uv==0.11.7
       - name: Validate canonical Agent Skills with pinned official reference
-        working-directory: loomspan-console
+        working-directory: platform
         run: |
           uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-console
 
@@ -74,18 +74,18 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.5
-          cache-dependency-path: loomspan-console/go.sum
+          cache-dependency-path: platform/go.sum
       - name: Materialize pinned Framework inputs
         shell: bash
-        working-directory: loomspan-console
+        working-directory: platform
         env:
           FRAMEWORK_READ_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEWORK_READ_TOKEN || '' }}
         run: bash ../.github/scripts/materialize-framework-inputs.sh
       - name: Verify native MCP credential and lifecycle behavior
-        working-directory: loomspan-console
+        working-directory: platform
         run: go test ./internal/mcpcredential ./internal/mcpadapter ./internal/console ./internal/webhost
       - name: Verify native skill validation and release tooling
-        working-directory: loomspan-console
+        working-directory: platform
         run: go test ./internal/agentskills ./internal/buildtool
 
   mcp-conformance:
@@ -98,16 +98,16 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.5
-          cache-dependency-path: loomspan-console/go.sum
+          cache-dependency-path: platform/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.18.0
           cache: npm
-          cache-dependency-path: loomspan-console/mcp-conformance/package-lock.json
+          cache-dependency-path: platform/mcp-conformance/package-lock.json
       - name: Pin npm
         run: npm install --global npm@12.0.2
       - name: Run pinned MCP conformance
-        working-directory: loomspan-console
+        working-directory: platform
         run: go run ./internal/buildtool mcp-conformance
 
   verify:
@@ -120,31 +120,31 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.5
-          cache-dependency-path: loomspan-console/go.sum
+          cache-dependency-path: platform/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24.18.0
           cache: npm
-          cache-dependency-path: loomspan-console/web/package-lock.json
+          cache-dependency-path: platform/web/package-lock.json
       - name: Pin npm
         run: npm install --global npm@12.0.2
       - name: Materialize pinned Framework inputs
         shell: bash
-        working-directory: loomspan-console
+        working-directory: platform
         env:
           FRAMEWORK_READ_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEWORK_READ_TOKEN || '' }}
         run: bash ../.github/scripts/materialize-framework-inputs.sh
       - name: Verify and build Console
-        working-directory: loomspan-console
+        working-directory: platform
         run: go run ./internal/buildtool build
       - name: Build Full Cloud composition
-        working-directory: loomspan-console
+        working-directory: platform
         run: go run ./internal/buildtool build-cloud
       - name: Install Chromium
-        working-directory: loomspan-console/web
+        working-directory: platform/web
         run: npx playwright install --with-deps chromium
       - name: Run browser E2E
-        working-directory: loomspan-console
+        working-directory: platform
         run: npm --prefix web run test:e2e
       - name: Upload failing Playwright evidence
         if: failure()
@@ -152,7 +152,7 @@ jobs:
         with:
           name: console-playwright-failure
           path: |
-            loomspan-console/web/test-results
-            loomspan-console/web/playwright-report
+            platform/web/test-results
+            platform/web/playwright-report
           if-no-files-found: ignore
           retention-days: 7

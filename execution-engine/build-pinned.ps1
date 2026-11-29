@@ -6,8 +6,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path -LiteralPath $FrameworkSource).Path
-$console = Join-Path $PSScriptRoot '../loomspan-console'
-$lock = Get-Content -Raw -LiteralPath (Join-Path $console 'framework-inputs.lock') | ConvertFrom-Json
+$platform = Join-Path $PSScriptRoot '../platform'
+$lock = Get-Content -Raw -LiteralPath (Join-Path $platform 'framework-inputs.lock') | ConvertFrom-Json
 if ($lock.commit -cnotmatch '^[a-f0-9]{40}$') { throw 'The Framework lock must identify a full Git commit.' }
 $build = [IO.Directory]::CreateTempSubdirectory('loomspan-engine-build-').FullName
 $framework = Join-Path $build 'framework'
@@ -34,11 +34,11 @@ try {
     if ($version -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]+$' -or $pom.project.artifactId -cne 'loomspan-spring-boot-starter') {
         throw 'The locked Framework root POM must declare the starter and a literal version.'
     }
-    Push-Location -LiteralPath $console
+    Push-Location -LiteralPath $platform
     try {
         Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'materialize', '--source', $source)
-        $consoleVersion = Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'version')
-        if ($consoleVersion -cne $version) { throw 'Console and the pinned Framework POM disagree on the release version.' }
+        $platformVersion = Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'version')
+        if ($platformVersion -cne $version) { throw 'Console and the pinned Framework POM disagree on the release version.' }
     } finally { Pop-Location }
 
     Invoke-Checked pwsh @('-NoProfile', '-File', (Join-Path $framework 'ai/scripts/install-jslt.ps1'),
