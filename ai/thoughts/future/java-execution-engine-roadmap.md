@@ -1,6 +1,6 @@
 # Java execution engine roadmap
 
-The [execution-engine subproject](../../../execution-engine/pom.xml) embeds Loomspan Framework in a Spring Boot application. Start with one disposable engine in K3s. An engine can serve multiple applications, each installed in its own private Framework namespace with Cloud-vetted extensions. The [platform roadmap](roadmap.md#cloud-managed-engine-lifecycle) describes where Cloud stores publications and how Go decides which engine should serve an application.
+The [execution-engine subproject](../../../execution-engine/pom.xml) embeds Loomspan Framework in a Spring Boot application. Start with one disposable engine in K3s. An engine can serve multiple applications, each published in its own private Framework namespace with Cloud-vetted extensions. The [platform roadmap](roadmap.md#cloud-managed-engine-lifecycle) describes where Cloud stores publications and how Go decides which engine should serve an application.
 
 ## Build and run
 
@@ -24,7 +24,7 @@ Framework validates the skill definitions, their references, and the composed ex
 
 ### Startup and readiness
 
-Go discovers engine pods through the K3s Kubernetes API. When the Console proxy reads its first authenticated instance snapshot from a newly discovered JVM, Go can immediately send that engine its first publication, even with zero Cloud applications installed. The pod watch and the Console connection provide the discovery and observation paths for V1, so engines need no separate event bus or etcd registration. The [Cloud deployment roadmap](roadmap.md#starting-point-for-placement-and-routing) defines the K3s rollout readiness probe.
+Go discovers engine pods through the K3s Kubernetes API. When the Console proxy reads its first authenticated instance snapshot from a newly discovered JVM, Go can immediately send that engine its first publication, even with zero published Cloud applications. The pod watch and the Console connection provide the discovery and observation paths for V1, so engines need no separate event bus or etcd registration. The [Cloud deployment roadmap](roadmap.md#starting-point-for-placement-and-routing) defines the K3s rollout readiness probe.
 
 A ready pod can still be waiting for an application’s namespace to appear after startup or recovery. Go uses the Console proxy’s live view to apply the [namespace routing rule](roadmap.md#starting-point-for-placement-and-routing).
 
@@ -38,7 +38,7 @@ Set `loomspan.shutdown.timeout=60s` for V1. When Framework closes admission, all
 
 Once Go observes that an engine pod is terminating, it stops sending publish and validate requests to that pod. In single-engine V1, Go tells the caller that the engine is shutting down, the request was not sent, and they can retry when the engine is available.
 
-For requests already dispatched, Go handles any engine response normally. If shutdown interrupts the response, Go tells a validation caller that the result is unavailable and validation can be retried. For a publish request, Go follows the [unconfirmed publication procedure](go-backend-roadmap.md#unconfirmed-publications) and tells the caller if it could not confirm installation during shutdown.
+For requests already dispatched, Go handles any engine response normally. If shutdown interrupts the response, Go tells a validation caller that the result is unavailable and validation can be retried. For a publish request, Go follows the [unconfirmed publication procedure](go-backend-roadmap.md#unconfirmed-publications) and tells the caller if it could not confirm publication during shutdown.
 
 ### Administrative runtime settings
 
@@ -82,11 +82,11 @@ Exercise both JSON forms, a missing declaration with engine credentials availabl
 
 ### Publication and cutover
 
-For an application restart, the wrapper prepares and publishes a fresh Framework generation even when the requested publication version is already installed. Console exposes the resulting generation ID for the [restart confirmation in Go](go-backend-roadmap.md#restarting-an-application).
+For an application restart, the wrapper prepares and publishes a fresh Framework generation even when the requested publication version is already active. Console exposes the resulting generation ID for the [restart confirmation in Go](go-backend-roadmap.md#restarting-an-application).
 
 **V1 invocation cutover.** Go routes each invocation to an eligible engine. Framework runs the invocation on the generation active in its namespace when Framework accepts it. Work already accepted finishes on its captured generation, including reachable child skills. Once a replacement is active, Framework uses it for every newly accepted invocation, including requests already in transit. This rule applies to every input shape and transport. Go and the Java wrapper leave generation selection to Framework.
 
-The wrapper adapts the ZIP to Framework skill documents and execution configuration, supplies the value map, private visibility, and the assigned version to `SkillReloader.prepare`, then publishes the prepared update. The current generation keeps serving during preparation and after a failed update. Publishing zero YAML skill documents removes previously published YAML skills and leaves the namespace installed.
+The wrapper adapts the ZIP to Framework skill documents and execution configuration, supplies the value map, private visibility, and the assigned version to `SkillReloader.prepare`, then publishes the prepared update. The current generation keeps serving during preparation and after a failed update. Publishing zero YAML skill documents removes previously published YAML skills and leaves the namespace active.
 
 ### Verifying namespace drain
 

@@ -106,7 +106,7 @@ Internal engine requests require authenticated Go client identity, including req
 
 ## Execution engine
 
-The [Java execution engine roadmap](java-execution-engine-roadmap.md) owns the design of the disposable Spring Boot engine. The Go placement controller sends publications, the Console proxy observes installed versions, and the router sends authorized invocations. See the [engine integration contracts](execution-engine-api.md#integration-contracts) for the responsibilities on each side of these exchanges.
+The [Java execution engine roadmap](java-execution-engine-roadmap.md) owns the design of the disposable Spring Boot engine. The Go placement controller sends publications, the Console proxy observes published versions, and the router sends authorized invocations. See the [engine integration contracts](execution-engine-api.md#integration-contracts) for the responsibilities on each side of these exchanges.
 
 ### Cloud-managed engine lifecycle
 
@@ -130,7 +130,7 @@ On a full cluster replacement, the installer also generates a fresh Console API 
 
 A single-replica Kubernetes Deployment maintains the V1 engine pod. It uses the `Recreate` strategy so a planned rollout terminates the old pod before starting its replacement. Go restores the intended publications on the replacement JVM.
 
-During rollouts, K3s counts an engine pod as ready once its readiness probe confirms that the JVM can serve its Console instance snapshot, even with zero applications installed. [Java startup contract](java-execution-engine-roadmap.md#startup-and-readiness)
+During rollouts, K3s counts an engine pod as ready once its readiness probe confirms that the JVM can serve its Console instance snapshot, even with zero published applications. [Java startup contract](java-execution-engine-roadmap.md#startup-and-readiness)
 
 ### Durable execution traces
 

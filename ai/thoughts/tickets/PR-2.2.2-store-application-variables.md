@@ -2,18 +2,24 @@
 
 ## Outcome
 
-A Manager can save and rotate private application values. The recovered environment can decrypt existing settings using its original key.
+A Manager can set, replace and remove private application variable values. The recovered environment can decrypt existing settings using its original key.
 
 ## Requirements
 
-- Support authorized list/set/replace/remove through shared operations and REST. Reads expose names and nonblank configured status only. Concurrent edits use the last saved edit. Encrypt values before Postgres writes using a per-environment key supplied to Go by Kubernetes Secret. On installation save a protected operator-only recovery copy on the shared volume outside workload mounts and include it in the protected off-cluster backup procedure. Restore that key before starting Go against recovered data. Installer reruns must preserve decryptability.
+- Support authorized list/set/replace/remove through shared operations and REST. List only saved names, each with `configured: true`. Removal deletes the entry. Missing pack references appear in validation feedback. Apply the same case-sensitive name grammar and 256 UTF-8 byte limit to edits and Cloud pack discovery. Reject empty or whitespace-only values, preserve accepted strings exactly, and enforce the REST PUT body limit of 64 KiB. Concurrent edits use the last saved edit. Encrypt values before Postgres writes using a per-environment key supplied to Go by Kubernetes Secret. On installation save a protected operator-only recovery copy on the shared volume outside workload mounts and include it in the protected off-cluster backup procedure. Restore that key before starting Go against recovered data. At initial provisioning store an authenticated encrypted check value in Postgres. On startup verify the supplied key against it before readiness. A missing, malformed or wrong key keeps Go unready. Preserve existing ciphertext and the check value on failure. Installer reruns and recovery use the same key. Environment key rotation is outside V1.
+
+- For listing, staging validation and explicit validation, query configured names in the destination namespace. Row presence establishes that a name has a saved nonblank value. These reads do not fetch ciphertext or decrypt variable values. Publish, Restart and restore use the internal value reader for the distinct names referenced by the selected ZIP.
 
 ## Acceptance criteria
 
 - [ ] Set, replace and remove a variable, including overlapping edits. Observe only names and configuration status, verify encrypted persisted values, rerun installation and recover using the backed-up key against existing data.
+- [ ] Cover names at 256 and 257 UTF-8 bytes (including multibyte characters) through edits and pack discovery, PUT bodies at 65,536 and 65,537 bytes, blank edits preserving the prior value, and exact round trips of nonblank values with whitespace through the internal reader. Verify removal drops the name even if a staged pack references it.
+- [ ] Start with a missing, malformed, and correctly sized wrong key against initialized data. Verify readiness fails, then restore the original key and verify existing values decrypt.
 - [ ] Verify the recovery copy is operator-only, excluded from workload mounts and covered by the protected off-cluster backup procedure. A different namespace cannot read or edit this application's settings.
 
 ## Context
+
+[Phase 2 REST wire contract](../future/phase-2-rest-api.md)
 
 Builds on the completed Phase 1 Go backend. [Encryption and variables](../future/go-backend-roadmap.md#application-variables) · [Variable corpus](../future/application-variable-conformance.md) · [ZIP variable rules](../future/publication-package-format.md#application-variables) · [Runtime and credentials](../future/java-execution-engine-roadmap.md#administrative-runtime-settings)
 

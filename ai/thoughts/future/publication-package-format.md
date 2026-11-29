@@ -57,9 +57,9 @@ In authored YAML, `find-order` refers to the skill in the owning namespace. A qu
 
 ### Application variables
 
-A mapping with exactly one entry such as `{ $var: app.region }` refers to a case-sensitive variable name. The name must be a nonblank YAML string with no surrounding whitespace. A mapping with additional keys is ordinary data and can contain nested markers. Each resolved value is one literal string.
+A mapping with exactly one entry such as `{ $var: app.region }` refers to a case-sensitive variable name. The name must be a nonblank YAML string with no surrounding whitespace. Cloud accepts names up to 256 UTF-8 bytes inclusive. During discovery, reject a longer name before staging with its pack-relative source and authored path. A mapping with additional keys is ordinary data and can contain nested markers. Each resolved value is one literal string.
 
-In `loomspan/execution.yaml`, scan each immediate value under `loomspan.connections` and `loomspan.executor-config`. In each skill document whose root declares `executor`, scan its top-level `config` when it is a mapping. Within these sections, markers can occur in mapping keys, values, and sequence elements. The connection names and namespace selector keys sit outside the scan. A name used only by a skill still belongs in the install map. [Discovery examples and conformance checks](application-variable-conformance.md)
+In `loomspan/execution.yaml`, scan each immediate value under `loomspan.connections` and `loomspan.executor-config`. In each skill document whose root declares `executor`, scan its top-level `config` when it is a mapping. Within these sections, markers can occur in mapping keys, values, and sequence elements. The connection names and namespace selector keys sit outside the scan. A name used only by a skill still belongs in the variableValues map. [Discovery examples and conformance checks](application-variable-conformance.md)
 
 Go allows up to 32 MiB of encoded missing-variable diagnostic JSON per pack, measuring the complete occurrence array with each name, pack-relative source, and authored YAML path. The limit is inclusive and applies during preflight before the pack is stored.
 
