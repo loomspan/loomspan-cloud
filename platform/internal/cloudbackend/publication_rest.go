@@ -106,6 +106,9 @@ func writePublicationResult(writer http.ResponseWriter, request *http.Request, s
 		writeJSON(writer, status, selection)
 	case errors.Is(err, errApplicationDeleting):
 		writeApplicationDeleting(writer)
+	case state.publications.ctx.Err() != nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, errPublicationUnavailable)):
+		writeMessage(writer, http.StatusServiceUnavailable, "Cloud stopped before it could return a publication receipt.")
 	case request.Context().Err() != nil:
 		return
 	case errors.Is(err, errPublicationUnavailable):

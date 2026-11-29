@@ -79,6 +79,7 @@ func TestCreateApplicationRouteRequiresBearer(t *testing.T) {
 			Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
 			Migrate:               func(context.Context, *sql.DB) error { return nil },
 			InitializeVariableKey: fakeVariableKey,
+			PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 		})
 	}()
 	t.Cleanup(func() {
@@ -149,6 +150,7 @@ func TestFullCloudReadinessRecoversOnSameListener(t *testing.T) {
 	go func() {
 		done <- cloudbackend.New().Serve(ctx, listener, path, slog.Default(), cloudbackend.StartupDependencies{
 			InitializeVariableKey: fakeVariableKey,
+			PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 			Wait: func(ctx context.Context, delay time.Duration) bool {
 				select {
 				case pause <- delay:

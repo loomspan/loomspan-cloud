@@ -23,7 +23,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	workers.Go(func() {
 		startupLoop{
 			path: configPath, logger: logger, deps: dependencies,
-			placement: backend.publicationTarget, refresh: backend.RefreshEngine,
+			placement: backend.publicationTarget, refresh: backend.RefreshEngine, controller: backend.placement,
 		}.run(ctx, &backend.runtime)
 	})
 	if observer := &backend.proxy.observer; observer.source != nil {

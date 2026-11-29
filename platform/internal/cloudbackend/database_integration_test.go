@@ -82,9 +82,9 @@ func TestPostgresMigrationIntegration(t *testing.T) {
 	t.Run("locked baseline, offline recovery and restart", func(t *testing.T) {
 		fixture := isolate(t, "baseline")
 		contents, err := fs.ReadDir(migrationFiles, "migrations")
-		if err != nil || len(contents) != 7 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
+		if err != nil || len(contents) != 8 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
 			contents[4].Name() != "00005_publication_operation_identity.sql" || contents[5].Name() != "00006_application_variables.sql" ||
-			contents[6].Name() != "00007_mission_timeout.sql" {
+			contents[6].Name() != "00007_mission_timeout.sql" || contents[7].Name() != "00008_publication_recovery.sql" {
 			t.Fatal("production migration inventory is incorrect")
 		}
 		gate := loopback(t)

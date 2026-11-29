@@ -30,6 +30,7 @@ type publicationOperations struct {
 	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
 	exchange   func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
 	logger     *slog.Logger
+	recovery   *publicationRecovery
 
 	mu      sync.Mutex
 	queues  map[string]*publicationQueue
@@ -42,6 +43,7 @@ type publicationQueue struct {
 	users     int
 	items     []*publicationAttempt
 	holdUntil time.Time
+	restoring chan struct{}
 }
 
 type publicationAttempt struct {
@@ -101,6 +103,15 @@ func (ops *publicationOperations) dropEmptyQueue(namespace string, queue *public
 	}
 }
 
+func (ops *publicationOperations) isQueued(namespace, requestID string) bool {
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	queue := ops.queues[namespace]
+	return queue != nil && slices.ContainsFunc(queue.items, func(attempt *publicationAttempt) bool {
+		return attempt.intent.receipt.RequestID == requestID
+	})
+}
+
 func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
 	return ops.submitAndAwait(ctx, namespace, actor, publicationOperationPublish, selection)
 }
@@ -114,7 +125,23 @@ func (ops *publicationOperations) submitAndAwait(ctx context.Context, namespace,
 	if err != nil {
 		return publicationReceipt{}, err
 	}
-	return ops.await(ctx, queue, attempt)
+	receipt, err := ops.await(ctx, queue, attempt)
+	if err == nil || ops.ctx.Err() == nil {
+		return receipt, err
+	}
+	// Server shutdown cancels the HTTP handler as well as the worker. The
+	// committed acceptance still supplies an addressable receipt.
+	select {
+	case <-attempt.done:
+		return attempt.result, nil
+	default:
+	}
+	select {
+	case <-attempt.confirming:
+		return attempt.intent.receipt.asUnconfirmed(), nil
+	default:
+		return attempt.intent.receipt, nil
+	}
 }
 
 func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, operation string, selection publishSelection) (*publicationQueue, *publicationAttempt, error) {
@@ -154,7 +181,9 @@ func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, 
 	attempt.enqueuedAt = time.Now()
 	queue.items = append(queue.items, attempt)
 	if len(queue.items) == 1 {
-		markPublicationEligible(attempt, attempt.enqueuedAt)
+		if queue.restoring == nil && (ops.recovery == nil || ops.recovery.startupComplete(namespace)) {
+			markPublicationEligible(attempt, attempt.enqueuedAt)
+		}
 		ops.workers.Go(func() { ops.run(namespace, queue) })
 	}
 	ops.mu.Unlock()
@@ -267,6 +296,16 @@ func (ops *publicationOperations) awaitConfirmation(ctx context.Context, attempt
 }
 
 func (ops *publicationOperations) run(namespace string, queue *publicationQueue) {
+	if ops.recovery != nil {
+		for ops.ctx.Err() == nil {
+			if err := ops.recovery.ensureStartup(namespace); err == nil {
+				break
+			}
+			if !waitFor(ops.ctx, publicationRetryInterval) {
+				break
+			}
+		}
+	}
 	for {
 		ops.mu.Lock()
 		if len(queue.items) == 0 || ops.ctx.Err() != nil {
@@ -276,6 +315,16 @@ func (ops *publicationOperations) run(namespace string, queue *publicationQueue)
 			return
 		}
 		attempt := queue.items[0]
+		restoring := queue.restoring
+		if restoring != nil {
+			ops.mu.Unlock()
+			select {
+			case <-restoring:
+			case <-ops.ctx.Done():
+			}
+			continue
+		}
+		markPublicationEligible(attempt, time.Now())
 		ops.mu.Unlock()
 
 		releasedAt := ops.execute(queue, attempt)
@@ -360,7 +409,8 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		if err != nil || instance.InstanceID != target.Identity.InstanceID {
 			return noPlacement(false)
 		}
-		dispatch = publicationDispatch{identity: target.Identity, preRestartAbsent: true}
+		dispatch.preRestartAbsent = true
+		target.observedAt = instance.ObservedAt
 		for _, row := range instance.Namespaces {
 			if row.Namespace == intent.key.namespace {
 				if strings.TrimSpace(row.GenerationID) == "" {
@@ -386,8 +436,8 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		if !admitted {
 			return noPlacement(shutdown)
 		}
-		dispatch = publicationDispatch{identity: target.Identity}
 	}
+	dispatch.identity, dispatch.containerID, dispatch.containerObservedAt = target.Identity, target.containerID, target.observedAt
 	markerCtx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
 	err = ops.store.recordDispatch(markerCtx, intent, dispatch)
 	cancel()
@@ -399,7 +449,7 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 	if !admitted {
 		return noPlacement(shutdown)
 	}
-	if current.Identity != target.Identity || (restart && current.session != target.session) {
+	if current.Identity != target.Identity || current.containerID != target.containerID || (restart && current.session != target.session) {
 		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
 	}
 	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
@@ -520,6 +570,16 @@ func (ops *publicationOperations) confirm(attempt *publicationAttempt, dispatch 
 			close(attempt.snapshotMatch)
 			ops.finish(attempt, publicationOutcome{status: publicationSucceeded, confirmedAt: attempt.snapshotAt})
 			return
+		}
+		if ops.recovery != nil && ops.recovery.observer.provesExit(dispatch) {
+			ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
+			receipt, err := ops.recovery.store.closeExitedPublication(ctx, attempt.intent)
+			cancel()
+			if err == nil && receipt.Status != publicationPending {
+				attempt.result, attempt.resultAt = receipt, time.Now()
+				close(attempt.done)
+				return
+			}
 		}
 		if !waitFor(ops.ctx, publicationRetryInterval) {
 			return

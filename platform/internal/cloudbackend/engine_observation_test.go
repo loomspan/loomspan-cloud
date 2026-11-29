@@ -389,6 +389,70 @@ func TestEngineDispatchEligibility(t *testing.T) {
 	}
 }
 
+func TestEngineObservationWatchGapLeavesDifferentJVMUnattributed(t *testing.T) {
+	t.Run("watch_gap", func(t *testing.T) { checkReplacedPeerDuringProbe(t, true) })
+	t.Run("overlapping_address", func(t *testing.T) { checkReplacedPeerDuringProbe(t, false) })
+}
+
+func checkReplacedPeerDuringProbe(t *testing.T, gap bool) {
+	t.Helper()
+	backend := New()
+	probeStarted, finishProbe := make(chan struct{}), make(chan struct{})
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(probeStarted)
+		if waitSignal(r.Context(), finishProbe) {
+			w.Header().Set(applicationclient.InstanceIDHeader, jvmTwo)
+			writeInstance(w, backend.proxy.expectedVersion, jvmTwo, "[]")
+		}
+	}))
+	defer peer.Close()
+	address, err := applicationclient.NormalizeAddress(peer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := applicationclient.New(address, applicationclient.NetworkPolicy{
+		ConnectTimeout: time.Second, ResponseHeaderTimeout: 5 * time.Second, RequestTimeout: 5 * time.Second,
+	}, backend.proxy.expectedVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pod := EnginePod{Namespace: engineNamespace, Name: engineName, UID: "original", IP: "127.0.0.1"}
+	pods := map[string]EnginePod{pod.UID: pod}
+	observer := &backend.proxy.observer
+	observer.synchronized, observer.pods = true, pods
+	observer.worker = &engineWorker{pod: pod, cancel: cancel, session: &engineSession{
+		ctx: ctx, cancel: cancel, client: client, refresh: make(chan struct{}, 1),
+		credential: consoleKey("test-engine-console-key-0123456789"),
+		snapshot:   applicationclient.Instance{InstanceID: jvmOne},
+	}}
+	observer.recordInstance(pod.UID, jvmOne)
+	dispatch := publicationDispatch{identity: EngineIdentity{pod.UID, jvmOne}}
+	finished := make(chan error, 1)
+	go func() {
+		_, err := backend.RefreshEngine(t.Context(), dispatch.identity)
+		finished <- err
+	}()
+	awaitSignal(t, probeStarted)
+	if gap {
+		observer.updatePods(ctx, slog.Default(), nil, false)
+	} else {
+		replacement := pod
+		replacement.UID = "replacement"
+		observer.updatePods(ctx, slog.Default(), map[string]EnginePod{pod.UID: pod, replacement.UID: replacement}, true)
+	}
+	observer.updatePods(ctx, slog.Default(), pods, true)
+	close(finishProbe)
+	if err := <-finished; !errors.Is(err, ErrEngineObservationUnavailable) {
+		t.Fatalf("different JVM refresh = %v", err)
+	}
+	if observer.provesExit(dispatch) {
+		t.Fatal("a different JVM reached while Pod attribution was uncertain proved original exit")
+	}
+}
+
 func TestEngineObservationRevokesOnCursorInstanceChange(t *testing.T) {
 	pod := EnginePod{Namespace: engineNamespace, Name: engineName, UID: "pod", IP: "127.0.0.1", Ready: true}
 	backend := New()

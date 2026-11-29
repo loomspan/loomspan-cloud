@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -30,13 +31,15 @@ type engineWorker struct {
 }
 
 type engineSession struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	client     *applicationclient.Client
-	credential applicationclient.Credential
-	snapshot   applicationclient.Instance
-	refresh    chan struct{}
-	requests   sync.WaitGroup
+	ctx             context.Context
+	cancel          context.CancelFunc
+	client          *applicationclient.Client
+	credential      applicationclient.Credential
+	snapshot        applicationclient.Instance
+	refresh         chan struct{}
+	requests        sync.WaitGroup
+	streamConnected bool
+	containerID     string
 }
 
 type engineClientFactory func(EnginePod) (*applicationclient.Client, applicationclient.Credential, error)
@@ -48,10 +51,15 @@ type engineObserver struct {
 
 	mu           sync.Mutex
 	synchronized bool
+	watchEpoch   uint64
 	pods         map[string]EnginePod
 	worker       *engineWorker
 	last         *EngineObservation
 	workers      sync.WaitGroup
+	changes      chan struct{}
+	terminated   map[string]map[string]time.Time
+	instances    map[string]string
+	bindings     map[string]string
 }
 
 type EngineIdentity struct {
@@ -63,11 +71,41 @@ type EngineIdentity struct {
 // observation context, so a subsequent watch or stream failure cannot cancel
 // a request the caller has already admitted.
 type EngineTarget struct {
-	Identity   EngineIdentity
-	Pod        EnginePod
-	Client     *applicationclient.Client
-	Credential applicationclient.Credential
-	session    *engineSession
+	Identity    EngineIdentity
+	Pod         EnginePod
+	Client      *applicationclient.Client
+	Credential  applicationclient.Credential
+	session     *engineSession
+	containerID string
+	observedAt  time.Time
+}
+
+func (observer *engineObserver) signalLocked() {
+	if observer.changes != nil {
+		close(observer.changes)
+	}
+	observer.changes = make(chan struct{})
+}
+
+func (observer *engineObserver) changesChannel() <-chan struct{} {
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	if observer.changes == nil {
+		observer.changes = make(chan struct{})
+	}
+	return observer.changes
+}
+
+func (observer *engineObserver) provesExit(dispatch publicationDispatch) bool {
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	instance := observer.instances[dispatch.identity.PodUID]
+	finishedAt := observer.terminated[dispatch.identity.PodUID][dispatch.containerID]
+	// The authenticated JVM snapshot and Kubernetes container status use
+	// the engine node's clock. A fresh Go process can first see an old
+	// Running status while the replacement JVM is already answering.
+	containerExit := !finishedAt.IsZero() && !dispatch.containerObservedAt.IsZero() && dispatch.containerObservedAt.Before(finishedAt)
+	return containerExit || instance != "" && instance != dispatch.identity.InstanceID
 }
 
 type EngineObservation struct {
@@ -152,6 +190,10 @@ func (backend *Backend) freshNamespacePublication(ctx context.Context, namespace
 func (observer *engineObserver) target(invoke bool, namespace string) (target EngineTarget, admitted, shuttingDown bool) {
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
+	return observer.targetLocked(invoke, namespace)
+}
+
+func (observer *engineObserver) targetLocked(invoke bool, namespace string) (target EngineTarget, admitted, shuttingDown bool) {
 	worker := observer.worker
 	if observer.synchronized {
 		for _, pod := range observer.pods {
@@ -174,7 +216,8 @@ func (observer *engineObserver) target(invoke bool, namespace string) (target En
 	}
 	return EngineTarget{
 		Identity: EngineIdentity{PodUID: pod.UID, InstanceID: session.snapshot.InstanceID},
-		Pod:      pod, Client: session.client, Credential: session.credential, session: session,
+		Pod:      pod, Client: session.client, Credential: session.credential, session: session, containerID: session.containerID,
+		observedAt: session.snapshot.ObservedAt,
 	}, true, false
 }
 
@@ -192,6 +235,7 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 	}
 	session := worker.session
 	session.requests.Add(1)
+	authoritative, watchEpoch := observer.synchronized && len(observer.pods) == 1, observer.watchEpoch
 	observer.mu.Unlock()
 	defer session.requests.Done()
 
@@ -224,7 +268,13 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 		return applicationclient.Instance{}, err
 	}
 	if instance.InstanceID != session.snapshot.InstanceID {
+		// A different JVM at this address could belong to a replacement Pod
+		// if the watched peers changed or overlapped during the fresh probe.
+		if authoritative && observer.watchEpoch == watchEpoch {
+			observer.recordInstance(identity.PodUID, instance.InstanceID)
+		}
 		session.cancel()
+		observer.signalLocked()
 		return applicationclient.Instance{}, ErrEngineObservationUnavailable
 	}
 	session.snapshot = instance
@@ -232,8 +282,8 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 }
 
 func (observer *engineObserver) run(ctx context.Context, logger *slog.Logger) {
-	observer.source(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
-		observer.updatePods(ctx, logger, pods, synchronized)
+	observer.source(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
+		observer.updatePods(ctx, logger, pods, synchronized, deleted...)
 	})
 	observer.mu.Lock()
 	observer.synchronized = false
@@ -242,18 +292,32 @@ func (observer *engineObserver) run(ctx context.Context, logger *slog.Logger) {
 	observer.workers.Wait()
 }
 
-func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Logger, pods map[string]EnginePod, synchronized bool) {
+func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Logger, pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
 	if observer.synchronized != synchronized || synchronized && len(observer.pods) != len(pods) {
 		logger.Info("Engine Pod discovery changed", "watchSynchronized", synchronized, "matches", len(pods))
 	}
+	if observer.synchronized != synchronized ||
+		synchronized && !maps.EqualFunc(observer.pods, pods, EnginePod.samePeer) {
+		observer.watchEpoch++
+	}
 	observer.synchronized = synchronized
+	defer observer.signalLocked()
 	if !synchronized {
 		return
 	}
-	if worker := observer.worker; worker != nil && !worker.pod.samePeer(pods[worker.pod.UID]) {
-		observer.retireWorker()
+	for _, pod := range pods {
+		observer.recordTermination(pod)
+	}
+	for _, pod := range deleted {
+		observer.recordTermination(pod)
+	}
+	if worker := observer.worker; worker != nil {
+		current := pods[worker.pod.UID]
+		if !worker.pod.samePeer(current) || worker.pod.ContainerID != current.ContainerID {
+			observer.retireWorker()
+		}
 	}
 	observer.pods = make(map[string]EnginePod, len(pods))
 	for uid, pod := range pods {
@@ -263,13 +327,30 @@ func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Log
 		return
 	}
 	for _, pod := range pods {
-		if pod.IP == "" {
+		if pod.IP == "" || pod.terminatedContainers[0].ContainerID != "" {
 			return
 		}
 		workerCtx, cancel := context.WithCancel(ctx)
 		worker := &engineWorker{pod: pod, cancel: cancel}
 		observer.worker = worker
 		observer.workers.Go(func() { observer.observe(workerCtx, logger, worker) })
+	}
+}
+
+func (observer *engineObserver) recordTermination(pod EnginePod) {
+	for _, container := range pod.terminatedContainers {
+		if container.ContainerID == "" || container.FinishedAt.IsZero() {
+			continue
+		}
+		if observer.terminated == nil {
+			observer.terminated = make(map[string]map[string]time.Time)
+		}
+		terminated := observer.terminated[pod.UID]
+		if terminated == nil {
+			terminated = make(map[string]time.Time)
+			observer.terminated[pod.UID] = terminated
+		}
+		terminated[container.ContainerID] = container.FinishedAt
 	}
 }
 
@@ -302,6 +383,12 @@ func (observer *engineObserver) observe(ctx context.Context, logger *slog.Logger
 }
 
 func (observer *engineObserver) observeOnce(ctx context.Context, logger *slog.Logger, worker *engineWorker) bool {
+	observer.mu.Lock()
+	authoritative, watchEpoch := observer.synchronized && len(observer.pods) == 1, observer.watchEpoch
+	observer.mu.Unlock()
+	if !authoritative {
+		return false
+	}
 	client, credential, err := observer.newClient(worker.pod)
 	if err != nil {
 		return false
@@ -318,11 +405,14 @@ func (observer *engineObserver) observeOnce(ctx context.Context, logger *slog.Lo
 		snapshot: snapshot, refresh: make(chan struct{}, 1),
 	}
 	observer.mu.Lock()
-	if observer.worker != worker || attemptCtx.Err() != nil {
+	if observer.worker != worker || observer.watchEpoch != watchEpoch || attemptCtx.Err() != nil {
 		observer.mu.Unlock()
 		return false
 	}
 	worker.session = session
+	session.containerID = observer.bindContainer(worker.pod.ContainerID, snapshot.InstanceID)
+	observer.recordInstance(worker.pod.UID, snapshot.InstanceID)
+	observer.signalLocked()
 	observer.mu.Unlock()
 
 	publications := 0
@@ -338,16 +428,47 @@ func (observer *engineObserver) observeOnce(ctx context.Context, logger *slog.Lo
 		wasCurrent := observer.worker == worker && worker.session == session
 		if wasCurrent {
 			observer.disconnect(worker)
+			observer.signalLocked()
 		}
 		observer.mu.Unlock()
 		cancel()
 		session.requests.Wait()
 		logger.Info("Engine Console disconnected", "podUID", worker.pod.UID, "instanceID", snapshot.InstanceID)
 	}()
-	return consumeEngineActivity(session, snapshot.InstanceID)
+	return consumeEngineActivity(session, snapshot.InstanceID, func() {
+		observer.mu.Lock()
+		defer observer.mu.Unlock()
+		if observer.worker == worker && worker.session == session {
+			session.streamConnected = true
+			observer.signalLocked()
+		}
+	})
 }
 
-func consumeEngineActivity(session *engineSession, instanceID string) bool {
+func (observer *engineObserver) recordInstance(podUID, instanceID string) {
+	if observer.instances == nil {
+		observer.instances = make(map[string]string)
+	}
+	observer.instances[podUID] = instanceID
+}
+
+// A new JVM can answer before a restarted container's status reaches the
+// watch. In that window the old container ID cannot identify the new JVM.
+func (observer *engineObserver) bindContainer(containerID, instanceID string) string {
+	if containerID == "" {
+		return ""
+	}
+	if previously := observer.bindings[containerID]; previously != "" && previously != instanceID {
+		return ""
+	}
+	if observer.bindings == nil {
+		observer.bindings = make(map[string]string)
+	}
+	observer.bindings[containerID] = instanceID
+	return containerID
+}
+
+func consumeEngineActivity(session *engineSession, instanceID string, connected func()) bool {
 	handshake := time.AfterFunc(15*time.Second, session.cancel)
 	defer handshake.Stop()
 	cursor, err := session.client.ActivityCursor(session.ctx, instanceID, session.credential)
@@ -362,11 +483,19 @@ func consumeEngineActivity(session *engineSession, instanceID string) bool {
 	if _, err := stream.Next(); err != nil || !handshake.Stop() {
 		return false
 	}
+	connected()
 	for {
 		if _, err := stream.Next(); err != nil {
 			return true
 		}
 	}
+}
+
+func (observer *engineObserver) recoveryTarget() (EngineTarget, bool) {
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	target, eligible, _ := observer.targetLocked(false, "")
+	return target, eligible && target.session.streamConnected
 }
 
 func (proxy *consoleProxy) newMountedClient(pod EnginePod) (*applicationclient.Client, applicationclient.Credential, error) {

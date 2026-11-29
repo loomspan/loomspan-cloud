@@ -122,7 +122,27 @@ func storedPackModTime(t *testing.T, path string) time.Time {
 }
 
 func TestRetainedPackHistoryIntegration(t *testing.T) {
-	fixture := startReviewedPackFixture(t, "retained_history")
+	var serving atomic.Pointer[string]
+	fixture := startReviewedPackFixtureWithObservation(t, "retained_history", func() string {
+		if snapshot := serving.Load(); snapshot != nil {
+			return *snapshot
+		}
+		return "[]"
+	})
+	setServing := func(versions map[string]string) {
+		t.Helper()
+		rows := make([]applicationclient.NamespacePublication, 0, len(versions))
+		for ns, version := range versions {
+			rows = append(rows, applicationclient.NamespacePublication{Namespace: ns, PublicationVersion: &version,
+				GenerationID: "fixture-generation", TracePersistencePolicy: "ONERROR", MissionTimeout: "60s"})
+		}
+		data, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := string(data)
+		serving.Store(&snapshot)
+	}
 	ctx, namespace := fixture.ctx, fixture.namespace
 	if empty := readRetainedHistory(t, fixture, ""); len(empty.Staged) != 0 || len(empty.Published) != 0 {
 		t.Fatalf("new application history = %+v", empty)
@@ -133,6 +153,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	oldBytes := fromLabel("old")
 	old := fixture.stage(t, oldBytes, validEngineReport).revision(t, "completed")
 	const oldVersion = "original-old-version"
+	setServing(map[string]string{namespace: oldVersion})
 	seedConfirmedPublication(t, fixture.db, namespace, old.RevisionID, oldVersion)
 
 	aData := fromLabel("")
@@ -142,6 +163,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	}
 	a := fixture.stage(t, aData, invalidEngineReport).revision(t, "completed")
 	aReceipt := publishRetainedFixturePack(t, fixture, a.RevisionID, aData, http.StatusNoContent)
+	setServing(map[string]string{namespace: aReceipt.TargetVersion})
 	const stager = "original-stager@example.test"
 	const publisher = "original-publisher@example.test"
 	sqlExec(t, fixture.db, "UPDATE cloud_staged_revisions SET staged_by=$3 WHERE namespace=$1 AND revision_id=$2", namespace, a.RevisionID, stager)
@@ -221,6 +243,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	otherUpload := stageRequest(ctx, stageURL(fixture.base, other), fixture.owner, bytes.NewReader(otherData))
 	otherStaged := sendStage(http.DefaultClient, otherUpload).revision(t, "unavailable")
 	seedConfirmedPublication(t, fixture.db, other, otherStaged.RevisionID, "another-version")
+	setServing(map[string]string{namespace: aReceipt.TargetVersion, other: "another-version"})
 	for _, item := range []struct{ kind, id string }{
 		{"stagedRevisionId", otherStaged.RevisionID}, {"publicationVersion", "another-version"},
 		{"stagedRevisionId", aReceipt.TargetVersion}, {"publicationVersion", a.RevisionID},
@@ -322,6 +345,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	fixture.source.update(t, true)
 	waitStagePlacement(t, fixture.backend)
 	bReceipt := publishRetainedFixturePack(t, fixture, b.RevisionID, bData, http.StatusNoContent)
+	setServing(map[string]string{namespace: bReceipt.TargetVersion, other: "another-version"})
 	bHistory := readRetainedHistory(t, fixture, "").Published
 	if len(bHistory) != 2 || !bHistory[0].Current || bHistory[0].Version != bReceipt.TargetVersion {
 		t.Fatalf("second version did not become durably current: %+v", bHistory)

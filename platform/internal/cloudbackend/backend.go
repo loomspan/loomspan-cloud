@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
@@ -75,7 +76,9 @@ func (proxy *consoleProxy) newClient(address applicationclient.Address, policy a
 }
 
 type placementController struct {
-	proxy *consoleProxy
+	proxy              *consoleProxy
+	restoreMu          sync.Mutex
+	restoreDiagnostics map[string]restoreDiagnostic
 }
 
 type invocationRouter struct {

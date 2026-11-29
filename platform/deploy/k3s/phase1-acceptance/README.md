@@ -51,6 +51,26 @@ The reduction keeps the saved override and caps the new generation.
 verifies automatic restoration and an application Restart with a mission in
 flight.
 
+Run the publication recovery checks with `-PublicationRecovery`. This mode
+requires the compiled `MilestonePublicationEvidence` test class next to the
+pinned wrapper. The mode controls one Java exchange at a time. It verifies the
+exact disposable Pod and container identity before interrupting Go or Java
+from inside its K3s node.
+
+```powershell
+pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -PublicationRecovery
+```
+
+The output identifies the original receipt, latest acceptance, durable
+current version and authenticated serving version at each interruption.
+It distinguishes a committed dispatch marker from a queued request, checks
+receipt outcomes after Go returns, and demonstrates restored invocation after
+confirmed and missed JVM exits. It also replaces the JVM after an older
+request confirms late and verifies that the newer failed request stays latest
+while the replacement serves the durable version. The normal walkthrough
+checks that the original publication serves on the replacement engine with
+its retained trace intact.
+
 ## Fixture topology and evidence
 
 The runner creates a uniquely named bridge and a new node. It invokes

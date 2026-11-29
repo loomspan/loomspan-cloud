@@ -3,14 +3,108 @@ package cloudbackend
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
+
+func TestPublicationRESTDuringShutdown(t *testing.T) {
+	for _, operation := range []string{publicationOperationPublish, publicationOperationRestart} {
+		t.Run(operation, func(t *testing.T) {
+			process, stop := context.WithCancel(t.Context())
+			defer stop()
+			issuer, backend := newRESTIssuer(t), New()
+			app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
+			state := routeRuntime(backend, issuer, app)
+			store := &memoryPublicationJournal{receipts: make(map[string]publicationReceipt)}
+			ops := newPublicationOperations(process, store, nil, nil, nil, state.logger)
+			state.publications = ops
+			dispatch := make(chan publicationIntent, 1)
+			ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+				dispatch <- intent
+				<-process.Done()
+				return publicationOutcome{}, applicationclient.PublishResult{}
+			}
+			body := ""
+			if operation == publicationOperationPublish {
+				body = `{"selectedRevisionId":"already-accepted"}`
+			}
+			request := createRequest(http.MethodPost, createApplicationPath+"/"+stageNamespace+"/"+operation,
+				issuer.bearer(t, testissuer.OwnerEmail), body).WithContext(process)
+			response := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				backend.servingHandler().ServeHTTP(response, request)
+			}()
+			var accepted publicationIntent
+			select {
+			case accepted = <-dispatch:
+			case <-done:
+				t.Fatalf("request returned before the accepted exchange: %s", response.Body)
+			case <-t.Context().Done():
+				t.Fatal("accepted exchange did not begin")
+			}
+			stop()
+			<-done
+			ops.waitForShutdown()
+			var receipt publicationReceipt
+			if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil || response.Code != http.StatusAccepted ||
+				receipt.RequestID != accepted.receipt.RequestID || receipt.Operation != operation ||
+				receipt.TargetVersion != accepted.receipt.TargetVersion || receipt.Status != publicationPending {
+				t.Fatalf("shutdown response after acceptance = %d %s, parse %v", response.Code, response.Body, err)
+			}
+		})
+	}
+}
+
+type shutdownPublicationBody struct {
+	io.ReadCloser
+	stop context.CancelFunc
+}
+
+func (body shutdownPublicationBody) Read(data []byte) (int, error) {
+	count, err := body.ReadCloser.Read(data)
+	if err == io.EOF {
+		body.stop()
+	}
+	return count, err
+}
+
+func TestPublicationRESTShutdownBeforeAdmission(t *testing.T) {
+	for _, operation := range []string{publicationOperationPublish, publicationOperationRestart} {
+		t.Run(operation, func(t *testing.T) {
+			process, stop := context.WithCancel(t.Context())
+			defer stop()
+			issuer, backend := newRESTIssuer(t), New()
+			app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
+			state := routeRuntime(backend, issuer, app)
+			store := &publishRouteStore{}
+			state.publications = newPublicationOperations(process, store, nil, nil, nil, state.logger)
+			body := ""
+			if operation == publicationOperationPublish {
+				body = `{"selectedRevisionId":"selected"}`
+			}
+			request := createRequest(http.MethodPost, createApplicationPath+"/"+stageNamespace+"/"+operation,
+				issuer.bearer(t, testissuer.OwnerEmail), body).WithContext(process)
+			request.Body = shutdownPublicationBody{ReadCloser: request.Body, stop: stop}
+			response := httptest.NewRecorder()
+			backend.servingHandler().ServeHTTP(response, request)
+
+			assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), http.StatusServiceUnavailable)
+			if store.calls != 0 || strings.Contains(response.Body.String(), "requestId") {
+				t.Fatalf("shutdown unexpectedly accepted an operation: %d admissions, body %s", store.calls, response.Body)
+			}
+		})
+	}
+}
 
 func TestPublishREST(t *testing.T) {
 	issuer := newRESTIssuer(t)

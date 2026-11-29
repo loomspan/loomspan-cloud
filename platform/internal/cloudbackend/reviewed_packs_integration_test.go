@@ -104,14 +104,14 @@ func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces 
 	}))
 	source := controlledStagePodSource()
 	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, logger *slog.Logger, update podUpdate) {
-		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
+		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
 			if invoke != nil {
 				for uid, pod := range pods {
 					pod.Ready = true
 					pods[uid] = pod
 				}
 			}
-			update(pods, synchronized)
+			update(pods, synchronized, deleted...)
 		})
 	})
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)

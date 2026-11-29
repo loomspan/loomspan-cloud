@@ -61,6 +61,7 @@ func TestStartupRereadsInvalidPostgresFileSetting(t *testing.T) {
 		},
 		Migrate:               func(context.Context, *sql.DB) error { return nil },
 		InitializeVariableKey: fakeVariableKey,
+		PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -125,6 +126,7 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 		Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return db, nil },
 		Migrate:               func(context.Context, *sql.DB) error { return nil },
 		InitializeVariableKey: fakeVariableKey,
+		PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -292,6 +294,7 @@ func TestMissionTimeoutStartupRecoversOnSameListener(t *testing.T) {
 		},
 		Migrate:               func(context.Context, *sql.DB) error { return nil },
 		InitializeVariableKey: fakeVariableKey,
+		PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			if retries == 2 {
 				<-ctx.Done()
@@ -363,6 +366,7 @@ func TestReadyFailureAndCancellation(t *testing.T) {
 			}
 			deps := StartupDependencies{
 				InitializeVariableKey: fakeVariableKey,
+				PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
 				Wait: func(ctx context.Context, _ time.Duration) bool {
 					if stage != "active request" {
 						signal()

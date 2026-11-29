@@ -32,21 +32,28 @@ const (
 )
 
 const unconfirmedMessage = "Installation is unconfirmed and may still complete."
+const originalJVMExitMessage = "The original JVM exited before publication could be confirmed."
+
+const outstandingPublication = `status IN ('pending', 'unconfirmed') AND original_jvm_exited_at IS NULL`
 
 var errPublicationUnavailable = errors.New("publication storage unavailable")
 
 type publicationReceipt struct {
-	RequestID     string            `json:"requestId"`
-	Operation     string            `json:"operation"`
-	TargetVersion string            `json:"targetVersion"`
-	Status        publicationStatus `json:"status"`
-	Message       *string           `json:"message,omitempty"`
-	ConfirmedAt   *time.Time        `json:"confirmedAt,omitempty"`
-	failureStatus int
+	RequestID      string            `json:"requestId"`
+	Operation      string            `json:"operation"`
+	TargetVersion  string            `json:"targetVersion"`
+	Status         publicationStatus `json:"status"`
+	Message        *string           `json:"message,omitempty"`
+	ConfirmedAt    *time.Time        `json:"confirmedAt,omitempty"`
+	failureStatus  int
+	originalExited bool
 }
 
 func (receipt publicationReceipt) asUnconfirmed() publicationReceipt {
 	message := unconfirmedMessage
+	if receipt.originalExited {
+		message = originalJVMExitMessage
+	}
 	receipt.Status, receipt.Message = publicationUnconfirmed, &message
 	return receipt
 }
@@ -93,6 +100,8 @@ type publicationOutcome struct {
 
 type publicationDispatch struct {
 	identity             EngineIdentity
+	containerID          string
+	containerObservedAt  time.Time
 	preRestartGeneration *string
 	preRestartAbsent     bool
 }
@@ -129,13 +138,14 @@ func (backend *Backend) CurrentConfirmedPublication(ctx context.Context, namespa
 	return currentConfirmedPublication(ctx, state.DB, namespace)
 }
 
+const confirmedPublicationOrigin = ` FROM cloud_applications a JOIN cloud_publication_requests p
+	ON p.namespace = a.namespace AND p.request_id = a.current_publication_request_id
+	WHERE a.namespace = $1 AND p.operation = 'publish' AND p.status = 'succeeded'`
+
 func currentConfirmedPublication(ctx context.Context, query stagingQuery, namespace string) (ConfirmedPublication, error) {
 	var current ConfirmedPublication
 	var digest storedDigest
-	err := query.QueryRowContext(ctx, `SELECT p.target_version, p.revision_id, p.digest
-		FROM cloud_applications a JOIN cloud_publication_requests p
-		ON p.namespace = a.namespace AND p.request_id = a.current_publication_request_id
-		WHERE a.namespace = $1 AND p.operation = 'publish' AND p.status = 'succeeded'`, namespace).
+	err := query.QueryRowContext(ctx, `SELECT p.target_version, p.revision_id, p.digest`+confirmedPublicationOrigin, namespace).
 		Scan(&current.Version, &current.RevisionID, &digest)
 	current.Digest = [sha256.Size]byte(digest)
 	return current, err
@@ -272,7 +282,7 @@ func packDigestProtected(ctx context.Context, tx *sql.Tx, namespace string, dige
 			WHERE a.namespace = $1 AND p.digest = $2
 		UNION ALL
 		SELECT 1 FROM cloud_publication_requests
-			WHERE namespace = $1 AND digest = $2 AND status IN ('pending', 'unconfirmed')
+			WHERE namespace = $1 AND digest = $2 AND `+outstandingPublication+`
 	)`, namespace, hex.EncodeToString(digest[:])).Scan(&protected)
 	return protected, err
 }
@@ -312,7 +322,7 @@ func (store postgresPublicationStore) readReceipt(ctx context.Context, namespace
 	return readPublicationReceipt(ctx, store.db, namespace, id)
 }
 
-const publicationReceiptColumns = `request_id, operation, target_version, status, diagnostic, confirmed_at, failure_status`
+const publicationReceiptColumns = `request_id, operation, target_version, status, diagnostic, confirmed_at, failure_status, original_jvm_exited_at IS NOT NULL`
 
 func readPublicationReceipt(ctx context.Context, query stagingQuery, namespace, id string) (publicationReceipt, error) {
 	// Invalid PostgreSQL text cannot name a durable request.
@@ -345,7 +355,7 @@ func scanPublicationReceipt(row *sql.Row) (publicationReceipt, error) {
 	var receipt publicationReceipt
 	var diagnostic []byte
 	var failureStatus sql.NullInt64
-	if err := row.Scan(&receipt.RequestID, &receipt.Operation, &receipt.TargetVersion, &receipt.Status, &diagnostic, &receipt.ConfirmedAt, &failureStatus); err != nil {
+	if err := row.Scan(&receipt.RequestID, &receipt.Operation, &receipt.TargetVersion, &receipt.Status, &diagnostic, &receipt.ConfirmedAt, &failureStatus, &receipt.originalExited); err != nil {
 		return publicationReceipt{}, err
 	}
 	switch receipt.Status {
@@ -360,11 +370,17 @@ func scanPublicationReceipt(row *sql.Row) (publicationReceipt, error) {
 }
 
 func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent, dispatch publicationDispatch) error {
+	var observedAt *time.Time
+	if dispatch.containerID != "" && !dispatch.containerObservedAt.IsZero() {
+		observedAt = &dispatch.containerObservedAt
+	}
 	result, err := store.db.ExecContext(ctx, `UPDATE cloud_publication_requests
-		SET pod_uid = $3, instance_id = $4, pre_restart_generation_id = $5, pre_restart_namespace_absent = $6
+		SET pod_uid = $3, instance_id = $4, pre_restart_generation_id = $5, pre_restart_namespace_absent = $6,
+			engine_container_id = CASE WHEN $8::timestamptz IS NOT NULL THEN NULLIF($7, '') END,
+			engine_container_observed_at = $8
 		WHERE namespace = $1 AND request_id = $2 AND status = 'pending' AND pod_uid IS NULL`,
 		intent.key.namespace, intent.receipt.RequestID, dispatch.identity.PodUID, dispatch.identity.InstanceID,
-		dispatch.preRestartGeneration, dispatch.preRestartAbsent)
+		dispatch.preRestartGeneration, dispatch.preRestartAbsent, dispatch.containerID, observedAt)
 	if err != nil {
 		return err
 	}
@@ -402,7 +418,7 @@ func (store postgresPublicationStore) record(ctx context.Context, intent publica
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE cloud_publication_requests
 		SET status = $3, confirmed_at = $4, failure_status = $5, diagnostic = $6
-		WHERE namespace = $1 AND request_id = $2
+		WHERE namespace = $1 AND request_id = $2 AND original_jvm_exited_at IS NULL
 		AND (status = 'pending' OR (status = 'unconfirmed' AND $3 = 'succeeded'))`,
 		namespace, id, outcome.status, confirmation, failure, diagnostic)
 	if err != nil {

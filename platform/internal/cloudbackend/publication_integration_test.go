@@ -416,6 +416,13 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		source := make(publicationPodSource)
 		var validates, installs, probes atomic.Int32
 		var validateReply atomic.Pointer[string]
+		var activeSnapshot atomic.Pointer[string]
+		namespaces := func() string {
+			if snapshot := activeSnapshot.Load(); snapshot != nil {
+				return *snapshot
+			}
+			return "[]"
+		}
 		var reject atomic.Bool
 		const diagnostic = "  Échec\x00\r\n original\t\n"
 		peer := tls.peer(t, publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, r *http.Request) {
@@ -438,11 +445,11 @@ func TestPublicationRequestIntegration(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				}
 			}
-		}, func() string { probes.Add(1); return "[]" }))
+		}, func() string { probes.Add(1); return namespaces() }))
 		engine := tls.client(t, peer, backend.proxy.expectedVersion)
 		replacement := tls.peer(t, publicationObservationPeer(backend, jvmTwo, func(w http.ResponseWriter, r *http.Request) {
 			t.Error("no-op called replacement JVM")
-		}, func() string { return "[]" }))
+		}, namespaces))
 		replacementClient := tls.client(t, replacement, backend.proxy.expectedVersion)
 		setStageObserver(backend, engine, source.run)
 		backend.proxy.observer.newClient = func(pod EnginePod) (*applicationclient.Client, applicationclient.Credential, error) {
@@ -480,6 +487,8 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		before := probes.Load()
 		firstResponse := post(a)
 		first := firstResponse.receipt(t, 200, publicationSucceeded)
+		serving := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"generation-one","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, namespace, first.TargetVersion)
+		activeSnapshot.Store(&serving)
 		if lookup := get(first.RequestID); !bytes.Equal(lookup.body, firstResponse.body) {
 			t.Fatalf("POST and GET returned distinct success: %s / %s", firstResponse.body, lookup.body)
 		}
@@ -494,7 +503,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatal("no-op or GET triggered engine work")
 		}
 		source.update(t, publicationPod("replacement", false))
-		eventually(t, "empty replacement JVM", func() bool {
+		eventually(t, "matching replacement JVM", func() bool {
 			target, ok := backend.PlacementTarget()
 			return ok && target.Identity.InstanceID == jvmTwo
 		})
@@ -843,9 +852,11 @@ func TestPublishPlacement(t *testing.T) {
 		if version == nil {
 			return "[]"
 		}
-		select {
-		case matchingSnapshot <- time.Now():
-		default:
+		if *version != "serving-version" {
+			select {
+			case matchingSnapshot <- time.Now():
+			default:
+			}
 		}
 		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, stageNamespace, *version)
 	}))
@@ -867,6 +878,8 @@ func TestPublishPlacement(t *testing.T) {
 	}
 	prior := acceptedStage("serving")
 	seedConfirmedPublication(t, db, namespace, prior.ID, "serving-version")
+	servingVersion := "serving-version"
+	currentVersion.Store(&servingVersion)
 	staged := acceptedStage("reviewed")
 	currentStageID := acceptedStage("newer stage").ID
 	publish := func() publishHTTPResult {

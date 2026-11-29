@@ -50,16 +50,19 @@ type StartupDependencies struct {
 	VariableKeyFile string
 	// InitializeVariableKey supplies a startup double when fixtures do not use SQL.
 	InitializeVariableKey func(context.Context, *sql.DB, string) (cipher.AEAD, error)
+	// PublicationCutoff supplies a startup double when fixtures do not use SQL.
+	PublicationCutoff func(context.Context, *sql.DB) (int64, error)
 	// Wait controls background work timing in tests. It returns false on cancellation.
 	Wait func(context.Context, time.Duration) bool
 }
 
 type startupLoop struct {
-	path      string
-	logger    *slog.Logger
-	deps      StartupDependencies
-	placement func() (EngineTarget, bool, bool)
-	refresh   func(context.Context, EngineIdentity) (applicationclient.Instance, error)
+	path       string
+	logger     *slog.Logger
+	deps       StartupDependencies
+	placement  func() (EngineTarget, bool, bool)
+	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
+	controller *placementController
 }
 
 const configPollInterval = 2 * time.Second
@@ -107,10 +110,20 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	state.packHistory = retainedPackOperations{db: db, packs: packs}
 	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)
-	state.publications = newPublicationOperations(ctx, postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout},
+	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout}
+	state.publications = newPublicationOperations(ctx, store,
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
+	cutoff, ok := loop.waitForPublicationCutoff(ctx, store)
+	if !ok {
+		db.Close()
+		return
+	}
+	recovery := &publicationRecovery{ops: state.publications, store: store, observer: &loop.controller.proxy.observer,
+		controller: loop.controller, cutoff: cutoff}
+	state.publications.recovery = recovery
 	state.logger = loop.logger
 	current.Store(state)
+	state.publications.workers.Go(recovery.run)
 	for loop.deps.Wait(ctx, configPollInterval) {
 		reloadable, err := cloudconfig.ReadReloadable(loop.path)
 		if err != nil {
@@ -122,6 +135,26 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		next.Reloadable = reloadable
 		current.Store(&next)
 	}
+}
+
+func (loop startupLoop) waitForPublicationCutoff(ctx context.Context, store postgresPublicationStore) (int64, bool) {
+	read := store.publicationCutoff
+	if fixture := loop.deps.PublicationCutoff; fixture != nil {
+		read = func(ctx context.Context) (int64, error) { return fixture(ctx, store.db) }
+	}
+	for ctx.Err() == nil {
+		attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+		cutoff, err := read(attempt)
+		cancel()
+		if err == nil {
+			return cutoff, ctx.Err() == nil
+		}
+		loop.logger.Warn("Cloud startup waiting for publication storage", "reason", databaseReason(err))
+		if !loop.deps.Wait(ctx, configPollInterval) {
+			break
+		}
+	}
+	return 0, false
 }
 
 func (loop startupLoop) waitForVariableKey(ctx context.Context, db *sql.DB) (cipher.AEAD, bool) {

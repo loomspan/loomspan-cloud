@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("milestone-fixture")
-@Import(MilestoneInvocationEvidence.class)
+@Import({MilestoneInvocationEvidence.class, MilestonePublicationEvidence.class})
 public class MilestoneExecutorConfiguration {
     @Bean
     public MilestoneExecutor milestoneExecutor() {
