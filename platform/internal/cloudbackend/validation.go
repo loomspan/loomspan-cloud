@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"context"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
@@ -9,11 +10,14 @@ import (
 )
 
 const validationUnavailableMessage = "The ZIP remains staged. Validation was unavailable. An explicit Publish runs fresh validation before installation."
+const explicitValidationUnavailableMessage = "Validation was unavailable. Any previous completed report is unchanged. Retry validation."
 
 type stageValidation struct {
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
+	Status      string     `json:"status"`
+	Message     string     `json:"message,omitempty"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
 	*CompletedValidation
+	shuttingDown bool
 }
 
 type CompletedValidation struct {
@@ -22,16 +26,19 @@ type CompletedValidation struct {
 	MissingVariables []publicationpack.VariableOccurrence `json:"missingVariables"`
 }
 
-func completedFeedback(report *CompletedValidation) stageValidation {
-	return stageValidation{Status: "completed", CompletedValidation: report}
+func completedFeedback(report *CompletedValidation, checkedAt *time.Time) stageValidation {
+	return stageValidation{Status: "completed", CompletedValidation: report, CompletedAt: checkedAt}
 }
 
 func unavailableFeedback(shuttingDown bool) stageValidation {
-	message := validationUnavailableMessage
+	return unavailableValidationFeedback(shuttingDown, validationUnavailableMessage)
+}
+
+func unavailableValidationFeedback(shuttingDown bool, message string) stageValidation {
 	if shuttingDown {
 		message += " An execution engine pod is shutting down, so no validation request was sent. Submit a new request when the engine is available."
 	}
-	return stageValidation{Status: "unavailable", Message: message}
+	return stageValidation{Status: "unavailable", Message: message, shuttingDown: shuttingDown}
 }
 
 func effectivePublicationSettings(app Application, policy cloudconfig.MissionTimeoutPolicy) applicationclient.RuntimeSettings {

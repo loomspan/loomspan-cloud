@@ -53,7 +53,8 @@ func (backend *Backend) publishApplication(writer http.ResponseWriter, request *
 		return
 	}
 	var body struct {
-		SelectedRevisionID string `json:"selectedRevisionId"`
+		SelectedRevisionID      string          `json:"selectedRevisionId"`
+		CurrentStagedRevisionID json.RawMessage `json:"currentStagedRevisionId"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, publicationBodyLimit))
 	if err := decoder.Decode(&body); err != nil || strings.TrimSpace(body.SelectedRevisionID) == "" ||
@@ -61,7 +62,14 @@ func (backend *Backend) publishApplication(writer http.ResponseWriter, request *
 		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with a selectedRevisionId string.")
 		return
 	}
-	receipt, err := state.publications.publish(request.Context(), app.Namespace, caller.Email(), body.SelectedRevisionID)
+	input := publishSelection{selectedRevisionID: body.SelectedRevisionID}
+	if body.CurrentStagedRevisionID != nil &&
+		(json.Unmarshal(body.CurrentStagedRevisionID, &input.currentStagedRevisionID) != nil ||
+			strings.TrimSpace(input.currentStagedRevisionID) == "") {
+		writeMessage(writer, http.StatusBadRequest, "Send currentStagedRevisionId as a nonblank string when confirming a selection.")
+		return
+	}
+	receipt, err := state.publications.publish(request.Context(), app.Namespace, caller.Email(), input)
 	var selection publicationSelection
 	switch {
 	case err == nil:

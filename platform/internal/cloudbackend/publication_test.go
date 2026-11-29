@@ -21,7 +21,8 @@ type memoryPublicationJournal struct {
 	firstSuccess <-chan struct{}
 }
 
-func (store *memoryPublicationJournal) accept(_ context.Context, namespace, _, selected string) (publicationIntent, error) {
+func (store *memoryPublicationJournal) accept(_ context.Context, namespace, _ string, selection publishSelection) (publicationIntent, error) {
+	selected := selection.selectedRevisionID
 	intent := publicationIntent{
 		key: revisionKey{namespace, selected},
 		receipt: publicationReceipt{
@@ -136,7 +137,7 @@ func TestPublishQueueDeadline(t *testing.T) {
 				}
 				submit := func(namespace, id string) (*publicationQueue, *publicationAttempt) {
 					t.Helper()
-					q, a, err := ops.submit(t.Context(), namespace, "fixture", id)
+					q, a, err := ops.submit(t.Context(), namespace, "fixture", publishSelection{selectedRevisionID: id})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -266,7 +267,7 @@ func TestPublishConfirmation(t *testing.T) {
 					return publicationOutcome{status: publicationFailed, failureCode: 409, message: "fixture rejection"},
 						applicationclient.PublishResult{Disposition: applicationclient.PublishRejected}
 				}
-				q, a, err := ops.submit(t.Context(), stageNamespace, "fixture", "A")
+				q, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -289,7 +290,7 @@ func TestPublishConfirmation(t *testing.T) {
 				if err != nil || durable.Status != receipt.Status {
 					t.Fatalf("queried progress = %+v, %v", durable, err)
 				}
-				_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", "B")
+				_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "B"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -317,7 +318,7 @@ func TestPublishConfirmationDeadlineWithDelayedProgress(t *testing.T) {
 		ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 			return ambiguousPublication()
 		}
-		queue, attempt, err := ops.submit(t.Context(), stageNamespace, "fixture", "A")
+		queue, attempt, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,11 +374,11 @@ func TestPublishConfirmationReleasesQueueBeforeDurableSuccess(t *testing.T) {
 			secondDispatch <- time.Since(start)
 			return acknowledgedPublication()
 		}
-		queue, a, err := ops.submit(t.Context(), stageNamespace, "fixture", "A")
+		queue, a, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "A"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", "B")
+		_, b, err := ops.submit(t.Context(), stageNamespace, "fixture", publishSelection{selectedRevisionID: "B"})
 		if err != nil {
 			t.Fatal(err)
 		}

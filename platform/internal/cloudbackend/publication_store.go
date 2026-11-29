@@ -69,6 +69,11 @@ type publicationSelection struct {
 	CurrentStagedRevisionID string `json:"currentStagedRevisionId,omitempty"`
 }
 
+type publishSelection struct {
+	selectedRevisionID      string
+	currentStagedRevisionID string
+}
+
 func (selection publicationSelection) Error() string { return selection.Message }
 
 type publicationIntent struct {
@@ -93,7 +98,7 @@ type publicationDispatch struct {
 }
 
 type publicationStore interface {
-	accept(context.Context, string, string, string) (publicationIntent, error)
+	accept(context.Context, string, string, publishSelection) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
 	recordDispatch(context.Context, publicationIntent, publicationDispatch) error
@@ -139,16 +144,16 @@ func (store postgresPublicationStore) readPack(intent publicationIntent) ([]byte
 	return store.packs.read(intent.key.namespace, intent.digest)
 }
 
-func (store postgresPublicationStore) accept(ctx context.Context, namespace, actor, selected string) (publicationIntent, error) {
-	return store.acceptOperation(ctx, namespace, actor, publicationOperationPublish, selected)
+func (store postgresPublicationStore) accept(ctx context.Context, namespace, actor string, selection publishSelection) (publicationIntent, error) {
+	return store.acceptOperation(ctx, namespace, actor, publicationOperationPublish, selection)
 }
 
 func (store postgresPublicationStore) acceptRestart(ctx context.Context, namespace, actor string) (publicationIntent, error) {
-	return store.acceptOperation(ctx, namespace, actor, publicationOperationRestart, "")
+	return store.acceptOperation(ctx, namespace, actor, publicationOperationRestart, publishSelection{})
 }
 
-func (store postgresPublicationStore) acceptOperation(ctx context.Context, namespace, actor, operation, selected string) (publicationIntent, error) {
-	intent, err := store.admit(ctx, namespace, actor, operation, selected)
+func (store postgresPublicationStore) acceptOperation(ctx context.Context, namespace, actor, operation string, selectionInput publishSelection) (publicationIntent, error) {
+	intent, err := store.admit(ctx, namespace, actor, operation, selectionInput)
 	if err == nil {
 		return intent, err
 	}
@@ -160,7 +165,7 @@ func (store postgresPublicationStore) acceptOperation(ctx context.Context, names
 	return publicationIntent{}, fmt.Errorf("%w: %w", errPublicationUnavailable, err)
 }
 
-func (store postgresPublicationStore) admit(ctx context.Context, namespace, actor, operation, selected string) (publicationIntent, error) {
+func (store postgresPublicationStore) admit(ctx context.Context, namespace, actor, operation string, selection publishSelection) (publicationIntent, error) {
 	attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := store.db.BeginTx(attempt, nil)
@@ -179,18 +184,17 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 		}
 		pack, err = currentConfirmedPublication(attempt, tx, namespace)
 	} else {
-		pack, err = selectPublicationPack(attempt, tx, app, selected)
+		pack, err = selectPublicationPack(attempt, tx, app, selection)
 	}
 	if err != nil {
 		return publicationIntent{}, err
 	}
 	if err := store.packs.retained(namespace, pack.Digest); err != nil {
 		if errors.Is(err, errPackMissing) {
-			message := "Re-upload the selected ZIP before publishing."
 			if operation == publicationOperationRestart {
-				message = "Re-upload the published ZIP before restarting."
+				return publicationIntent{}, publicationSelection{Message: "Re-upload the published ZIP before restarting."}
 			}
-			return publicationIntent{}, publicationSelection{Message: message}
+			return publicationIntent{}, reuploadPublicationPack()
 		}
 		return publicationIntent{}, err
 	}
@@ -218,14 +222,19 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 	return intent, nil
 }
 
-func selectPublicationPack(ctx context.Context, query stagingQuery, app Application, selected string) (ConfirmedPublication, error) {
+func selectPublicationPack(ctx context.Context, query stagingQuery, app Application, selection publishSelection) (ConfirmedPublication, error) {
 	if app.CurrentStagedRevision == nil {
 		return ConfirmedPublication{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
 	}
-	if staged := *app.CurrentStagedRevision; staged != selected {
+	selected := selection.selectedRevisionID
+	expected := selection.currentStagedRevisionID
+	if expected == "" {
+		expected = selected
+	}
+	if staged := *app.CurrentStagedRevision; staged != expected {
 		return ConfirmedPublication{}, publicationSelection{
 			Code: "stale_selection", SelectedRevisionID: selected, CurrentStagedRevisionID: staged,
-			Message: fmt.Sprintf("Selected revision %q differs from the current staged revision %q.", selected, staged),
+			Message: fmt.Sprintf("Confirm selected revision %q against current staged revision %q.", selected, staged),
 		}
 	}
 	if app.CurrentPublicationRequestID != nil {
@@ -237,10 +246,34 @@ func selectPublicationPack(ctx context.Context, query stagingQuery, app Applicat
 			return ConfirmedPublication{}, publicationSelection{Code: "already_published", Message: "This revision is already published."}
 		}
 	}
-	var digest storedDigest
-	err := query.QueryRowContext(ctx, `SELECT digest FROM cloud_staged_revisions
-		WHERE namespace = $1 AND revision_id = $2`, app.Namespace, selected).Scan(&digest)
-	return ConfirmedPublication{RevisionID: selected, Digest: [sha256.Size]byte(digest)}, err
+	digest, err := lookupStagedDigest(ctx, query, revisionKey{app.Namespace, selected})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConfirmedPublication{}, reuploadPublicationPack()
+	}
+	return ConfirmedPublication{RevisionID: selected, Digest: digest}, err
+}
+
+func reuploadPublicationPack() publicationSelection {
+	return publicationSelection{Message: "Re-upload the selected ZIP before publishing."}
+}
+
+// packDigestProtected requires the caller to hold the application's row lock
+// through any removal. All references are checked by the physical ZIP digest.
+func packDigestProtected(ctx context.Context, tx *sql.Tx, namespace string, digest [sha256.Size]byte) (bool, error) {
+	var protected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM cloud_applications a JOIN cloud_staged_revisions s
+			ON s.namespace = a.namespace AND s.revision_id = a.current_staged_revision
+			WHERE a.namespace = $1 AND s.digest = $2
+		UNION ALL
+		SELECT 1 FROM cloud_applications a JOIN cloud_publication_requests p
+			ON p.namespace = a.namespace AND p.request_id = a.current_publication_request_id
+			WHERE a.namespace = $1 AND p.digest = $2
+		UNION ALL
+		SELECT 1 FROM cloud_publication_requests
+			WHERE namespace = $1 AND digest = $2 AND status IN ('pending', 'unconfirmed')
+	)`, namespace, hex.EncodeToString(digest[:])).Scan(&protected)
+	return protected, err
 }
 
 func (store postgresPublicationStore) resolveAdmission(ctx context.Context, intent publicationIntent) error {

@@ -84,7 +84,7 @@ func (store packStore) retained(namespace string, digest [sha256.Size]byte) erro
 	return nil
 }
 
-// read opens and verifies a ZIP protected by an accepted receipt.
+// read opens and verifies the complete stored ZIP against its digest.
 func (store packStore) read(namespace string, digest [sha256.Size]byte) ([]byte, error) {
 	packs, app, err := store.openNamespace(namespace, false)
 	if err != nil {

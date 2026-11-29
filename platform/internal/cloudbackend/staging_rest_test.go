@@ -24,6 +24,43 @@ func TestStageRouteRequiresBearer(t *testing.T) {
 	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), http.StatusUnauthorized)
 }
 
+func TestValidateRoute(t *testing.T) {
+	backend := New()
+	issuer := newRESTIssuer(t)
+	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
+	owner := issuer.bearer(t, testissuer.OwnerEmail)
+	valid := `{"stagedRevisionId":"A"}`
+	post := func(bearer, body, media string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := createRequest(http.MethodPost, createApplicationPath+"/"+stageNamespace+"/validate", bearer, body)
+		req.Header.Set("Content-Type", media)
+		response := httptest.NewRecorder()
+		backend.servingHandler().ServeHTTP(response, req)
+		assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), want)
+		return response
+	}
+	post(owner, valid, "application/json", 503)
+	// Leaving staging unset shows responses end before entering the operation.
+	routeRuntime(backend, issuer, app)
+	post("", valid, "application/json", 401)
+	post(tamperSignature(t, owner), valid, "application/json", 401)
+	post(issuer.bearer(t, "other@example.test"), valid, "application/json", 404)
+	app.lookupErr = errors.New("fixture application lookup unavailable")
+	post(owner, valid, "application/json", 503)
+	app.lookupErr = nil
+	app.app.State = ApplicationDeleting
+	if conflict := post(owner, `{}`, "text/plain", 409); !strings.Contains(conflict.Body.String(), `"reason":"Deleting"`) {
+		t.Fatalf("deleting validation response = %s", conflict.Body)
+	}
+	app.app.State = ApplicationActive
+	post(owner, valid, "text/plain", 400)
+	for _, invalid := range []string{`{}`, `null`, `[]`, `{"stagedRevisionId":1}`,
+		`{"stagedRevisionId":null}`, `{"stagedRevisionId":" "}`, `{"stagedRevisionId":`, valid + `{}`,
+		valid + strings.Repeat(" ", publicationBodyLimit)} {
+		post(owner, invalid, "application/json", 400)
+	}
+}
+
 type countingStageBody struct{ reads int }
 
 func (body *countingStageBody) Read([]byte) (int, error) {

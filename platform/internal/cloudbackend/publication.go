@@ -101,15 +101,15 @@ func (ops *publicationOperations) dropEmptyQueue(namespace string, queue *public
 	}
 }
 
-func (ops *publicationOperations) publish(ctx context.Context, namespace, actor, selected string) (publicationReceipt, error) {
-	queue, attempt, err := ops.submit(ctx, namespace, actor, selected)
+func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
+	queue, attempt, err := ops.submit(ctx, namespace, actor, selection)
 	if err != nil {
 		return publicationReceipt{}, err
 	}
 	return ops.await(ctx, queue, attempt)
 }
 
-func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, selected string) (*publicationQueue, *publicationAttempt, error) {
+func (ops *publicationOperations) submit(ctx context.Context, namespace, actor string, selection publishSelection) (*publicationQueue, *publicationAttempt, error) {
 	queue := ops.acquire(namespace)
 	if queue == nil {
 		return nil, nil, errPublicationUnavailable
@@ -128,7 +128,7 @@ func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, 
 	}
 	// Process lifetime owns admission once it begins. Register a committed
 	// intent while still holding the namespace's acceptance gate.
-	intent, err := ops.store.accept(ops.ctx, namespace, actor, selected)
+	intent, err := ops.store.accept(ops.ctx, namespace, actor, selection)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -49,7 +49,7 @@ func TestPublicationDispatchPersistence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, revision.ID)
+			intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
 			if err != nil {
 				t.Fatal(err)
 			}

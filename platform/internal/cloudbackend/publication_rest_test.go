@@ -39,6 +39,9 @@ func TestPublishREST(t *testing.T) {
 		{"wrong content type", owner, valid, "text/plain", 400},
 		{"missing selection", owner, `{}`, "application/json", 400},
 		{"wrong selection type", owner, `{"selectedRevisionId":1}`, "application/json", 400},
+		{"empty confirmation", owner, `{"selectedRevisionId":"A","currentStagedRevisionId":" "}`, "application/json", 400},
+		{"null confirmation", owner, `{"selectedRevisionId":"A","currentStagedRevisionId":null}`, "application/json", 400},
+		{"wrong confirmation type", owner, `{"selectedRevisionId":"A","currentStagedRevisionId":1}`, "application/json", 400},
 		{"trailing JSON", owner, valid + `{}`, "application/json", 400},
 		{"incomplete JSON", owner, `{"selectedRevisionId":`, "application/json", 400},
 	} {
@@ -91,7 +94,7 @@ type publishRouteStore struct {
 	calls, reads int
 }
 
-func (store *publishRouteStore) accept(context.Context, string, string, string) (publicationIntent, error) {
+func (store *publishRouteStore) accept(context.Context, string, string, publishSelection) (publicationIntent, error) {
 	store.calls++
 	return publicationIntent{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
 }

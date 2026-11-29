@@ -120,7 +120,7 @@ func (result stageHTTPResult) revision(t *testing.T, status string) stageResult 
 		t.Fatalf("Stage response = %d %s, %v, want 200 %s", result.status, result.body, result.err, status)
 	}
 	if status == "unavailable" {
-		for _, absent := range []string{"engineReport", "cloudIssues", "missingVariables"} {
+		for _, absent := range []string{"engineReport", "cloudIssues", "missingVariables", "completedAt"} {
 			if strings.Contains(string(result.body), absent) {
 				t.Fatalf("unavailable Stage disclosed partial results: %s", result.body)
 			}
@@ -128,23 +128,28 @@ func (result stageHTTPResult) revision(t *testing.T, status string) stageResult 
 		if !strings.Contains(wire.Validation.Message, "remains staged") || !strings.Contains(wire.Validation.Message, "explicit Publish") {
 			t.Fatalf("unavailable Stage lacks next steps: %s", result.body)
 		}
-	} else if wire.Validation.CompletedValidation == nil || wire.Validation.EngineReport.Issues == nil ||
+	} else if wire.Validation.CompletedAt == nil || wire.Validation.CompletedValidation == nil || wire.Validation.EngineReport.Issues == nil ||
 		wire.Validation.EngineReport.Skills == nil || wire.Validation.CloudIssues == nil || wire.Validation.MissingVariables == nil {
 		t.Fatalf("completed Stage omitted fields or array shape: %s", result.body)
 	}
 	return wire
 }
 
+type memoryStageReport struct {
+	report    *CompletedValidation
+	checkedAt time.Time
+}
+
 type memoryStagingStore struct {
 	mu       sync.Mutex
 	apps     map[string]stagedRevision
-	reports  map[revisionKey]*CompletedValidation
+	reports  map[revisionKey]memoryStageReport
 	accepted int
 	captured []byte
 }
 
 func makeMemoryStagingStore() *memoryStagingStore {
-	return &memoryStagingStore{apps: make(map[string]stagedRevision), reports: make(map[revisionKey]*CompletedValidation)}
+	return &memoryStagingStore{apps: make(map[string]stagedRevision), reports: make(map[revisionKey]memoryStageReport)}
 }
 
 func (store *memoryStagingStore) accept(_ context.Context, app Application, actor string, digest [sha256.Size]byte, data []byte) (stagedRevision, Application, error) {
@@ -157,21 +162,36 @@ func (store *memoryStagingStore) accept(_ context.Context, app Application, acto
 		current = stagedRevision{Namespace: app.Namespace, ID: fmt.Sprint(store.accepted), Digest: digest, Actor: actor}
 		store.apps[app.Namespace] = current
 	}
-	current.Report = store.reports[revisionKey{app.Namespace, current.ID}]
+	if saved, ok := store.reports[revisionKey{app.Namespace, current.ID}]; ok {
+		current.Report, current.CheckedAt = saved.report, &saved.checkedAt
+	}
 	return current, app, nil
 }
 
-func (store *memoryStagingStore) completed(_ context.Context, key revisionKey) (*CompletedValidation, error) {
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	return store.reports[key], nil
+func (store *memoryStagingStore) selectRevision(context.Context, revisionKey, string) (Application, [sha256.Size]byte, error) {
+	return Application{}, [sha256.Size]byte{}, sql.ErrNoRows
 }
 
-func (store *memoryStagingStore) saveReport(_ context.Context, key revisionKey, report *CompletedValidation) error {
+func (store *memoryStagingStore) readPack(string, [sha256.Size]byte) ([]byte, error) {
+	return nil, errPackMissing
+}
+
+func (store *memoryStagingStore) completed(_ context.Context, key revisionKey) (*CompletedValidation, *time.Time, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	store.reports[key] = report
-	return nil
+	saved, ok := store.reports[key]
+	if !ok {
+		return nil, nil, nil
+	}
+	return saved.report, &saved.checkedAt, nil
+}
+
+func (store *memoryStagingStore) saveReport(_ context.Context, key revisionKey, report *CompletedValidation) (time.Time, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	checkedAt := time.Now().UTC()
+	store.reports[key] = memoryStageReport{report, checkedAt}
+	return checkedAt, nil
 }
 
 type stageFixtureTLS struct {

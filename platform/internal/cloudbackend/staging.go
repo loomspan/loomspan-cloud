@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
@@ -19,8 +22,9 @@ import (
 )
 
 var (
-	errApplicationDeleting = errors.New("application is deleting")
-	errStageUnavailable    = errors.New("could not stage the ZIP")
+	errApplicationDeleting   = errors.New("application is deleting")
+	errStageUnavailable      = errors.New("could not stage the ZIP")
+	errValidationUnavailable = errors.New("could not select the staged ZIP for validation")
 )
 
 type stagedRevision struct {
@@ -35,8 +39,10 @@ type stagedRevision struct {
 
 type stagingStore interface {
 	accept(context.Context, Application, string, [sha256.Size]byte, []byte) (stagedRevision, Application, error)
-	completed(context.Context, revisionKey) (*CompletedValidation, error)
-	saveReport(context.Context, revisionKey, *CompletedValidation) error
+	selectRevision(context.Context, revisionKey, string) (Application, [sha256.Size]byte, error)
+	readPack(string, [sha256.Size]byte) ([]byte, error)
+	completed(context.Context, revisionKey) (*CompletedValidation, *time.Time, error)
+	saveReport(context.Context, revisionKey, *CompletedValidation) (time.Time, error)
 }
 
 type postgresStagingStore struct {
@@ -155,29 +161,64 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 	return revision, app, nil
 }
 
-func (store postgresStagingStore) completed(ctx context.Context, key revisionKey) (*CompletedValidation, error) {
-	var report []byte
-	if err := store.db.QueryRowContext(ctx, "SELECT completed_report FROM cloud_staged_revisions"+
-		" WHERE namespace = $1 AND revision_id = $2", key.namespace, key.id).Scan(&report); err != nil {
-		return nil, err
+func lookupStagedDigest(ctx context.Context, query stagingQuery, key revisionKey) ([sha256.Size]byte, error) {
+	if strings.ContainsRune(key.id, 0) || !utf8.ValidString(key.id) {
+		return [sha256.Size]byte{}, sql.ErrNoRows
 	}
-	return decodeSavedValidation(report)
+	var digest storedDigest
+	err := query.QueryRowContext(ctx, "SELECT digest FROM cloud_staged_revisions"+
+		" WHERE namespace = $1 AND revision_id = $2", key.namespace, key.id).Scan(&digest)
+	return [sha256.Size]byte(digest), err
 }
 
-func (store postgresStagingStore) saveReport(ctx context.Context, key revisionKey, report *CompletedValidation) error {
+func (store postgresStagingStore) selectRevision(ctx context.Context, key revisionKey, actor string) (Application, [sha256.Size]byte, error) {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Application{}, [sha256.Size]byte{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
+	}
+	defer tx.Rollback()
+	app, err := lockOwnedApplication(ctx, tx, key.namespace, actor)
+	if err != nil {
+		return Application{}, [sha256.Size]byte{}, err
+	}
+	digest, err := lookupStagedDigest(ctx, tx, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Application{}, [sha256.Size]byte{}, err
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return Application{}, [sha256.Size]byte{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
+	}
+	return app, digest, nil
+}
+
+func (store postgresStagingStore) readPack(namespace string, digest [sha256.Size]byte) ([]byte, error) {
+	return store.packs.read(namespace, digest)
+}
+
+func (store postgresStagingStore) completed(ctx context.Context, key revisionKey) (*CompletedValidation, *time.Time, error) {
+	var report []byte
+	var checkedAt *time.Time
+	if err := store.db.QueryRowContext(ctx, "SELECT completed_report, checked_at FROM cloud_staged_revisions"+
+		" WHERE namespace = $1 AND revision_id = $2", key.namespace, key.id).Scan(&report, &checkedAt); err != nil {
+		return nil, nil, err
+	}
+	completed, err := decodeSavedValidation(report)
+	return completed, checkedAt, err
+}
+
+func (store postgresStagingStore) saveReport(ctx context.Context, key revisionKey, report *CompletedValidation) (time.Time, error) {
 	encoded, err := json.Marshal(report)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	result, err := store.db.ExecContext(ctx, "UPDATE cloud_staged_revisions SET completed_report = $1::json,"+
-		" checked_at = clock_timestamp() WHERE namespace = $2 AND revision_id = $3", string(encoded), key.namespace, key.id)
-	if err != nil {
-		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return fmt.Errorf("save completed report for %d revisions: %w", count, errors.Join(err, sql.ErrNoRows))
-	}
-	return nil
+	var checkedAt time.Time
+	err = store.db.QueryRowContext(ctx, "UPDATE cloud_staged_revisions SET completed_report = $1::json,"+
+		" checked_at = clock_timestamp() WHERE namespace = $2 AND revision_id = $3 RETURNING checked_at",
+		string(encoded), key.namespace, key.id).Scan(&checkedAt)
+	return checkedAt, err
 }
 
 type stageResult struct {
@@ -199,7 +240,7 @@ type stagingOperations struct {
 	logger          *slog.Logger
 
 	mu      sync.Mutex
-	active  map[revisionKey]*stageAttempt
+	active  map[revisionKey][]*stageAttempt
 	closed  bool
 	workers sync.WaitGroup
 }
@@ -210,7 +251,7 @@ func newStagingOperations(ctx context.Context, store stagingStore, missionTimeou
 ) *stagingOperations {
 	return &stagingOperations{
 		ctx: ctx, store: store, missionTimeout: missionTimeout, configuredNames: configuredNames,
-		placement: placement, logger: logger, active: make(map[revisionKey]*stageAttempt),
+		placement: placement, logger: logger, active: make(map[revisionKey][]*stageAttempt),
 	}
 }
 
@@ -224,22 +265,57 @@ func (operations *stagingOperations) stage(ctx context.Context, app Application,
 		return stageResult{}, err
 	}
 	if revision.Report != nil {
-		return stageResult{revision.ID, completedFeedback(revision.Report)}, nil
+		return stageResult{revision.ID, completedFeedback(revision.Report, revision.CheckedAt)}, nil
 	}
-	attempt := operations.claim(revisionKey{app.Namespace, revision.ID}, app, data, pack.Variables)
+	attempt := operations.claim(revisionKey{app.Namespace, revision.ID}, app, data, pack.Variables, false)
+	return waitForStageAttempt(ctx, revision.ID, attempt, false)
+}
+
+func (operations *stagingOperations) revalidate(ctx context.Context, app Application, actor cloudauth.Caller, id string) (stageResult, error) {
+	key := revisionKey{app.Namespace, id}
+	readCtx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	app, digest, err := operations.store.selectRevision(readCtx, key, actor.Email())
+	cancel()
+	if err != nil {
+		return stageResult{}, err
+	}
+	// Selection commits a snapshot of the settings. The attempt only needs
+	// the complete verified bytes once it has read the ZIP.
+	data, err := operations.store.readPack(key.namespace, digest)
+	if errors.Is(err, errPackMissing) {
+		return stageResult{}, sql.ErrNoRows
+	}
+	if err != nil {
+		return stageResult{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
+	}
+	pack, err := publicationpack.Inspect(key.namespace, data)
+	if err != nil {
+		return stageResult{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
+	}
+	attempt := operations.claim(key, app, data, pack.Variables, true)
+	return waitForStageAttempt(ctx, id, attempt, true)
+}
+
+func waitForStageAttempt(ctx context.Context, id string, attempt *stageAttempt, explicit bool) (stageResult, error) {
 	select {
 	case <-attempt.done:
-		return stageResult{revision.ID, attempt.result}, nil
+		result := attempt.result
+		if explicit && result.Status == "unavailable" {
+			result = unavailableValidationFeedback(result.shuttingDown, explicitValidationUnavailableMessage)
+		}
+		return stageResult{id, result}, nil
 	case <-ctx.Done():
 		return stageResult{}, ctx.Err()
 	}
 }
 
-func (operations *stagingOperations) claim(key revisionKey, app Application, data []byte, variables publicationpack.Discovery) *stageAttempt {
+func (operations *stagingOperations) claim(key revisionKey, app Application, data []byte, variables publicationpack.Discovery, explicit bool) *stageAttempt {
 	operations.mu.Lock()
 	defer operations.mu.Unlock()
-	if attempt := operations.active[key]; attempt != nil {
-		return attempt
+	// With no cached report, Stage shares the oldest active attempt for
+	// the same revision. Explicit calls always start a fresh attempt.
+	if active := operations.active[key]; !explicit && len(active) > 0 {
+		return active[0]
 	}
 	attempt := &stageAttempt{done: make(chan struct{})}
 	if operations.closed || operations.ctx.Err() != nil {
@@ -247,13 +323,19 @@ func (operations *stagingOperations) claim(key revisionKey, app Application, dat
 		close(attempt.done)
 		return attempt
 	}
-	operations.active[key] = attempt
+	operations.active[key] = append(operations.active[key], attempt)
 	operations.workers.Go(func() {
-		result := operations.validate(key, app, data, variables)
+		result := operations.validate(key, app, data, variables, explicit)
 		operations.mu.Lock()
 		defer operations.mu.Unlock()
 		attempt.result = result
-		delete(operations.active, key)
+		active := operations.active[key]
+		active = slices.DeleteFunc(active, func(candidate *stageAttempt) bool { return candidate == attempt })
+		if len(active) == 0 {
+			delete(operations.active, key)
+		} else {
+			operations.active[key] = active
+		}
 		close(attempt.done)
 	})
 	return attempt
@@ -262,17 +344,19 @@ func (operations *stagingOperations) claim(key revisionKey, app Application, dat
 const reportSQLTimeout = 5 * time.Second
 
 func (operations *stagingOperations) validate(key revisionKey, app Application, data []byte,
-	variables publicationpack.Discovery,
+	variables publicationpack.Discovery, explicit bool,
 ) stageValidation {
-	readCtx, cancel := context.WithTimeout(operations.ctx, reportSQLTimeout)
-	report, err := operations.store.completed(readCtx, key)
-	cancel()
-	if err != nil {
-		operations.logger.Warn("Could not load staged validation feedback", "reason", databaseReason(err))
-		return unavailableFeedback(false)
-	}
-	if report != nil {
-		return completedFeedback(report)
+	if !explicit {
+		readCtx, cancel := context.WithTimeout(operations.ctx, reportSQLTimeout)
+		report, checkedAt, err := operations.store.completed(readCtx, key)
+		cancel()
+		if err != nil {
+			operations.logger.Warn("Could not load staged validation feedback", "reason", databaseReason(err))
+			return unavailableFeedback(false)
+		}
+		if report != nil {
+			return completedFeedback(report, checkedAt)
+		}
 	}
 	feedback := operations.validateConfiguredNames(app, data, variables)
 	if feedback.CompletedValidation == nil {
@@ -280,10 +364,12 @@ func (operations *stagingOperations) validate(key revisionKey, app Application, 
 	}
 	saveCtx, cancel := context.WithTimeout(operations.ctx, reportSQLTimeout)
 	defer cancel()
-	if err := operations.store.saveReport(saveCtx, key, feedback.CompletedValidation); err != nil {
+	checkedAt, err := operations.store.saveReport(saveCtx, key, feedback.CompletedValidation)
+	if err != nil {
 		operations.logger.Warn("Could not save staged validation feedback", "reason", databaseReason(err))
 		return unavailableFeedback(false)
 	}
+	feedback.CompletedAt = &checkedAt
 	return feedback
 }
 
@@ -308,7 +394,7 @@ func (operations *stagingOperations) validateConfiguredNames(app Application, da
 	if err != nil {
 		return unavailableFeedback(false)
 	}
-	return completedFeedback(report)
+	return completedFeedback(report, nil)
 }
 
 func (operations *stagingOperations) waitForShutdown() {

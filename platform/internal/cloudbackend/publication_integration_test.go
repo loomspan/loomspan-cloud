@@ -244,7 +244,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		    VALUES ($1,$2,$3,$4,$5)`, stageNamespace, revision, hex.EncodeToString(digest[:]), publicationpack.FormatVersion, testissuer.OwnerEmail)
 		sqlExec(t, db, "UPDATE cloud_applications SET current_staged_revision=$2 WHERE namespace=$1", stageNamespace, revision)
 		staging := postgresStagingStore{db, packs}
-		if err := staging.saveReport(ctx, revisionKey{stageNamespace, revision}, &CompletedValidation{}); err != nil {
+		if _, err := staging.saveReport(ctx, revisionKey{stageNamespace, revision}, &CompletedValidation{}); err != nil {
 			t.Fatal(err)
 		}
 		advice := readStagedFeedback(t, db, stageNamespace, revision)
@@ -325,10 +325,8 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			}
 			// Simulate a candidate ZIP removal after the retention policy
 			// has selected a digest. The same lock protects the final check.
-			var protected bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM cloud_publication_requests
-				WHERE namespace=$1 AND digest=$2 AND status IN ('pending','unconfirmed'))`,
-				stageNamespace, hex.EncodeToString(revision.Digest[:])).Scan(&protected); err != nil {
+			protected, err := packDigestProtected(ctx, tx, stageNamespace, revision.Digest)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !protected {
@@ -342,7 +340,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			return !protected
 		}
 		first := stage("accepted before removal")
-		accepted, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, first.ID)
+		accepted, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: first.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -353,15 +351,56 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if data, err := store.readPack(accepted); err != nil || sha256.Sum256(data) != first.Digest {
 			t.Fatalf("protected ZIP failed verification: %v", err)
 		}
+		if remove(second) {
+			t.Fatal("retention removed the current staged ZIP")
+		}
+		shared := stage("accepted before removal")
+		if shared.ID == first.ID || shared.Digest != first.Digest {
+			t.Fatal("the historical upload did not acquire a separate revision of the shared ZIP")
+		}
 		if !remove(second) {
 			t.Fatal("fixture did not remove the unprotected candidate")
 		}
-		_, err = store.accept(ctx, stageNamespace, testissuer.OwnerEmail, second.ID)
+		_, err = store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
+			selectedRevisionID: second.ID, currentStagedRevisionID: shared.ID,
+		})
 		var selection publicationSelection
 		if !errors.As(err, &selection) || !strings.Contains(selection.Message, "Re-upload") {
 			t.Fatalf("selected removed pack = %v", err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 1)
+		successor, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: shared.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		newer := stage("unrelated current staging")
+		if _, err := store.record(ctx, accepted, publicationOutcome{status: publicationFailed, failureCode: 503, message: "fixture failure"}); err != nil {
+			t.Fatal(err)
+		}
+		if remove(first) {
+			t.Fatal("failing the first receipt released the ZIP shared by another revision's receipt")
+		}
+		identity := EngineIdentity{PodUID: "fixture", InstanceID: jvmOne}
+		if err := store.recordDispatch(ctx, successor, publicationDispatch{identity: identity}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationUnconfirmed, identity: identity}); err != nil {
+			t.Fatal(err)
+		}
+		if remove(first) {
+			t.Fatal("retention removed an unconfirmed request's ZIP")
+		}
+		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, identity: identity, confirmedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if remove(shared) {
+			t.Fatal("retention removed the current published ZIP")
+		}
+		seedConfirmedPublication(t, db, stageNamespace, newer.ID, "latest")
+		if !remove(shared) {
+			t.Fatal("a historical success or terminal failure held an otherwise unprotected ZIP")
+		}
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 3)
 	})
 
 	t.Run("durable requests and scoped REST", func(t *testing.T) {
@@ -558,7 +597,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','unconfirmed')", 0)
 		missingMount := postgresPublicationStore{db, packStore{filepath.Join(root, "unmounted")}, cloudconfig.DefaultMissionTimeoutPolicy()}
-		if _, err := missingMount.accept(ctx, namespace, testissuer.OwnerEmail, blankRevision.ID); !errors.Is(err, errPublicationUnavailable) {
+		if _, err := missingMount.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
 			t.Fatalf("missing pack mount was not reported as storage unavailable: %v", err)
 		}
 		gate, err := db.BeginTx(ctx, nil)
@@ -648,7 +687,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, rev.ID)
+					intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: rev.ID})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -811,14 +850,23 @@ func TestPublishPlacement(t *testing.T) {
 	bearer := issuer.bearer(t, testissuer.OwnerEmail)
 	namespace := createStageApplication(t, ctx, base, bearer, "sales")
 	db := stateOf(t, backend).DB
-	pack := stageArchive(t, namespace, "loomspan: {}\n")
-	staged, _, err := (postgresStagingStore{db, packStore{root}}).accept(ctx, Application{Namespace: namespace},
-		testissuer.OwnerEmail, sha256.Sum256(pack), pack)
-	if err != nil {
-		t.Fatal(err)
+	staging := postgresStagingStore{db, packStore{root}}
+	acceptedStage := func(label string) stagedRevision {
+		t.Helper()
+		pack := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label})
+		staged, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(pack), pack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return staged
 	}
+	prior := acceptedStage("serving")
+	seedConfirmedPublication(t, db, namespace, prior.ID, "serving-version")
+	staged := acceptedStage("reviewed")
+	currentStageID := acceptedStage("newer stage").ID
 	publish := func() publishHTTPResult {
-		return publicationCall(ctx, http.MethodPost, base, namespace, bearer, staged.ID)
+		fixture := reviewedPackFixture{ctx: ctx, base: base, namespace: namespace, owner: bearer}
+		return reviewedPublicationResponse(sendStage(http.DefaultClient, fixture.publish(staged.ID, currentStageID)))
 	}
 	assertFailed := func(result publishHTTPResult, messages ...string) publicationReceipt {
 		t.Helper()
@@ -847,7 +895,7 @@ func TestPublishPlacement(t *testing.T) {
 	}
 	source.update(t, publicationPod("original", false))
 	waitStagePlacement(t, backend)
-	sqlExec(t, db, "ALTER TABLE cloud_publication_requests ADD CONSTRAINT fixture_deny_dispatch CHECK (pod_uid IS NULL)")
+	sqlExec(t, db, "ALTER TABLE cloud_publication_requests ADD CONSTRAINT fixture_deny_dispatch CHECK (pod_uid IS NULL) NOT VALID")
 	assertFailed(publish(), "Could not record publication dispatch. No Publish request was sent.")
 	sqlExec(t, db, "ALTER TABLE cloud_publication_requests DROP CONSTRAINT fixture_deny_dispatch")
 	if validates.Load() != 1 || installs.Load() != 0 {
@@ -858,12 +906,13 @@ func TestPublishPlacement(t *testing.T) {
 	inFlight := make(chan publishHTTPResult, 1)
 	go func() { inFlight <- publish() }()
 	awaitSignal(t, validation.entered)
-	source.update(t, publicationPod("original", true))
-	waitShutdown(true, 1)
+	source.update(t, publicationPod("original", true), publicationPod("replacement", false))
+	waitShutdown(true, 2)
 	close(validation.release)
 	assertFailed(<-inFlight, "shutting down", "No Publish request was sent.")
-	if validates.Load() != 2 || installs.Load() != 0 {
-		t.Fatal("Publish reused eligibility from before Validate")
+	current, err := backend.CurrentConfirmedPublication(ctx, namespace)
+	if validates.Load() != 2 || installs.Load() != 0 || err != nil || current.RevisionID != prior.ID || current.Version != "serving-version" {
+		t.Fatalf("placement rejection dispatched a Publish or changed durable current: %+v, %v", current, err)
 	}
 	source.update(t, publicationPod("original", false))
 	waitStagePlacement(t, backend)

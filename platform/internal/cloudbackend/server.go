@@ -82,7 +82,7 @@ func (backend *Backend) servingHandler() http.Handler {
 		if !ready {
 			_, pattern := backend.api.routes.Handler(request)
 			switch pattern {
-			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + publishApplicationPath,
+			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
 				"GET " + applicationVariablesPath, "PUT " + applicationVariablesPath, "DELETE " + applicationVariablesPath:
 			default:
