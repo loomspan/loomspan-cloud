@@ -114,7 +114,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		namespace := createStageApplication(t, ctx, base, bearer, "sales")
 		db := stateOf(t, backend).DB
 		packs := packStore{root}
-		store := postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
+		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 		_, err := store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
 		var selection publicationSelection
 		if !errors.As(err, &selection) || selection.Code != "not_yet_published" {
@@ -122,7 +122,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 0)
 		data := stageArchive(t, stageNamespace, "loomspan: {}\n")
-		staging := postgresStagingStore{db, packs}
+		staging := postgresStagingStore{db: db, packs: packs}
 		digest := sha256.Sum256(data)
 		revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, digest, data)
 		if err != nil {
@@ -248,7 +248,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		sqlExec(t, db, `INSERT INTO cloud_staged_revisions (namespace, revision_id, digest, format_version, staged_by)
 		    VALUES ($1,$2,$3,$4,$5)`, stageNamespace, revision, hex.EncodeToString(digest[:]), publicationpack.FormatVersion, testissuer.OwnerEmail)
 		sqlExec(t, db, "UPDATE cloud_applications SET current_staged_revision=$2 WHERE namespace=$1", stageNamespace, revision)
-		staging := postgresStagingStore{db, packs}
+		staging := postgresStagingStore{db: db, packs: packs}
 		if _, err := staging.saveReport(ctx, revisionKey{stageNamespace, revision}, &CompletedValidation{}); err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +280,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='ambiguous-legacy'", 0)
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='recorded-legacy' AND pod_uid='phase-one-pod'", 1)
 		assertCount(t, db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id='phase-one-request'", 1)
-		store := postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
+		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 		current, err := currentConfirmedPublication(ctx, db, stageNamespace)
 		if err != nil || current.Version != version || current.Digest != digest || current.RevisionID != revision {
 			t.Fatalf("upgraded current = %+v, %v", current, err)
@@ -308,7 +308,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
 		sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 		packs := packStore{t.TempDir()}
-		staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
+		staging, store := postgresStagingStore{db: db, packs: packs}, postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 		stage := func(label string) stagedRevision {
 			t.Helper()
 			data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
@@ -598,7 +598,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			stageEntry{"loomspan/skills/blank.yaml", "name: echo\nexecutor: echo\nconfig: {release: {$var: ' '}}\n"})
 		// Stage rejects this pack before acceptance. Seed retained bytes
 		// directly to exercise Publish's independent authored preflight.
-		staging := postgresStagingStore{db, packStore{root}}
+		staging := postgresStagingStore{db: db, packs: packStore{root}}
 		blankRevision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(blankPack), blankPack)
 		if err != nil {
 			t.Fatal(err)
@@ -610,7 +610,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatalf("required variable faults called Publish, total installs %d", installs.Load())
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','unconfirmed')", 0)
-		missingMount := postgresPublicationStore{db, packStore{filepath.Join(root, "unmounted")}, cloudconfig.DefaultMissionTimeoutPolicy()}
+		missingMount := postgresPublicationStore{db: db, packs: packStore{filepath.Join(root, "unmounted")}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 		if _, err := missingMount.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
 			t.Fatalf("missing pack mount was not reported as storage unavailable: %v", err)
 		}
@@ -693,7 +693,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 				sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
 				sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
 				packs := packStore{t.TempDir()}
-				staging, store := postgresStagingStore{db, packs}, postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
+				staging, store := postgresStagingStore{db: db, packs: packs}, postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 				accept := func(label string) publicationIntent {
 					t.Helper()
 					data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
@@ -866,7 +866,7 @@ func TestPublishPlacement(t *testing.T) {
 	bearer := issuer.bearer(t, testissuer.OwnerEmail)
 	namespace := createStageApplication(t, ctx, base, bearer, "sales")
 	db := stateOf(t, backend).DB
-	staging := postgresStagingStore{db, packStore{root}}
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
 	acceptedStage := func(label string) stagedRevision {
 		t.Helper()
 		pack := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label})

@@ -48,6 +48,7 @@ type stagingStore interface {
 type postgresStagingStore struct {
 	db    *sql.DB
 	packs packStore
+	log   *operationsLog
 }
 
 type revisionKey struct {
@@ -137,7 +138,8 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 	if err := store.packs.ensure(app.Namespace, digest, data); err != nil {
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: store pack: %w", errStageUnavailable, err)
 	}
-	if revision.ID == "" || revision.Digest != digest {
+	newRevision := revision.ID == "" || revision.Digest != digest
+	if newRevision {
 		revision = stagedRevision{
 			Namespace: app.Namespace, ID: rand.Text(), Digest: digest,
 			FormatVersion: publicationpack.FormatVersion, Actor: actor,
@@ -157,6 +159,11 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 	}
 	if err := tx.Commit(); err != nil {
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: commit: %w", errStageUnavailable, err)
+	}
+	if newRevision {
+		store.log.append(revision.Namespace, operationLogEntry{
+			Actor: revision.Actor, At: revision.StagedAt, Action: "push", StagedRevisionID: revision.ID,
+		})
 	}
 	return revision, app, nil
 }

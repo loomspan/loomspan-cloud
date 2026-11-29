@@ -128,7 +128,7 @@ func TestPublishOutboundDeadline(t *testing.T) {
 			bearer := signREST(t, issuer.key, testissuer.Claims(issuer.url, testissuer.OwnerEmail, time.Now(), 2*time.Minute))
 			namespace := createStageApplication(t, ctx, base, bearer, "sales")
 			pack := stageArchive(t, namespace, "loomspan: {}\n")
-			staging := postgresStagingStore{state.DB, packStore{root}}
+			staging := postgresStagingStore{db: state.DB, packs: packStore{root}}
 			staged, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(pack), pack)
 			if err != nil {
 				t.Fatal(err)

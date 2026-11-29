@@ -294,6 +294,9 @@ func assertCount(t *testing.T, db *sql.DB, statement string, want int) {
 
 func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger, issuer ...string) (string, func()) {
 	t.Helper()
+	if deps.ApplicationLogRoot == "" {
+		deps.ApplicationLogRoot = t.TempDir()
+	}
 	if deps.VariableKeyFile == "" {
 		deps.VariableKeyFile = filepath.Join(t.TempDir(), "variable-key")
 		writeFixtureVariableKey(t, deps.VariableKeyFile, 1)

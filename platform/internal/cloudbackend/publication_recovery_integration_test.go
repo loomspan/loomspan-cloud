@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,17 +28,22 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "publication_recovery")
-	root, issuer := t.TempDir(), newRESTIssuer(t)
-	initial := New()
-	base, stop := stageSQLBackend(t, ctx, initial, fixture, root, issuer)
+	root, logRoot, issuer := t.TempDir(), t.TempDir(), newRESTIssuer(t)
+	logger := slog.New(slog.DiscardHandler)
+	start := func(t *testing.T, backend *Backend) (string, func()) {
+		t.Helper()
+		return serveOperationsLogFixture(t, ctx, backend, fixture, root, logRoot, issuer, logger)
+	}
+	base, stop := start(t, New())
 	bearer := issuer.bearer(t, testissuer.OwnerEmail)
 	namespace := createStageApplication(t, ctx, base, bearer, "sales")
 	packs := packStore{root}
 	db := openFixture(t, ctx, fixture)
 	defer db.Close()
 	stop()
-	staging := postgresStagingStore{db, packs}
-	store := postgresPublicationStore{db, packs, cloudconfig.DefaultMissionTimeoutPolicy()}
+	log := &operationsLog{root: logRoot, logger: logger}
+	staging := postgresStagingStore{db: db, packs: packs, log: log}
+	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(), log: log}
 	data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "queued"})
 	digest := sha256.Sum256(data)
 	revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, digest, data)
@@ -57,7 +63,7 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 		child.Env = append(os.Environ(), "LOOMSPAN_TEST_PGDB="+fixture.Database,
 			publicationDispatchFixture+"=before", "LOOMSPAN_TEST_PUBLICATION_REQUEST="+intent.receipt.RequestID)
 		interruptDispatchChild(t, ctx, child)
-		base, _ := stageSQLBackend(t, ctx, New(), fixture, root, issuer)
+		base, stop := start(t, New())
 		var response publishHTTPResult
 		deadline := time.Now().Add(3 * time.Second)
 		for {
@@ -80,6 +86,18 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 		if err != nil || durable.failureStatus != http.StatusServiceUnavailable {
 			t.Fatalf("durable failure = %+v, %v", durable, err)
 		}
+		eventually(t, "interrupted outcome appended", func() bool {
+			entries, err := log.read(namespace)
+			return err == nil && len(publicationLogEntries(entries, receipt.RequestID)) == 2
+		})
+		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), receipt.RequestID), receipt, publicationFailed)
+		stop()
+		reopened := New()
+		reopenedBase, _ := start(t, reopened)
+		if err := stateOf(t, reopened).publications.recovery.ensureStartup(namespace); err != nil {
+			t.Fatal(err)
+		}
+		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, reopenedBase, namespace, bearer), receipt.RequestID), receipt, publicationFailed)
 	})
 
 	t.Run("marked_request_reopens_and_exact_exit_releases_hold", func(t *testing.T) {
@@ -98,13 +116,14 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		recovery := New()
-		base, stop := stageSQLBackend(t, ctx, recovery, fixture, root, issuer)
+		base, stop := start(t, recovery)
 		eventually(t, "old marked receipt becomes unconfirmed", func() bool {
 			receipt, err := store.readReceipt(ctx, namespace, accepted.receipt.RequestID)
 			return err == nil && receipt.Status == publicationUnconfirmed
 		})
 		lookup := publicationCall(ctx, http.MethodGet, base, namespace, bearer, accepted.receipt.RequestID)
 		lookup.want(t, http.StatusOK, unconfirmedMessage)
+		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), accepted.receipt.RequestID), accepted.receipt, "")
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -147,8 +166,9 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 			t.Fatalf("late matching evidence reopened an exited request: %+v, %v", receipt, err)
 		}
 		stop()
-		base, _ = stageSQLBackend(t, ctx, New(), fixture, root, issuer)
+		base, _ = start(t, New())
 		publicationCall(ctx, http.MethodGet, base, namespace, bearer, accepted.receipt.RequestID).want(t, 200, originalJVMExitMessage)
+		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), accepted.receipt.RequestID), accepted.receipt, "")
 	})
 }
 
@@ -158,9 +178,10 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "publication_restore")
-			root, issuer := t.TempDir(), newRESTIssuer(t)
+			root, logRoot, issuer := t.TempDir(), t.TempDir(), newRESTIssuer(t)
+			logger := slog.New(slog.DiscardHandler)
 			bearer := issuer.bearer(t, testissuer.OwnerEmail)
-			base, stop := stageSQLBackend(t, ctx, New(), fixture, root, issuer)
+			base, stop := serveOperationsLogFixture(t, ctx, New(), fixture, root, logRoot, issuer, logger)
 			first := createStageApplication(t, ctx, base, bearer, "first")
 			second := createStageApplication(t, ctx, base, bearer, "second")
 			deleting := createStageApplication(t, ctx, base, bearer, "retired")
@@ -171,7 +192,7 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			authored := strings.Replace(string(corpus), "release: staged", "release: {$var: release}", 1)
-			staging := postgresStagingStore{db, packStore{root}}
+			staging := postgresStagingStore{db: db, packs: packStore{root}}
 			packs := map[string][]byte{}
 			for _, namespace := range []string{first, second, deleting} {
 				settingRequest(t, ctx, base, namespace, bearer, "/variables", `{"name":"release","value":"`+namespace+`"}`).want(t, 204)
@@ -192,7 +213,8 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store := postgresPublicationStore{db, packStore{root}, cloudconfig.DefaultMissionTimeoutPolicy()}
+			store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(),
+				log: &operationsLog{root: logRoot, logger: logger}}
 			candidate, err := store.accept(ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidateRevision.ID})
 			if err != nil {
 				t.Fatal(err)
@@ -208,6 +230,9 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}
 			firstHistory := reviewedPackFixture{base: base, ctx: ctx, namespace: first, owner: bearer}
 			historyBefore := readRetainedHistory(t, firstHistory, "").Published
+			logsBefore := readOperationsLog(t, ctx, base, first, bearer)
+			secondLogsBefore := readOperationsLog(t, ctx, base, second, bearer)
+			checkPublicationLogEntries(t, publicationLogEntries(logsBefore, candidate.receipt.RequestID), candidate.receipt, "")
 			confirmationBefore, err := store.lastConfirmation(ctx, first)
 			if err != nil {
 				t.Fatal(err)
@@ -281,7 +306,7 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}, snapshot))
 			source := make(publicationPodSource)
 			setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), source.run)
-			base, _ = stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+			base, _ = serveOperationsLogFixture(t, ctx, backend, fixture, root, logRoot, issuer, logger)
 			pod := publicationPod("restore", false)
 			pod.Ready = true
 			source.update(t, pod)
@@ -322,6 +347,10 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			if requests.Load() != 2 {
 				t.Fatalf("a matching reconnect resent an engine request: %d", requests.Load())
 			}
+			if !slices.Equal(readOperationsLog(t, ctx, base, first, bearer), logsBefore) ||
+				!slices.Equal(readOperationsLog(t, ctx, base, second, bearer), secondLogsBefore) {
+				t.Fatal("unknown original outcome or direct restore added publication history")
+			}
 		})
 	}
 }
@@ -338,7 +367,7 @@ func TestPublicationRecoveryRechecksConcurrentAcceptance(t *testing.T) {
 			namespace := createStageApplication(t, ctx, base, bearer, "sales")
 			db := openFixture(t, ctx, fixture)
 			defer db.Close()
-			staging := postgresStagingStore{db, packStore{root}}
+			staging := postgresStagingStore{db: db, packs: packStore{root}}
 			stage := func(asset string) string {
 				data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", asset})
 				revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
@@ -459,7 +488,7 @@ func testPublicationRecoveryFreshRestoreObservation(t *testing.T, initialStatus 
 	stop()
 	db := openFixture(t, ctx, fixture)
 	defer db.Close()
-	staging := postgresStagingStore{db, packStore{root}}
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
 	store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 	stage := func(asset string) string {
 		t.Helper()
@@ -572,7 +601,7 @@ func TestPublicationRecoverySnapshotCannotConfirmLaterRestart(t *testing.T) {
 	stop()
 	db := openFixture(t, ctx, fixture)
 	defer db.Close()
-	staging := postgresStagingStore{db, packStore{root}}
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
 	store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 	data := stageArchive(t, namespace, "loomspan: {}\n")
 	revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
@@ -637,7 +666,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	namespace := createStageApplication(t, t.Context(), base, bearer, "sales")
 	db := openFixture(t, t.Context(), fixture)
 	defer db.Close()
-	staging := postgresStagingStore{db, packStore{root}}
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
 	store := postgresPublicationStore{db: db, packs: packStore{root}}
 	stage := func(asset string) string {
 		data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", asset})

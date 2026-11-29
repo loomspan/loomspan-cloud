@@ -8,15 +8,16 @@ import (
 )
 
 const (
-	DefaultPath      = "/etc/loomspan/config/cloud.yaml"
-	PasswordPath     = "/etc/loomspan/postgres/password"
-	EngineTLSDir     = "/etc/loomspan/engine-tls"
-	EngineClientCert = EngineTLSDir + "/tls.crt"
-	EngineClientKey  = EngineTLSDir + "/tls.key"
-	EngineTrustedCA  = EngineTLSDir + "/ca.crt"
-	EngineSelector   = "app.kubernetes.io/name=execution-engine"
-	PackRoot         = "/var/lib/loomspan/packs"
-	EngineTraceRoot  = "/var/lib/loomspan/engine-traces"
+	DefaultPath        = "/etc/loomspan/config/cloud.yaml"
+	PasswordPath       = "/etc/loomspan/postgres/password"
+	EngineTLSDir       = "/etc/loomspan/engine-tls"
+	EngineClientCert   = EngineTLSDir + "/tls.crt"
+	EngineClientKey    = EngineTLSDir + "/tls.key"
+	EngineTrustedCA    = EngineTLSDir + "/ca.crt"
+	EngineSelector     = "app.kubernetes.io/name=execution-engine"
+	PackRoot           = "/var/lib/loomspan/packs"
+	ApplicationLogRoot = "/var/lib/loomspan/application-logs"
+	EngineTraceRoot    = "/var/lib/loomspan/engine-traces"
 
 	defaultQuotaBytes = 100_000_000
 )

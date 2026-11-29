@@ -41,15 +41,42 @@ func (store postgresPublicationStore) classifyInterrupted(ctx context.Context, n
 	if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE cloud_publication_requests p SET
+	rows, err := tx.QueryContext(ctx, `WITH classified AS (UPDATE cloud_publication_requests p SET
 		status = CASE WHEN pod_uid IS NULL THEN 'failed' ELSE 'unconfirmed' END,
 		failure_status = CASE WHEN pod_uid IS NULL THEN 503 END,
 		diagnostic = CASE WHEN pod_uid IS NULL THEN convert_to('Interrupted before dispatch','UTF8') END
 		FROM cloud_applications a WHERE a.namespace = p.namespace AND a.lifecycle_state = 'Active'
-			AND p.namespace = $1 AND p.acceptance_order <= $2 AND p.status = 'pending'`, namespace, cutoff); err != nil {
+			AND p.namespace = $1 AND p.acceptance_order <= $2 AND p.status = 'pending'
+		RETURNING p.request_id, p.actor, p.operation, p.target_version, p.status, p.acceptance_order)
+		SELECT request_id, actor, operation, target_version FROM classified WHERE status = 'failed'
+		ORDER BY acceptance_order`, namespace, cutoff)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	defer rows.Close()
+	var events []operationLogEntry
+	for rows.Next() {
+		entry := operationLogEntry{Event: "outcome", Status: publicationFailed}
+		if err := rows.Scan(&entry.RequestID, &entry.Actor, &entry.Action, &entry.TargetVersion); err != nil {
+			return err
+		}
+		events = append(events, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	at := time.Now()
+	for _, entry := range events {
+		entry.At = at
+		store.log.append(namespace, entry)
+	}
+	return nil
 }
 
 type recoveryRequest struct {

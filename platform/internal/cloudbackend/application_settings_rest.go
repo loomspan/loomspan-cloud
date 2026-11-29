@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"time"
 )
 
 const tracePolicyPath = createApplicationPath + "/{applicationId}/settings/trace-policy"
@@ -35,9 +36,16 @@ func (backend *Backend) setApplicationRequests(writer http.ResponseWriter, reque
 		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with a requestsEnabled boolean.")
 		return
 	}
-	_, err = setRequestsEnabled(request.Context(), state.DB, app.Namespace, caller.Email(), *body.RequestsEnabled)
+	changed, err := setRequestsEnabled(request.Context(), state.DB, app.Namespace, caller.Email(), *body.RequestsEnabled)
 	switch {
 	case err == nil:
+		if changed {
+			action := "requests_disabled"
+			if *body.RequestsEnabled {
+				action = "requests_enabled"
+			}
+			state.operationsLog.append(app.Namespace, operationLogEntry{Actor: caller.Email(), At: time.Now(), Action: action})
+		}
 		writer.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errApplicationDeleting):
 		writeApplicationDeleting(writer)

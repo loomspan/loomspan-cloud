@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
@@ -33,6 +34,7 @@ type variableSettingsStore interface {
 type postgresVariableStore struct {
 	db  *sql.DB
 	key cipher.AEAD
+	log *operationsLog
 }
 
 func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher.AEAD, error) {
@@ -147,20 +149,17 @@ func (store postgresVariableStore) set(ctx context.Context, namespace, actor, na
 		return errInvalidVariableValue
 	}
 	sealed := store.key.Seal(nil, nil, []byte(value), variableContext(namespace, name))
-	return store.edit(ctx, namespace, actor, `INSERT INTO cloud_application_variables (namespace, name, ciphertext)
-		VALUES ($1, $2, $3) ON CONFLICT (namespace, name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext`,
-		namespace, []byte(name), sealed)
+	return store.edit(ctx, namespace, actor, name, sealed)
 }
 
 func (store postgresVariableStore) remove(ctx context.Context, namespace, actor, name string) error {
 	if publicationpack.VariableNameError(name) != "" {
 		return errInvalidVariableName
 	}
-	return store.edit(ctx, namespace, actor, "DELETE FROM cloud_application_variables WHERE namespace = $1 AND name = $2",
-		namespace, []byte(name))
+	return store.edit(ctx, namespace, actor, name, nil)
 }
 
-func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, query string, args ...any) error {
+func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, name string, sealed []byte) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -169,8 +168,39 @@ func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, q
 	if _, err := lockOwnedApplication(ctx, tx, namespace, actor); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+	key := []byte(name)
+	action := "variable_set"
+	if sealed == nil {
+		result, err := tx.ExecContext(ctx, "DELETE FROM cloud_application_variables WHERE namespace = $1 AND name = $2", namespace, key)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return tx.Commit()
+		}
+		action = "variable_remove"
+	} else {
+		var configured bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cloud_application_variables
+			WHERE namespace = $1 AND name = $2)`, namespace, key).Scan(&configured); err != nil {
+			return err
+		}
+		if configured {
+			action = "variable_replace"
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cloud_application_variables (namespace, name, ciphertext)
+			VALUES ($1, $2, $3) ON CONFLICT (namespace, name) DO UPDATE SET ciphertext = EXCLUDED.ciphertext`,
+			namespace, key, sealed); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return tx.Commit()
+	store.log.append(namespace, operationLogEntry{Actor: actor, At: time.Now(), Action: action, Name: name})
+	return nil
 }

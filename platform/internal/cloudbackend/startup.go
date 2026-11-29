@@ -20,16 +20,17 @@ import (
 )
 
 type RuntimeState struct {
-	Startup      cloudconfig.Startup
-	Reloadable   *cloudconfig.Reloadable
-	DB           *sql.DB
-	Verifier     *cloudauth.Verifier
-	Applications *ApplicationOperations
-	staging      *stagingOperations
-	publications *publicationOperations
-	packHistory  retainedPackOperations
-	variables    variableSettingsStore
-	logger       *slog.Logger
+	Startup       cloudconfig.Startup
+	Reloadable    *cloudconfig.Reloadable
+	DB            *sql.DB
+	Verifier      *cloudauth.Verifier
+	Applications  *ApplicationOperations
+	staging       *stagingOperations
+	publications  *publicationOperations
+	packHistory   retainedPackOperations
+	variables     variableSettingsStore
+	operationsLog *operationsLog
+	logger        *slog.Logger
 }
 
 func (backend *Backend) Runtime() (RuntimeState, bool) {
@@ -46,6 +47,8 @@ type StartupDependencies struct {
 	IssuerTransport        http.RoundTripper
 	// PackRoot overrides the deployed pack mount for disposable fixtures.
 	PackRoot string
+	// ApplicationLogRoot overrides the deployed application logs mount for disposable fixtures.
+	ApplicationLogRoot string
 	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
 	VariableKeyFile string
 	// InitializeVariableKey supplies a startup double when fixtures do not use SQL.
@@ -105,12 +108,17 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot
 	}
-	state.variables = postgresVariableStore{db: db, key: key}
+	logRoot := loop.deps.ApplicationLogRoot
+	if logRoot == "" {
+		logRoot = cloudconfig.ApplicationLogRoot
+	}
+	state.operationsLog = &operationsLog{root: logRoot, logger: loop.logger}
+	state.variables = postgresVariableStore{db: db, key: key, log: state.operationsLog}
 	packs := packStore{root: packRoot}
 	state.packHistory = retainedPackOperations{db: db, packs: packs}
-	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs},
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs, log: state.operationsLog},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)
-	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout}
+	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout, log: state.operationsLog}
 	state.publications = newPublicationOperations(ctx, store,
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
 	cutoff, ok := loop.waitForPublicationCutoff(ctx, store)

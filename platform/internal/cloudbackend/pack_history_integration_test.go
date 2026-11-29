@@ -398,7 +398,22 @@ func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
 	}
 	aData, bData, cData := data("A"), data("B"), data("C")
 	a := fixture.stage(t, aData, validEngineReport).revision(t, "completed")
-	aReceipt := publishRetainedFixturePack(t, fixture, a.RevisionID, aData, 0)
+	pending := startReviewedRequest(fixture.publish(a.RevisionID, ""))
+	fixture.next(t, "/internal/v1/validate", aData).reply <- reviewedPackReply{http.StatusOK, validEngineReport}
+	publish := fixture.next(t, "/internal/v1/publish", aData)
+	read := func() []operationLogEntry {
+		return readOperationsLog(t, fixture.ctx, fixture.base, fixture.namespace, fixture.owner)
+	}
+	pendingReceipt, err := (postgresPublicationStore{db: fixture.db}).latestReceipt(fixture.ctx, fixture.namespace)
+	if err != nil || pendingReceipt.Status != publicationPending || pendingReceipt.TargetVersion != publish.metadata.PublicationVersion {
+		t.Fatalf("unexpected persisted receipt while Java is pending: %+v, %v", pendingReceipt, err)
+	}
+	checkPublicationLogEntries(t, publicationLogEntries(read(), pendingReceipt.RequestID), pendingReceipt, "")
+	publish.reply <- reviewedPackReply{}
+	aReceipt := reviewedPublicationResponse(readStageResponse(t, pending)).receipt(t, http.StatusAccepted, publicationUnconfirmed)
+	if aReceipt.RequestID != pendingReceipt.RequestID || aReceipt.TargetVersion != pendingReceipt.TargetVersion {
+		t.Fatal("lost reply changed the pending receipt identity")
+	}
 	if ambiguous.Load() != 1 {
 		t.Fatal("A's connection drop did not produce a real ambiguous engine result")
 	}
@@ -411,6 +426,7 @@ func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
 	if first := readRetainedHistory(t, fixture, ""); len(first.Published) != 0 {
 		t.Fatal("an unconfirmed Publish appeared in retained versions")
 	}
+	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), aReceipt, "")
 	b := fixture.stage(t, bData, validEngineReport).revision(t, "completed")
 	bReceipt := publishRetainedFixturePack(t, fixture, b.RevisionID, bData, http.StatusNoContent)
 	c := fixture.stage(t, cData, validEngineReport).revision(t, "completed")
@@ -425,6 +441,10 @@ func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
 	if late.RequestID != aReceipt.RequestID || late.TargetVersion != aReceipt.TargetVersion || !late.ConfirmedAt.After(*cReceipt.ConfirmedAt) {
 		t.Fatalf("unexpected late receipt: %+v", late)
 	}
+	eventually(t, "late outcome appended", func() bool {
+		return len(publicationLogEntries(read(), aReceipt.RequestID)) == 2
+	})
+	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), late, publicationSucceeded)
 	stopPackFixturePlacement(t, fixture)
 	history := readRetainedHistory(t, fixture, "").Published
 	if len(history) != 3 || history[0].Version != late.TargetVersion || history[0].Current ||

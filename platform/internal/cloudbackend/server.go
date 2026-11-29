@@ -86,7 +86,7 @@ func (backend *Backend) servingHandler() http.Handler {
 				"POST " + restartApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
 				"GET " + applicationStatusPath, "GET " + latestOperationPath, "PUT " + requestsSettingsPath,
-				"GET " + packHistoryPath, "GET " + packDownloadPath,
+				"GET " + packHistoryPath, "GET " + packDownloadPath, "GET " + operationsLogPath,
 				"GET " + applicationVariablesPath, "PUT " + applicationVariablesPath, "DELETE " + applicationVariablesPath:
 			default:
 				http.Error(writer, "service unavailable", http.StatusServiceUnavailable)

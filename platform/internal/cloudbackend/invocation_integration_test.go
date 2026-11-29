@@ -155,7 +155,7 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	}
 	db := stateOf(t, backend).DB
 	data := stageArchive(t, namespace, "loomspan: {}\n")
-	staged, _, err := (postgresStagingStore{db, packStore{root}}).accept(ctx,
+	staged, _, err := (postgresStagingStore{db: db, packs: packStore{root}}).accept(ctx,
 		Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
 	if err != nil {
 		t.Fatal(err)
