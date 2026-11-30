@@ -6,7 +6,7 @@ Only add items we have explicitly discussed and agreed to include. Use the wordi
 
 ## Feature structure
 
-Give each feature its own section describing what it does. Use its “Relationship to other components” subsection to identify which module owns the functionality, which internal APIs other modules use to reach it, and where users or their companions can access it. Record these boundaries as we agree on them.
+Give each feature its own section describing what it does. Use its “Relationship to other components” subsection to identify which module owns the functionality, which internal APIs other modules use to reach it, and where users or their companions can access it. For Full Cloud, apply the [interface parity rule](#internal-apis-and-external-interfaces) to every feature. Identify the phase or workstream responsible for each deferred interface.
 
 This structure supports our goal of building Loomspan Cloud as a modular system. We want to be able to upgrade and maintain each component individually, with a clear definition of how the components work together.
 
@@ -18,7 +18,7 @@ The [architecture diagram](loomspan-cloud-architecture.png) shows the V1 compone
 
 ### Guiding principle: an AI-first cloud
 
-Design Loomspan Cloud first for people working through their own AI companions. Users should be able to describe what they want to accomplish and rely on their agent to act on their behalf. They should also be able to work directly in the web UI. This priority applies whether an agent uses REST or MCP.
+Design Loomspan Cloud first for people working through their own AI companions. Users should be able to describe what they want to accomplish and rely on their agent to act on their behalf. They should also be able to work directly in the web UI. This priority guides workflow design. The same application capabilities are available to a user working directly in the browser.
 
 **Discovery and setup.** A user should be able to ask their companion “What is Loomspan, and can it help with my problem?” After the user describes the problem, the agent should be able to help them get set up, create their application and its execution logic, configure its skills and runtime, and take it live.
 
@@ -34,9 +34,11 @@ Loomspan Framework is the common core. An application can embed it directly, Loo
 
 ### Internal APIs and external interfaces
 
-Full Cloud exposes the web UI, REST for programmatic access, and MCP for AI companions. Across all three, the caller's credentials and application permissions determine which operations they can perform. For example, an owner can delete an application through REST, the UI, or MCP with their companion.
+Full Cloud exposes the same application capabilities through REST, the web UI, and MCP. Each interface calls the same authorized operation. Phase and release plans may deliver interfaces at different times. For example, V1 delivers skill invocation through REST and MCP. The V2 playground adds browser invocation using the same shared operation and Caller permission. Any lasting interface restriction must be stated explicitly in the governing contract. Across all three, the caller's credentials and application permissions determine which operations they can perform. For example, an owner can delete an application through REST, the UI, or MCP with their companion.
 
-All externally accessible operations should pass through a shared internal API before reaching the underlying platform. This is where Loomspan Cloud should enforce permissions and the rules for administration and debugging. For example, a request to read an application’s traces should go through the same access check whether it comes from the web UI, REST, or MCP.
+Route examples, browser workflows, MCP tool signatures, and acceptance scenarios describe how a capability is used or verified on that interface. An interface omitted from an example still delivers the capability under the same permission and behavior contract.
+
+All externally accessible operations pass through a shared internal API before reaching the underlying platform. This is where Loomspan Cloud should enforce permissions and the rules for administration and debugging. For example, a request to read an application’s traces should go through the same access check whether it comes from the web UI, REST, or MCP.
 
 Within the platform, modules also communicate through internal APIs. Each module owns its functionality and defines how other modules can call it. The four components inside the Go backend use in-process calls. The Java engine and the scheduled cleanup job communicate with Go across process boundaries.
 
@@ -73,6 +75,8 @@ A person working with their AI companion uses one Cloud identity through the web
 3. Once connected, the browser redirects to the companion's callback with an OAuth authorization code. The companion exchanges that code with the installation's Supabase issuer for its own access token. The user enters the email code only in the browser and does not copy credentials into the companion.
 4. The companion automatically calls the [application-listing operation](go-backend-roadmap.md#application-permissions). Go verifies the token and uses the verified email to look up current memberships. Each entry identifies the application, namespace, and user's Cloud role. Subsequent operations use the companion's token and check current application permissions even if membership has changed since discovery.
 
+On a later visit, the companion can continue using its valid token or refresh silently under the installation’s Supabase session policy. When the issuer requires reauthentication, the same browser connection flow applies. [Companion sign-in](go-backend-roadmap.md#companion-sign-in)
+
 We prefer one authentication strategy across the web UI, REST, and MCP wherever practical. If an interface needs a different method to be usable, we want to support as few methods as possible and keep each one simple. The goal is an authentication system we can understand and secure.
 
 ### Application owners, users, and roles
@@ -98,6 +102,8 @@ Internal engine requests require authenticated Go client identity, including req
 
 ### Authentication acceptance criteria
 
+`loomspan-cloud-test-suite` owns every scenario below that uses a live AI companion. Backend tickets in `loomspan-cloud` use signed-token fixtures and local MCP test clients for the corresponding server behavior.
+
 - Verify a browser or REST user session with an otherwise valid token succeeds when `aud` equals `authenticated` or includes it in an array. Verify a missing audience and an audience containing only the MCP endpoint URL both fail before dispatch.
 - Starting with a supported companion and the installation's MCP URL, exercise the browser handoff above both signed out and with a valid Cloud session. Verify the named companion connects in one action in each case and only the signed-out user needs the emailed code. Complete both flows through callback, token exchange, and automatic application discovery using the companion's own token, with no separate account, manual client registration, or companion-specific role assignment.
 - Use an account that owns one application and is a Caller in another. Verify discovery lists both namespaces with the correct Cloud role and omits inaccessible applications, without asking the user to configure namespaces or roles.
@@ -110,13 +116,13 @@ The [Java execution engine roadmap](java-execution-engine-roadmap.md) owns the d
 
 ### Cloud-managed engine lifecycle
 
-The Go backend keeps the original uploaded ZIP on a durable mounted filesystem. Each publication refers to an immutable ZIP containing the skills and portable execution configuration. Supabase Postgres holds the application's publication history, the filesystem reference and status for each publication, and the identity of the current publication. This keeps the pack available for download and engine recovery independently of the engine cluster and keeps pack size and history from driving Supabase database usage.
+The Go backend keeps the original uploaded ZIP on a durable mounted filesystem. Each publication refers to an immutable ZIP containing the skills and portable execution configuration. Supabase Postgres holds the application's publication history, the filesystem reference and status for each publication, and the identity of the publication Go intends to restore. The Console proxy observes which publication the running JVM currently serves. This keeps the pack available for download and engine recovery independently of the engine cluster and keeps pack size and history from driving Supabase database usage.
 
 Cloud owns namespace placement. Each publication has a durable opaque version that follows its immutable ZIP across engine instances.
 
 ### Starting point for placement and routing
 
-In V1, the installation’s single engine is the intended placement for every application. For an authorized invocation with requests enabled, Go rejects the request before dispatch if the target application has no recorded current publication. This applies even when the engine still hosts an empty generation from a deleted application with the same namespace. Once Go records the application's first publication, the router uses the Console proxy’s live engine view. It forwards the request when the assigned engine is ready, connected, accepting requests, and observed to host the application’s namespace. If no engine meets those conditions, Go reports that the application is temporarily unavailable.
+In V1, the installation’s single engine is the intended placement for every application. For an authorized invocation with requests enabled, Go rejects the request before dispatch if the target application has no recorded current publication. This applies even when the engine still hosts an empty generation from a deleted application with the same namespace. Once Go records the application's first publication, the router uses the Console proxy’s live engine view. It forwards the request when the assigned pod is Ready and has no deletion timestamp, and its current authenticated Console connection has observed the application's namespace. If no engine meets those conditions, Go reports that the application is temporarily unavailable.
 
 Each Full Cloud installation exposes the browser UI, REST API, and MCP endpoint on one hostname through a single HTTPS ingress on K3s. The ingress routes all three interfaces through a Kubernetes Service to the Go backend. Go checks caller permissions on each Cloud operation. The Java engine API stays internal. Configure ingress timeouts to allow synchronous invocations to run for their intended duration.
 
@@ -184,7 +190,7 @@ The web UI will give visitors a place to learn what Loomspan Cloud is and sign u
 
 ### Relationship to other components
 
-The UI shows users with Manager access the [application status reported by the Cloud API](go-backend-roadmap.md#application-status). The design of the management controls remains open.
+In [Go backend Phase 3](../phases/go-backend-phase-3-access-and-companions.md), signed-in users can discover their applications in the browser and read invocation documentation. A user with Manager access can also select an application, read its [application status](go-backend-roadmap.md#application-status), and upload a skill-pack ZIP through [staging and validation](go-backend-roadmap.md#staging-revisions-and-validation). The browser shows the staged revision and validation feedback. The subsequent administration UI workstream delivers browser review and Publish using the same shared operations and confirmation rules as REST and MCP.
 
 ## Loomspan Console in the cloud
 
@@ -194,7 +200,7 @@ Framework is in development with no clients. For the Go Console migration, Conso
 
 V1 has one Console with shared diagnostic operations, browser views, and MCP tools. The deployment profile determines how Console obtains authorized access to a target.
 
-- **Full Cloud.** Public and internal deployments use the same Cloud profile. The application picker lists only applications where the user has Manager access. A user whose only role for an application is Caller cannot open any Cloud UI or Console screen for that application, including by direct link. Diagnostic access follows the [application permissions](go-backend-roadmap.md#application-permissions) for the selected namespace, even when several applications share an engine.
+- **Full Cloud.** Public and internal deployments use the same Cloud profile. The application picker uses the shared discovery operation and lists every application where the user has at least Caller access. A Caller can select an application and open its invocation documentation. The V2 playground uses the same Caller permission to invoke a published skill. Management and diagnostic screens require the operation’s Manager or Owner permission, including when opened by direct link. Diagnostic access follows the [application permissions](go-backend-roadmap.md#application-permissions) for the selected namespace, even when several applications share an engine.
 - **Console-only.** A developer runs the Console executable to inspect a Framework application directly. In V1 the browser UI, REST API, and MCP endpoint listen only on loopback. The browser uses local pairing and MCP uses its own local credential. Console can connect outbound to a remote Framework target using authenticated HTTPS with certificate verification. The operator can inspect every namespace that the connected target exposes to those credentials, including `default` when present. This diagnostic access is independent of Cloud application ownership.
 
 Each browser tab keeps its own selection. Every scoped MCP or REST call explicitly names the namespace. In Full Cloud, Go looks up the application by that name and checks the caller's permission for the requested operation. Calls from a companion and selections in other tabs leave the current tab's selection intact.
@@ -233,7 +239,7 @@ Placement, routing, and diagnostics use the [Go proxy’s live engine view](go-b
 
 ## API
 
-The API will let users submit work and will likely also provide status and metrics for the work they have running. We expect to expose a REST endpoint.
+In V1, users submit work through REST or MCP. Managers can read application status through REST, the web UI, or MCP. Additional metrics remain a possible extension.
 
 ### Synchronous invocation
 
@@ -248,4 +254,4 @@ Framework admission is single-use and local to the engine process. We will defer
 
 ### Relationship to other components
 
-Users will submit work to an application through the API. Internally, an execution engine will run that work. We also expect to support authenticated MCP access so users can work with their Loomspan Cloud configuration through a coding agent or assistant.
+The execution engine runs work admitted by the shared Cloud invocation operation. The V2 browser playground will call that operation alongside REST and MCP.

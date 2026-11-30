@@ -1,5 +1,7 @@
 # Phase 1 Cloud REST API
 
+This document specifies the HTTP wire contract for this phase. The web UI and MCP use the same authorized application operations under the [Full Cloud interface contract](roadmap.md#internal-apis-and-external-interfaces).
+
 The public base path is `/api/cloud/v1/applications`. Application routes below are relative to that path. Send a user bearer token on every request. Responses use JSON. Create derives the owner from the authenticated identity. For application routes, Go checks current permission for the namespace name in the URL. Manager includes Caller permissions. [Authentication and permissions](go-backend-roadmap.md#application-permissions)
 
 | Method and route | Permission | Request body |

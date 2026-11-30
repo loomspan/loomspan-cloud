@@ -4,12 +4,16 @@
 
 ## What belongs here
 
+The [Full Cloud interface contract](../future/roadmap.md#internal-apis-and-external-interfaces) applies to user-facing diagnostics, retention controls, and application deletion. REST, the web UI, and MCP use the same scoped operations and role checks. The scheduled cleanup job runs internally.
+
 - In the [platform module](../../../platform/), scope live events by application, recheck subscription access at the reloadable interval, and report stream gaps. Rebuild retained history from finalized files and support authorized lookup and download by session ID after engine replacement. [Console proxy](../future/go-backend-roadmap.md#console-proxy) · [Retained traces](../future/go-backend-roadmap.md#look-up-retained-traces)
 - Complete trace import, overwrite, expiry, and deletion. Apply the distinct Full Cloud and Console-only destination and retention rules to shared diagnostic operations. Use the effective quotas and per-application skip state from [PR 2.1.2](../tickets/PR-2.1.2-backend-readiness.md) for retention, save-time manual-upload checks and quota-screen reads. [Trace import](../future/roadmap.md#opening-a-trace-file) · [Quota visibility](../future/go-backend-roadmap.md#quota-visibility)
 - Run the five-minute retention pass. The job handles manual expiry and engine traces and calls Go once per eligible application for pack trimming. Reuse the publication protections and short row locks established in Phase 2. [Retention job](../future/go-backend-roadmap.md#trace-cleanup-job) · [Pack protection](../future/go-backend-roadmap.md#pack-history)
 - Complete owner-requested deletion, including management-write admission, durable Deleting state, empty-pack publication, drain or confirmed engine termination, direct file cleanup, and release of the slug after success. Keep Go restart during deletion distinct from engine termination. [Deletion workflow](../future/go-backend-roadmap.md#application-permissions) · [Engine drain signal](../future/execution-engine-api.md#namespace-drain-observation)
 
 ## Completion evidence
+
+Implement physical expiry of [30-day invocation history](../future/go-backend-roadmap.md#application-invocation-log) through Go during the five-minute retention pass. Verify an expired invocation is removed from storage, a recent invocation and a concurrent append survive, and an operations-log entry of the same age remains available.
 
 Open the same trace in the moved Console's Full Cloud and Console-only profiles. Verify the shared diagnostic screens and navigation work in both, each enforces its own access rules, and Console-only exposes only its enabled modules. [Console navigation acceptance](../future/roadmap.md#console-navigation-and-modules)
 

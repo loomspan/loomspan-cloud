@@ -2,7 +2,7 @@
 
 ## Verification across phases
 
-Verify each phase during implementation with automated tests. Schedule manual acceptance after all four Go backend phases are implemented. Carry scenarios that require a person or an operator-designated environment into that final acceptance pass, identifying which checks still need verification.
+Verify each phase during implementation with automated tests. In `loomspan-cloud`, exercise companion behavior with signed-token fixtures and local MCP test clients. `loomspan-cloud-test-suite` owns live AI companion selection, setup, and all testing with a live companion. Backend tickets can be planned and completed with fixtures. Schedule manual acceptance after all four Go backend phases are implemented. Carry scenarios that require a person or an operator-designated environment into that final acceptance pass, identifying which checks still need verification.
 
 ## Go backend components
 
@@ -10,7 +10,7 @@ The [Phase 1 Cloud REST API](phase-1-rest-api.md) specifies public routes, reque
 
 The shared Go module lives in [platform/](../../../platform/). Its entry points are [cmd/loomspan-cloud](../../../platform/cmd/loomspan-cloud/) for Full Cloud and [cmd/loomspan-console](../../../platform/cmd/loomspan-console/) for standalone diagnostics.
 
-Full Cloud runs one Go backend deployment in V1. Its four components run in one process, call each other through Go functions or methods, and share the Console proxy's in-memory observations. REST, MCP, and web UI handlers call the same authorized Cloud API operations. The cleanup job and the Java engine communicate with Go across process boundaries.
+Full Cloud runs one Go backend deployment in V1. Its four components run in one process, call each other through Go functions or methods, and share the Console proxy's in-memory observations. Every user-facing Full Cloud application operation is exposed through REST, MCP, and the web UI under the [interface parity rule](roadmap.md#internal-apis-and-external-interfaces). The handlers call the same authorized Go operation. The cleanup job and the Java engine communicate with Go across process boundaries.
 
 | Name | Responsibility |
 | --- | --- |
@@ -22,7 +22,7 @@ Full Cloud runs one Go backend deployment in V1. Its four components run in one 
 
 The [execution engine API](execution-engine-api.md) defines the interface to Java.
 
-When the Cloud API cannot read data required for an operation, it uses any fallback defined for that operation. If it still cannot answer, REST returns `503 Service Unavailable` and MCP reports the same condition. Go logs the underlying read error. REST uses `500 Internal Server Error` for unexpected internal failures.
+When the Cloud API cannot read data required for an operation, it uses any fallback defined for that operation. If it still cannot answer, all three interfaces report temporary unavailability. REST returns `503 Service Unavailable`. Go logs the underlying read error. REST uses `500 Internal Server Error` for unexpected internal failures.
 
 ## Go backend configuration
 
@@ -104,7 +104,7 @@ Cloud permissions are inherited within each application. A Manager has every Cal
 | --- | --- |
 | Owner | Delete the application, manage access, and issue or revoke application API keys. |
 | Manager | Upload, download, validate, promote, and publish packs. Manage application variables and runtime settings, restart the application, and inspect live events and retained traces. |
-| Caller | Read the application's invocation documentation through the API, invoke published skills, and receive the result and any execution details enabled for that call. A user whose only Cloud role is Caller has no access to management REST endpoints, Cloud UI screens, or Console for the application. |
+| Caller | Discover the application, read its invocation documentation, invoke published skills, and receive the result and any execution details enabled for that call. Discovery and documentation are available through all three interfaces. V1 exposes Invoke through REST and MCP. The V2 browser playground uses the same Caller permission. Management and diagnostic operations require their stated Manager or Owner permission on every interface. |
 
 Manager and Caller are the two assignable Cloud roles. An application administrator is a user with Manager access. Framework enforces the user's separate skill roles when executing skills, including for owners and Managers.
 
@@ -112,7 +112,7 @@ Each application owns its skill-role definitions and direct-user grants. Once th
 
 A direct user must already be a member of the application before its owner can grant that user a skill role. The owner can add a user by email and then grant skill roles before the user's first sign-in.
 
-Through REST or MCP, a signed-in user can list every application where the user currently has at least Caller access. Each entry includes the namespace name in both identity fields, the user's Cloud role, and the [invocation documentation](#invocation-documentation) URL.
+Through REST, the web UI, or MCP, a signed-in user can list every application where the user currently has at least Caller access. Each entry includes the namespace name in both identity fields, the user's Cloud role, and the [invocation documentation](#invocation-documentation) URL.
 
 When the owner removes a direct user from an application, Go clears that user's skill-role assignments for that application. If the owner later adds the user back, earlier assignments do not return. Changing an existing member's Cloud role, including from Manager to Caller, preserves their skill-role assignments.
 
@@ -134,9 +134,11 @@ For open subscriptions, the shared subscription handler applies the same check a
 
 The Cloud API serves the full OpenAPI document at one stable, authenticated URL per application. It reads the [namespace skill catalog](#namespace-skill-catalog) from the Console proxy, identifies the catalog's publication version in the document, and includes every published invocation entry point with its description and schema.
 
-One read-only MCP tool takes the namespace name and returns the same OpenAPI document as the REST endpoint. Both call the same Go operation.
+One read-only MCP tool takes the namespace name and returns the same OpenAPI document as the REST endpoint. The browser, REST endpoint, and MCP tool use the same Go documentation operation.
 
-Before the application's first publication, an authorized documentation request returns `200 OK` with a valid OpenAPI document containing an empty `paths` object. Its description says the application has no published skills yet, and it omits the publication version. MCP returns the same document. This also applies when a pack has been staged.
+After authorization, documentation requires a fresh authenticated Console observation. When Console is unavailable, REST returns a retryable `503 Service Unavailable` and MCP returns the equivalent tool error. This applies before first publication and when a saved catalog exists.
+
+With Console available, before the application's first publication an authorized documentation request returns `200 OK` with a valid OpenAPI document containing an empty `paths` object. Its description says the application has no published skills yet, and it omits the publication version. All three interfaces receive the same document. This also applies when a pack has been staged.
 
 Go forwards the authorized invocation to the engine. Framework runs it on the generation active in the namespace when Framework accepts the invocation. [Framework invocation cutover](java-execution-engine-roadmap.md#publication-and-cutover)
 
@@ -144,19 +146,27 @@ V1 exposes one MCP invocation tool for all published skills. The companion reads
 
 The same tool accepts an optional `files` array. For each local file, the companion client supplies its filename, content type, base64-encoded bytes, and destination as a JSON Pointer relative to the skill input (for example, `/invoice`). Go decodes each file into a binary multipart part with its filename and content type, names that part in the request metadata, and maps it to the supplied destination. Go passes the resulting request through the [existing multipart invocation path](execution-engine-api.md#invoke-requests) with its usual file mapping and validation rules. Ordinary arguments and all files travel in one authenticated tool call.
 
-On every documentation request, Go checks the caller's current permission to invoke the target application. A user with that permission through the UI, REST, or MCP, or an integration presenting a valid [application API key](#application-api-keys) for that application receives the same full document regardless of skill roles. The key alone is sufficient to read the document. Framework enforces skill-role requirements when a skill runs.
+On every documentation request, Go verifies the signed-in user and checks their current permission to invoke the target application. Through the UI, REST, or MCP, an authorized user receives the same full document regardless of skill roles. Framework enforces skill-role requirements when a skill runs.
 
 ### Companion sign-in
 
 MCP uses the [same Cloud identity and browser sign-in flow as the web UI](roadmap.md#authentication). On each MCP request, Go verifies the companion's Supabase access token, including its expiry, and checks the signed-in user's current application permissions. Multiple companions can act for the same user at the same time. Companion-specific inactivity expiration and revocation controls are outside V1 scope.
 
+The installation's Supabase session policy governs token lifetime and renewal. When an access token expires, the companion silently refreshes it with the issuer if the session permits renewal. If the issuer requires reauthentication, the companion starts the browser connection flow again. A temporary failure to reach the issuer is retryable.
+
 ### Application API keys
 
 Only the owner can issue or revoke application API keys. Each third-party integration can have up to two active keys for REST invocation of one target application. Both keys identify the same backend. Go checks the presented key and its scope on every call.
 
+The integration key is a machine credential scoped to the target application's REST skill invocation endpoint. Signed-in users invoke through the ordinary user-facing interfaces with their Cloud identity. Documentation, pack transfer and publication, administration, and MCP require user credentials. The integration's asserted end-user identity and skill roles confer no Cloud management permissions.
+
 Cloud shows the secret to the owner only when the key is created. Go stores only a verification hash of the secret. Each key has a visible key ID and creation date so the owner can distinguish the keys and select one for revocation.
 
+The owner can list the application's named integrations and each integration's active keys. For each key, show its ID, creation time and **Last used** time. Store the latest time Go accepted that key as the credential for an invocation of its target application, even if the skill subsequently fails. A new key has a null timestamp, displayed as **Never used**. Rejected credentials and requests outside the key's scope leave the timestamp untouched. Concurrent uses retain the most recent timestamp.
+
 To rotate a key, the owner issues a second key, deploys and tests it in the calling application, then revokes the old key when ready. Revocation takes effect on the next call using that key and affects only that key. If both slots are occupied, the owner must revoke one key before issuing another.
+
+After revocation of the last key, the integration remains listed with zero active keys. The owner can issue a fresh key for that integration under its existing backend identity. Creating a separate integration gives it a distinct identity.
 
 The integration authenticates its own users. On each invocation it supplies a stable end-user ID and the skill role names it asserts for that user. Go derives the issuer from the authenticated integration and uses the supplied end-user ID as the subject. Go forwards the role names as supplied, including unrecognized or misspelled names, without checking them against the application's defined roles. Framework checks the supplied roles against each skill's requirements at execution. A skill requiring a role permits the call only when its role requirement is satisfied. The asserted roles grant permissions only within skill execution. [Invocation identity and roles](execution-engine-api.md#invocation-identity-and-roles)
 
@@ -202,9 +212,9 @@ Before staging an upload or promotion, Go checks each skill’s local name again
 
 ### Staging revisions and validation
 
-Through MCP, a user with Manager access can call `validate_pack(applicationId, stagedRevisionId)` to rerun the shared validation operation and get its feedback for that revision.
+A Manager can rerun validation and read feedback for the selected revision through all three interfaces. The MCP tool is `validate_pack(applicationId, stagedRevisionId)`.
 
-Console uploads and companion uploads through MCP use the same staging operation. After upload checks pass, the Cloud API computes SHA-256 over the exact ZIP bytes. If the digest matches the target application's current staged revision, Go keeps that revision and applies the validation rules below. Otherwise Go immediately stages a new revision without asking for confirmation. This includes the first upload and a ZIP identical to an older revision.
+REST, browser, and MCP uploads use the same staging operation. After upload checks pass, the Cloud API computes SHA-256 over the exact ZIP bytes. If the digest matches the target application's current staged revision, Go keeps that revision and applies the validation rules below. Otherwise Go immediately stages a new revision without asking for confirmation. This includes the first upload and a ZIP identical to an older revision.
 
 For a new revision, Go reuses the stored ZIP if the same bytes are still present or saves the submitted bytes. Validation results stay with their original revision. The Cloud API makes the digest comparison and staging update atomically so concurrent identical uploads resolve to one revision. A rejected upload creates no revision and preserves the current revision and its validation results. A pack staged by promotion follows the same rules.
 
@@ -212,7 +222,7 @@ Each new staging revision records and shows who staged it and when, including re
 
 On re-upload, reuse a saved completed report, including an invalid report. If no completed report was saved and no validation attempt is running, start one shared attempt for that revision. This includes an unavailable engine, a timeout, or a Go restart before feedback was saved. If validation for that revision is still running, the duplicate upload waits for the same validation attempt. Both callers receive the same revision and feedback, including an unavailable result if that attempt times out.
 
-Whenever staging creates a revision, Go automatically validates it and returns validation feedback to the caller as part of staging. An authorized caller can also rerun validation for a specific staged revision through Console or MCP. Go runs its Cloud checks and requests engine validation of the authored pack even when application variables are missing or blank. Once validation completes, Go returns the engine diagnostics, all missing or blank variable references (with pack-relative source and authored YAML path), and any other pack issues found by Cloud in one result. A completed result can report an invalid pack. The result belongs to the requested revision even if another upload arrives. The pack stays staged and the current publication keeps serving.
+Whenever staging creates a revision, Go automatically validates it and returns validation feedback to the caller as part of staging. An authorized caller can also rerun validation for a specific staged revision through any Full Cloud interface. Go runs its Cloud checks and requests engine validation of the authored pack even when application variables are missing or blank. Once validation completes, Go returns the engine diagnostics, all missing or blank variable references (with pack-relative source and authored YAML path), and any other pack issues found by Cloud in one result. A completed result can report an invalid pack. The result belongs to the requested revision even if another upload arrives. The pack stays staged and the current publication keeps serving.
 
 Go applies the [engine shutdown rule](#engine-shutdown-during-publish-or-validate) to automatic and user-requested validation. If validation cannot complete, Go reports that validation is unavailable. Phase 1 REST tells the caller the ZIP remains staged and an explicit Publish runs fresh validation before engine Publish. Once a caller has a validation-only operation, the message can direct them to retry validation. Go withholds partial findings from the caller.
 
@@ -234,7 +244,7 @@ Before each engine Publish, Go checks the selected ZIP’s [variable references]
 
 When starting a publication, restart, or recovery, Go reads the destination application’s current values for those names, computes its effective runtime settings from saved selections and Cloud defaults, and uses the [publish endpoint](execution-engine-api.md#internal-api-requests). The ZIP is the durable record of its requirements.
 
-The caller names the staged revision to publish. After authorization and the `Deleting` check, if the application has no staged revision, Phase 1 REST returns 409 with code `no_staged_revision` and directs the caller to stage a pack first. This creates no request ID or target version and makes zero Java calls. If it differs from the application's current staged revision, the Cloud API returns a warning identifying both revisions. After the user confirms, Console and MCP repeat the same publish operation with the reviewed revision ID and the current revision ID shown in the warning. Go accepts that confirmation only while the warned-about revision is still current. If staging has changed again, Go returns an updated warning and waits for fresh confirmation. An accepted confirmation authorizes publication of the reviewed revision while its ZIP is retained. If cleanup has removed the ZIP, Go tells the caller to upload it again. The newer revision stays current in staging for continued work.
+The caller names the staged revision to publish. After authorization and the `Deleting` check, if the application has no staged revision, Phase 1 REST returns 409 with code `no_staged_revision` and directs the caller to stage a pack first. This creates no request ID or target version and makes zero Java calls. If it differs from the application's current staged revision, the Cloud API returns a warning identifying both revisions. After the user confirms, the requesting interface repeats the same publish operation with the reviewed revision ID and the current revision ID shown in the warning. Go accepts that confirmation only while the warned-about revision is still current. If staging has changed again, Go returns an updated warning and waits for fresh confirmation. An accepted confirmation authorizes publication of the reviewed revision while its ZIP is retained. If cleanup has removed the ZIP, Go tells the caller to upload it again. The newer revision stays current in staging for continued work.
 
 After authorizing **Publish** and resolving any required reviewed-revision confirmation, Go checks whether the selected revision is already the application's current publication. If so, it immediately returns “This revision is already published.” It skips validation, creates no publication version, and makes no call to Java. This also applies if a required variable has been removed since publication. To apply saved variables or runtime settings to that revision, the user selects [Restart application](#restarting-an-application).
 
@@ -260,13 +270,13 @@ For a request already dispatched, Go handles any engine reply normally. If shutd
 
 ### Pack history
 
-A user with Manager access can call the read-only MCP tool `list_packs(applicationId, includeValidation=false)` to find the application's retained, downloadable packs. Each staged entry gives the staged revision ID, who staged it, and when. Pack history lists every confirmed publication whose ZIP is retained. Each published entry gives the publication version, the user who requested it, and the time Go first confirmed it. A restart preserves the original publisher and first confirmation time. The list marks the current staged revision and the durably current publication independently and returns the selector each entry needs for `download_pack`.
+Managers can list retained, downloadable packs through REST, the web UI, and MCP. The read-only MCP tool is `list_packs(applicationId, includeValidation=false)`. Each staged entry gives the staged revision ID, who staged it, and when. Pack history lists every confirmed publication whose ZIP is retained. Each published entry gives the publication version, the user who requested it, and the time Go first confirmed it. A restart preserves the original publisher and first confirmation time. The list marks the current staged revision and the durably current publication independently and returns the selector each entry needs for `download_pack`.
 
 By default, staged entries omit the `validation` field. With `includeValidation=true`, each staged entry includes its last completed validation result, diagnostics, and timestamp, or `validation: null` if no check has completed. The listing reads saved data and works while the engine is offline. To run a fresh check, call `validate_pack`.
 
 An MCP companion calls `download_pack` with the namespace name and exactly one selector: a staged revision ID or a publication version. Go checks that the signed-in user currently has Manager access to the application and reads the retained ZIP for that selection through the shared download operation. The tool returns the original ZIP bytes encoded as base64 and the SHA-256 digest of the original bytes. The companion client decodes the ZIP to a local file.
 
-The backend pack-transfer ticket requires an automated integration test in CI. Using one authenticated test-user session, an MCP client reads a valid 1,000,000-byte ZIP from disk, calls `upload_pack`, downloads the returned staged revision through `download_pack`, writes the decoded bytes to a second file, and compares the two files byte for byte. When first integrating the intended companion, verify the same local-file workflow after one sign-in without copying a token or pasting the archive into chat. Automate that compatibility check if the companion supports it; otherwise perform it once manually.
+The backend pack-transfer ticket requires an automated integration test in CI. Using one authenticated test-user session, a local MCP test client reads a valid 1,000,000-byte ZIP from disk, calls `upload_pack`, downloads the returned staged revision through `download_pack`, writes the decoded bytes to a second file, and compares the two files byte for byte. In `loomspan-cloud-test-suite`, when first integrating the intended companion, verify the same local-file workflow after one sign-in without copying a token or pasting the archive into chat. Automate that compatibility check if the companion supports it; otherwise perform it once manually.
 
 Users with Manager access can select a retained publication by version and download its original ZIP. To review a change, they can download two retained versions and compare them locally. The [pack-history quota](#go-backend-configuration) sets a byte allowance for retaining pack history.
 
@@ -284,7 +294,7 @@ Pack cleanup leaves the [application operations log](#application-operations-log
 
 ### Application status
 
-The Cloud API exposes two separate application status fields to users with Manager access, including through their companions. Console and MCP use the same fields.
+The Cloud API exposes two separate application status fields to users with Manager access, including through their companions. REST, the web UI, and MCP use the same fields.
 
 - **Serving status** reports whether the router can forward a new invocation for this application now. With requests enabled, an application with no recorded current publication shows **Not yet published**. Once the application has a current publication, an engine disconnect makes it “Temporarily unavailable.”
 - **Latest publish or restart status** identifies the most recently accepted request, its operation (publish or restart), its target version, and its current progress or outcome under the publication and restart confirmation rules below.
@@ -356,7 +366,7 @@ If preparation fails, the Cloud API reports the diagnostic and any previously ac
 
 ## Publication promotion
 
-Promotion stages a selected publication from a source application as a revision in a destination application. The caller chooses the source and destination for each promotion through Console or MCP. The applications can serve any purpose. Cloud gives their names and the direction of promotion no special meaning.
+Promotion stages a selected publication from a source application as a revision in a destination application. The caller chooses the source and destination for each promotion through REST, the web UI, or MCP. The applications can serve any purpose. Cloud gives their names and the direction of promotion no special meaning.
 
 Go owns promotion. It reuses the internal operations that serve publication downloads and ordinary uploads, with a namespace transformation between them.
 
@@ -378,13 +388,13 @@ On failure, `SkillException.getSessionId()` returns the root ID if a session was
 
 When the engine supplies a session ID, Cloud returns it to the caller. A caller can give that ID to an application administrator, who can use it to [look up the corresponding retained trace](#look-up-retained-traces) within that application. This is the agreed V1 workflow. The Cloud response and lookup still need implementation. In the Framework repository, see `ai/thoughts/tickets/invocation-session-id.md` for direct and admitted caller examples and `ai/thoughts/verification/2026-11-25-invocation-session-id.md` for test evidence.
 
-Go enforces both V1 invocation limits once, after the REST and MCP endpoints converge on the shared invocation path and before dispatch to Java. UI invocations use the same path. Measure the caller-facing common JSON or multipart invocation body, up to 20 MiB (20,971,520 bytes) in total and up to 25 uploaded files, both inclusive. For REST JSON, count the received body bytes including syntax and whitespace, before Go adds trusted namespace, caller or execution-view metadata. Go-added fields consume none of the caller’s allowance. For MCP file calls, measurement happens after Go decodes the base64 file data and constructs the multipart body. Count the entire common body, including metadata, decoded file bytes, part headers, and boundaries. Each uploaded file part counts once, including an empty file. The JSON metadata part counts only toward the byte limit. If either limit is exceeded, Go rejects the request before dispatch.
+Go enforces both V1 invocation limits once, after the REST and MCP endpoints converge on the shared invocation path and before dispatch to Java. The V2 browser playground will use the same path. Measure the caller-facing common JSON or multipart invocation body, up to 20 MiB (20,971,520 bytes) in total and up to 25 uploaded files, both inclusive. For REST JSON, count the received body bytes including syntax and whitespace, before Go adds trusted namespace, caller or execution-view metadata. Go-added fields consume none of the caller’s allowance. For MCP file calls, measurement happens after Go decodes the base64 file data and constructs the multipart body. Count the entire common body, including metadata, decoded file bytes, part headers, and boundaries. Each uploaded file part counts once, including an empty file. The JSON metadata part counts only toward the byte limit. If either limit is exceeded, Go rejects the request before dispatch.
 
 For a rejection by the shared invocation limit check, REST returns `413 Content Too Large` and MCP returns a tool error with the same message. The message identifies the exceeded limit (20 MiB total or 25 files) and tells the caller that the skill did not start.
 
-The Cloud API applies the same V1 rule to REST and MCP. With permission to invoke the application, callers receive the exact `result` on success or the engine’s top-level `message` verbatim and any top-level input-validation `issues` on failure. Caller-friendly error categories and rewritten messages are deferred to V2. [Engine response fields](execution-engine-api.md#invoke-responses)
+The shared invocation operation owns the response rule for every invocation. With permission to invoke the application, callers receive the exact `result` on success or the engine’s top-level `message` verbatim and any top-level input-validation `issues` on failure. Caller-friendly error categories and rewritten messages are deferred to V2. [Engine response fields](execution-engine-api.md#invoke-responses)
 
-One application administrator setting controls `executionView`, `debug`, and `diagnosis` in REST and MCP invoke responses. It defaults to off for new applications. When enabled, Go automatically returns the execution view for the invoker's own call on success or failure and includes the available `debug` and `diagnosis` fields on failure. When disabled, Go omits all three fields even if the invoker asks for them. The switch applies independently of trace persistence.
+One application administrator setting controls `executionView`, `debug`, and `diagnosis` in all caller-facing invoke responses. It defaults to off for new applications. When enabled, Go automatically returns the execution view for the invoker's own call on success or failure and includes the available `debug` and `diagnosis` fields on failure. When disabled, Go omits all three fields even if the invoker asks for them. The switch applies independently of trace persistence.
 
 ## Invocation response loss
 
@@ -398,11 +408,15 @@ An unconfirmed result after dispatch is an unknown outcome. The router does not 
 
 The invocation service owns the application's log of incoming API invocations. Each entry records who made the request, when it arrived, the requested skill entry point, and the incoming parameters. The application's administration section makes this log available to users with Manager access. These fields support later manual comparison with traces, including when a caller loses a response. V1 records and displays the invocation log independently of Framework trace capture and lookup.
 
+Managers can read a rolling 30 days of invocation history, measured from each request's arrival. At 30 days of age an entry expires from reads, even between cleanup passes. This window applies only to invocation history. The [application operations log](#application-operations-log) has its own lifecycle.
+
+The first page shows the newest invocations first. A Manager can page backward through all entries still within the retention window. New arrivals preserve the reader's place: continuing to older pages neither repeats nor skips previously eligible entries that remain in the window. Refreshing starts again at the newest page. Each page request checks current Manager access.
+
 If Go rejects a request because the application has requests disabled, it returns before logging and writes no per-request entry to any Go backend log.
 
 Log each authorized invocation request that passes Cloud's request checks, including when no eligible engine is available. Record the routing decision once. When Go chooses an eligible engine, append **Engine selected** before sending the request. This entry establishes only that Go selected an engine. When Go rejects a logged request before sending it, record **Rejected before dispatch**. Requests that fail authentication or application authorization are excluded from the application-visible log.
 
-For a direct call, record the verified Cloud user. For a companion call, record the verified Cloud user and the companion connection ID. For an application API key call, record the authenticated integration ID together with the end-user ID asserted by that integration.
+For a signed-in user, record the normalized verified email and the interface as separate fields. Go derives the interface from the entry point that handled the invocation. Use `MCP` for the MCP endpoint, `REST` for the public REST endpoint (including calls from a browser), and `UI` for a distinct UI-backed entry point. The administration view can display these fields together, for example `matt@loomspan.ai (MCP)`. The companion display name belongs on the [browser consent screen](roadmap.md#authentication) and is omitted from invocation records. For an application API key call, record the authenticated integration ID together with the end-user ID asserted by that integration.
 
 For ordinary parameters, the entry records their submitted values. For each uploaded file, it records only the parameter name, supplied filename, content type, and byte count. File contents are excluded.
 
@@ -430,6 +444,8 @@ Operations-log writes are best effort. If an append fails, Go continues the othe
 
 ### Observe live engines
 
+For a new Publish, an authenticated Java success response confirms the outcome of that request. Reads of the currently serving namespace use the Console proxy's observation. A same-version Restart and an automatic restore require the Console confirmation specified in the [engine integration contract](execution-engine-api.md#integration-contracts).
+
 The Console proxy maintains its in-memory observations using the [pod and JVM identity contract](execution-engine-api.md#pod-and-jvm-identity). After an engine Publish succeeds or its response is lost, the placement controller asks the Console proxy to refresh that engine's snapshot. On disconnect, the Console proxy keeps the last observation available for inspection and marks it disconnected. The placement controller uses fresh observations from connected instances to confirm placements.
 
 On Go backend startup or Console reconnection, the placement controller checks each application in this order:
@@ -456,11 +472,13 @@ On reconnect, the proxy resumes from the current point. The live timeline keeps 
 
 ### Namespace skill catalog
 
+The authenticated Framework Console connection, through the Full Cloud Console proxy, is Cloud's sole source for what is active in a namespace. Status reads active runtime settings from the proxy's namespace observation. Every interface obtains invocation documentation from the same proxy catalog. A staged ZIP and saved application settings describe proposed or intended configuration. Only a Console observation establishes what the engine is serving.
+
 The Full Cloud Console proxy owns catalog retrieval, freshness, and storage. It uses the authenticated engine snapshot to identify the application's serving namespace and publication. Staging or validating a revision does not change the catalog. Through the Console connection, one namespace-scoped read returns the complete catalog from one active generation: skill names, descriptions, input schemas, output schemas where available, and effective entry-point access policies. The response identifies the engine instance, generation, and publication it actually describes.
 
 Go keeps the lightweight engine observation in memory and reads the saved catalog from disk as needed. In the dedicated Go-owned `skill-catalogs/` directory on the [shared volume](roadmap.md#durable-execution-traces), the proxy keeps one replaceable file per application containing the complete catalog and its identity. This file is shared across documentation requests regardless of the caller's roles.
 
-When the saved `instanceId` and `generationId` match the proxy's current observation for the serving namespace, the proxy reuses the file without querying Java. A missing file or a change to either ID prompts a full namespace read. Before replacing the file, the proxy checks the response's own identity and publication against the serving observation so a concurrent publish cannot label one generation's skills as another's. It writes the complete replacement to the same directory and atomically renames it into place. An interrupted refresh preserves the previous complete catalog. While a refresh is pending or the engine is offline, the last complete file remains available with its recorded publication version, including after Go restarts.
+When the saved `instanceId`, `generationId`, and publication version match a fresh authenticated Console observation for the serving namespace, the proxy reuses the file without querying Java. A missing file or a change to either ID prompts a full namespace read. Before replacing the file, the proxy checks the response's own identity and publication against the serving observation so a concurrent publish cannot label one generation's skills as another's. It writes the complete replacement to the same directory and atomically renames it into place. An interrupted refresh preserves the previous complete catalog. Serve the saved catalog only while a fresh Console observation confirms its identity. If a current catalog cannot be obtained, return the documentation-unavailable response. After reconnection or Go restart, obtain a fresh observation before reusing the file.
 
 ### Uploaded trace permissions
 
@@ -485,6 +503,8 @@ The caller chooses how long to keep a manual upload, so lowering the quota prese
 When Go rejects a manual upload or overwrite for exceeding quota, report the destination application's current manual-upload usage, its effective limit, and how many bytes the proposed usage would exceed that limit by. Use the values from the final quota check.
 
 ### Trace cleanup job
+
+During the five-minute pass, the job asks Go to remove expired invocation entries for each eligible application. The invocation log component coordinates expiry with concurrent appends and preserves unexpired records. The existing pass rules for skipped, deleting, and recreated applications apply.
 
 One Full Cloud cleanup job runs every five minutes with the manual-upload and engine-trace directories mounted for writing. For each application, the pass expires manual uploads, trims retained engine traces, and calls the [Go pack-trimming operation](#pack-history). Go owns all pack filesystem access for the pass. Only one pass can run at a time. If a pass is still running at a scheduled start, the job skips that start, lets the current pass finish, and resumes at the next scheduled start.
 

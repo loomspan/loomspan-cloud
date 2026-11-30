@@ -1,5 +1,7 @@
 # Phase 2 Cloud REST API
 
+This document specifies the HTTP wire contract for this phase. The web UI and MCP use the same authorized application operations under the [Full Cloud interface contract](roadmap.md#internal-apis-and-external-interfaces).
+
 Routes below are relative to `/api/cloud/v1/applications/{applicationId}`. Every route requires a bearer token and current Manager access, including reads, polls and retries. Use the Phase 1 authentication and error conventions (401, 403, 404, 503). Reject management writes to a deleting application with 409 and `reason: "Deleting"` before side effects. Malformed requests, invalid settings and invalid selector combinations return 400 with a human-readable `message`. Bodies are JSON except for a successful ZIP download. Times are RFC 3339 strings. [Phase 1 REST API](phase-1-rest-api.md) · [Application permissions](go-backend-roadmap.md#application-permissions)
 
 ## Publication and packs
