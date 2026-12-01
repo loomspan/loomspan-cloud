@@ -41,9 +41,9 @@ func (store postgresPublicationStore) classifyInterrupted(ctx context.Context) e
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `WITH classified AS (UPDATE cloud_publication_requests SET
-		status = CASE WHEN pod_uid IS NULL THEN 'failed' ELSE 'outcome_unknown' END,
-		failure_status = CASE WHEN pod_uid IS NULL THEN 503 END,
-		diagnostic = CASE WHEN pod_uid IS NULL THEN convert_to('Interrupted before dispatch','UTF8')
+		status = CASE WHEN NOT dispatch_possible THEN 'failed' ELSE 'outcome_unknown' END,
+		failure_status = CASE WHEN NOT dispatch_possible THEN 503 END,
+		diagnostic = CASE WHEN NOT dispatch_possible THEN convert_to('Interrupted before dispatch','UTF8')
 			ELSE convert_to($1,'UTF8') END
 		WHERE status = 'pending'
 		RETURNING namespace, request_id, actor, operation, target_version, status, acceptance_order)

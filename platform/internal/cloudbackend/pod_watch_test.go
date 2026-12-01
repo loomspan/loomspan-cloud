@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -52,7 +53,7 @@ func TestPodWatchUsesNamespacedListResourceVersion(t *testing.T) {
 		t.Fatalf("Pod list lost a terminating or pending match: %v", err)
 	}
 	var updates []map[string]EnginePod
-	err = watcher.watch(t.Context(), pods, rv, func(pods map[string]EnginePod, synced bool, _ ...EnginePod) {
+	err = watcher.watch(t.Context(), pods, rv, func(pods map[string]EnginePod, synced bool) {
 		if !synced {
 			t.Error("accepted list/watch did not establish authority")
 		}
@@ -64,60 +65,26 @@ func TestPodWatchUsesNamespacedListResourceVersion(t *testing.T) {
 	}
 }
 
-func TestPodWatchPropagatesExactEngineTermination(t *testing.T) {
+func TestPodWatchTracksCurrentEngineTermination(t *testing.T) {
 	const document = `{"metadata":{"namespace":"loomspan-engine","name":"engine","uid":"fixture","labels":{"app.kubernetes.io/name":"execution-engine"}},
 		"status":{"podIP":"127.0.0.1","containerStatuses":[
-			{"name":"sidecar","state":{"terminated":{"containerID":"containerd://sidecar","finishedAt":"2026-11-28T12:00:00Z"}}},
-			{"name":"execution-engine","containerID":"containerd://running","state":{"running":{}},
-			"lastState":{"terminated":{"containerID":"containerd://previous","finishedAt":"2026-11-28T12:00:00Z"}}}]}}`
-	kube := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"type":"DELETED","object":%s}`+"\n", strings.ReplaceAll(document, "\n", ""))
-	}))
-	defer kube.Close()
-	watcher := testPodWatcher(t, kube)
-	observer := engineObserver{}
-	var deleted []EnginePod
-	_ = watcher.watch(t.Context(), map[string]EnginePod{}, "1", func(_ map[string]EnginePod, _ bool, pods ...EnginePod) {
-		deleted = append(deleted, pods...)
-		for _, pod := range pods {
-			observer.recordTermination(pod)
+			{"name":"sidecar","state":{"terminated":{}}},
+			{"name":"execution-engine","containerID":"containerd://running","state":%s,"lastState":{"terminated":{}}}]}}`
+	for _, tc := range []struct {
+		state, containerID string
+		terminated         bool
+	}{
+		{`{"running":{}}`, "containerd://running", false},
+		{`{"terminated":{}}`, "", true},
+	} {
+		var item podDocument
+		if err := json.Unmarshal([]byte(fmt.Sprintf(document, tc.state)), &item); err != nil {
+			t.Fatal(err)
 		}
-	})
-	if len(deleted) != 1 || deleted[0].ContainerID != "containerd://running" {
-		t.Fatalf("lost DELETED observation: %+v", deleted)
-	}
-	finishedAt, err := time.Parse(time.RFC3339, wireStamp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dispatch := publicationDispatch{identity: EngineIdentity{"fixture", jvmOne}, containerID: "containerd://previous",
-		containerObservedAt: finishedAt.Add(-time.Second)}
-	if !observer.provesExit(dispatch) {
-		t.Fatal("missed exact previous engine termination")
-	}
-	// A Go process starting with stale Running status may first pair the
-	// old container ID with a snapshot from its already running replacement.
-	for _, observedAt := range []time.Time{{}, finishedAt, finishedAt.Add(time.Second)} {
-		misattributed := dispatch
-		misattributed.containerObservedAt = observedAt
-		if observer.provesExit(misattributed) {
-			t.Fatalf("ambiguous observation %s let an older termination prove exit", observedAt)
+		pod, err := item.pod()
+		if err != nil || pod.ContainerID != tc.containerID || pod.containerTerminated != tc.terminated {
+			t.Fatalf("engine Pod with state %s = %+v, %v", tc.state, pod, err)
 		}
-	}
-	for _, id := range []string{"", "containerd://running", "containerd://sidecar"} {
-		dispatch.containerID = id
-		if observer.provesExit(dispatch) {
-			t.Fatalf("unrelated evidence proved an exit: %q", id)
-		}
-	}
-	dispatch.containerID, dispatch.identity.PodUID = "containerd://previous", "replacement"
-	if observer.provesExit(dispatch) {
-		t.Fatal("another Pod's evidence proved an exit")
-	}
-	observer.recordInstance("replacement", jvmTwo)
-	if !observer.provesExit(dispatch) {
-		t.Fatal("authenticated different instance on the same Pod did not prove exit")
 	}
 }
 
@@ -142,7 +109,7 @@ func TestPodWatchRelistsOnEndOrError(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var sequence []bool
-			watcher.run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ map[string]EnginePod, synced bool, _ ...EnginePod) {
+			watcher.run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ map[string]EnginePod, synced bool) {
 				sequence = append(sequence, synced)
 				if lists.Load() == 2 {
 					cancel()

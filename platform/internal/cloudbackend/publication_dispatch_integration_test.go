@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"testing"
@@ -60,23 +60,27 @@ func TestPublicationDispatchPersistence(t *testing.T) {
 
 			reopened := openFixture(t, ctx, fixture)
 			defer reopened.Close()
-			var pod, jvm sql.NullString
+			var marked bool
 			var savedDigest storedDigest
 			var status publicationStatus
-			err = reopened.QueryRowContext(ctx, `SELECT status, digest, pod_uid, instance_id FROM cloud_publication_requests
-				WHERE namespace=$1 AND request_id=$2`, stageNamespace, intent.receipt.RequestID).Scan(&status, &savedDigest, &pod, &jvm)
-			if err != nil || status != publicationPending || [sha256.Size]byte(savedDigest) != digest {
-				t.Fatalf("pending receipt after interruption = %s/%x, %v", status, savedDigest, err)
+			err = reopened.QueryRowContext(ctx, `SELECT status, digest, dispatch_possible FROM cloud_publication_requests
+				WHERE namespace=$1 AND request_id=$2`, stageNamespace, intent.receipt.RequestID).Scan(&status, &savedDigest, &marked)
+			if err != nil || status != publicationPending || [sha256.Size]byte(savedDigest) != digest || marked != (boundary == "after") {
+				t.Fatalf("pending receipt after interruption = %s/%x, dispatch possible %t: %v", status, savedDigest, marked, err)
 			}
-			if boundary == "before" && (pod.Valid || jvm.Valid) {
-				t.Fatalf("pre-write interruption recorded dispatch: %v/%v", pod, jvm)
+			wantStatus, wantCode, wantMessage := publicationFailed, http.StatusServiceUnavailable, "Interrupted before dispatch"
+			if marked {
+				wantStatus, wantCode, wantMessage = publicationUnknown, 0, "Cloud stopped after possible dispatch. The publication may have been applied."
 			}
-			if boundary == "after" && (!pod.Valid || !jvm.Valid || pod.String != originalPublicationEngine.PodUID ||
-				jvm.String != originalPublicationEngine.InstanceID) {
-				t.Fatalf("post-write interruption lost original engine evidence: %v/%v", pod, jvm)
-			}
-			if err := store.classifyInterrupted(ctx); err != nil {
-				t.Fatal(err)
+			for range 2 {
+				if err := store.classifyInterrupted(ctx); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := readPublicationReceipt(ctx, reopened, stageNamespace, intent.receipt.RequestID)
+				if err != nil || saved.Status != wantStatus || saved.failureStatus != wantCode ||
+					saved.ConfirmedAt != nil || saved.Message == nil || *saved.Message != wantMessage {
+					t.Fatalf("classified receipt = %+v, %v", saved, err)
+				}
 			}
 		})
 	}
@@ -94,7 +98,7 @@ func dispatchBoundaryChild(t *testing.T, ctx context.Context, boundary string) {
 	switch boundary {
 	case "before":
 	case "after":
-		if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+		if err := store.recordDispatch(ctx, intent); err != nil {
 			t.Fatal(err)
 		}
 	default:

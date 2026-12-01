@@ -2,11 +2,11 @@ package cloudbackend
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,18 +35,15 @@ func restartRequest(fixture reviewedPackFixture) *http.Request {
 	return fixture.request(fixture.ctx, fixture.namespace, "/restart", "")
 }
 
-func assertRestartDispatch(t *testing.T, fixture reviewedPackFixture, expectedVersion, expectedGeneration string) string {
+func assertRestartDispatch(t *testing.T, fixture reviewedPackFixture, expectedVersion string) string {
 	t.Helper()
-	var requestID, version, pod, jvm string
-	var generation sql.NullString
-	var absent bool
-	err := fixture.db.QueryRowContext(fixture.ctx, `SELECT request_id, target_version, pod_uid, instance_id,
-		pre_restart_generation_id, pre_restart_namespace_absent FROM cloud_publication_requests
-		WHERE namespace=$1 AND operation='restart' ORDER BY acceptance_order DESC LIMIT 1`, fixture.namespace).
-		Scan(&requestID, &version, &pod, &jvm, &generation, &absent)
-	if err != nil || version != expectedVersion || pod != "stage-fixture" || jvm != jvmOne ||
-		generation.String != expectedGeneration || generation.Valid == absent || absent != (expectedGeneration == "") {
-		t.Fatalf("durable Restart marker = %s %s %s %q/%t absent=%t, %v", version, pod, jvm, generation.String, generation.Valid, absent, err)
+	var requestID, version string
+	var marked bool
+	err := fixture.db.QueryRowContext(fixture.ctx, `SELECT request_id, target_version, dispatch_possible
+		FROM cloud_publication_requests WHERE namespace=$1 AND operation='restart' ORDER BY acceptance_order DESC LIMIT 1`, fixture.namespace).
+		Scan(&requestID, &version, &marked)
+	if err != nil || version != expectedVersion || !marked {
+		t.Fatalf("durable Restart marker = %s, %t, %v", version, marked, err)
 	}
 	return requestID
 }
@@ -85,17 +82,18 @@ func TestRestartPublicationIntegration(t *testing.T) {
 		fixture.set(t, "/variables", `{"name":"region","value":"east"}`)
 		fixture.set(t, "/settings/trace-policy", `{"tracePersistencePolicy":"ALWAYS"}`)
 		for _, test := range []struct {
-			name, prior, next, diagnostic string
-			engineStatus, httpStatus      int
-			receiptStatus                 publicationStatus
+			name, diagnostic         string
+			withoutNamespace         bool
+			engineStatus, httpStatus int
+			receiptStatus            publicationStatus
 		}{
-			{"acknowledged", "origin", "edited", "", 204, 200, publicationSucceeded},
-			{"preparation rejection", "edited", "", "fixture: preparation rejected exactly\n", 422, 422, publicationFailed},
-			{"lost reply with generation", "edited", "", "", 0, 502, publicationUnknown},
-			{"acknowledged after absence on sole Ready=False pod", "", "restored", "", 204, 200, publicationSucceeded},
+			{"acknowledged with unchanged generation", "", false, 204, 200, publicationSucceeded},
+			{"preparation rejection", "fixture: preparation rejected exactly\n", false, 422, 422, publicationFailed},
+			{"lost reply with generation", "", false, 0, 502, publicationUnknown},
+			{"acknowledged after absence on sole Ready=False pod", "", true, 204, 200, publicationSucceeded},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				if test.prior == "" {
+				if test.withoutNamespace {
 					observed.Store(nil)
 					pod, ok := fixture.backend.PlacementTarget()
 					if !ok || pod.Pod.Ready {
@@ -104,19 +102,12 @@ func TestRestartPublicationIntegration(t *testing.T) {
 				}
 				pending := startReviewedRequest(restartRequest(fixture))
 				exchange := fixture.next(t, "/internal/v1/publish", pack)
-				id := assertRestartDispatch(t, fixture, original.TargetVersion, test.prior)
+				id := assertRestartDispatch(t, fixture, original.TargetVersion)
 				if exchange.metadata.PublicationVersion != original.TargetVersion || exchange.metadata.VariableValues["region"] != "east" ||
 					len(exchange.metadata.VariableValues) != 1 || exchange.metadata.RuntimeSettings.ExecutionTrace.Persistence != "ALWAYS" {
 					t.Fatal("Restart did not use the original target with saved settings and values")
 				}
 				exchange.reply <- reviewedPackReply{test.engineStatus, test.diagnostic}
-				if test.next != "" {
-					awaitFixtureReceipt(t, fixture, id, publicationPending)
-					if len(pending) != 0 {
-						t.Fatal("Restart returned before a new generation was observed")
-					}
-					observed.Store(&restartObservation{original.TargetVersion, test.next})
-				}
 				result := reviewedPublicationResponse(readStageResponse(t, pending)).
 					operationReceipt(t, test.httpStatus, test.receiptStatus, publicationOperationRestart)
 				if result.RequestID != id || result.Operation != publicationOperationRestart || result.TargetVersion != original.TargetVersion ||
@@ -124,7 +115,8 @@ func TestRestartPublicationIntegration(t *testing.T) {
 					t.Fatalf("Restart receipt = %+v", result)
 				}
 				if byID := awaitFixtureReceipt(t, fixture, id, test.receiptStatus); byID.Operation != result.Operation ||
-					byID.TargetVersion != result.TargetVersion || (test.diagnostic != "" && (byID.Message == nil || *byID.Message != test.diagnostic)) {
+					byID.TargetVersion != result.TargetVersion ||
+					(result.ConfirmedAt != nil && (byID.ConfirmedAt == nil || !byID.ConfirmedAt.Equal(*result.ConfirmedAt))) || (test.diagnostic != "" && (byID.Message == nil || *byID.Message != test.diagnostic)) {
 					t.Fatalf("Restart receipt GET = %+v", byID)
 				}
 				assertFixtureVersion(t, fixture, original.TargetVersion)
@@ -196,8 +188,8 @@ type restartMarkerGate struct {
 	release   chan struct{}
 }
 
-func (gate restartMarkerGate) recordDispatch(ctx context.Context, intent publicationIntent, dispatch publicationDispatch) error {
-	if err := gate.publicationStore.recordDispatch(ctx, intent, dispatch); err != nil {
+func (gate restartMarkerGate) recordDispatch(ctx context.Context, intent publicationIntent) error {
+	if err := gate.publicationStore.recordDispatch(ctx, intent); err != nil {
 		return err
 	}
 	close(gate.persisted)
@@ -224,7 +216,7 @@ func TestRestartPlacement(t *testing.T) {
 			}
 			pending := startReviewedRequest(restartRequest(fixture))
 			awaitSignal(t, gate.persisted)
-			id := assertRestartDispatch(t, fixture, published.TargetVersion, "original")
+			id := assertRestartDispatch(t, fixture, published.TargetVersion)
 			observer := &fixture.backend.proxy.observer
 			switch condition {
 			case "watch has not resynchronized":
@@ -249,19 +241,99 @@ func TestRestartPlacement(t *testing.T) {
 			assertFixtureVersion(t, fixture, published.TargetVersion)
 		})
 	}
-	t.Run("unavailable pre-dispatch probe is not observed absence", func(t *testing.T) {
-		fixture, observed := startRestartFixture(t, "restart_probe")
-		pack := stageArchive(t, fixture.namespace, "loomspan: {}\n")
-		stage := fixture.stage(t, pack, validEngineReport).revision(t, "completed")
-		published := publishRetainedFixturePack(t, fixture, stage.RevisionID, pack, 204)
-		// A namespace row with missing generation evidence invalidates the fresh snapshot.
-		observed.Store(&restartObservation{published.TargetVersion, ""})
-		receipt := reviewedPublicationResponse(sendStage(http.DefaultClient, restartRequest(fixture))).
-			operationReceipt(t, 503, publicationFailed, publicationOperationRestart)
-		assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests WHERE operation='restart' AND pod_uid IS NULL AND NOT pre_restart_namespace_absent", 1)
-		if receipt.Operation != publicationOperationRestart || len(fixture.exchanges) != 0 {
-			t.Fatal("Restart dispatched after an unavailable snapshot")
+}
+
+type restartOutcomeGate struct {
+	publicationStore
+	entered chan publicationOutcome
+	release chan struct{}
+}
+
+func (gate restartOutcomeGate) record(ctx context.Context, intent publicationIntent, outcome publicationOutcome) (publicationReceipt, error) {
+	select {
+	case gate.entered <- outcome:
+	case <-ctx.Done():
+		return publicationReceipt{}, ctx.Err()
+	}
+	if !waitSignal(ctx, gate.release) {
+		return publicationReceipt{}, ctx.Err()
+	}
+	return gate.publicationStore.record(ctx, intent, outcome)
+}
+
+func TestRestartAcknowledgementSurvivesConsoleDisconnect(t *testing.T) {
+	fixture, observed := startRestartFixture(t, "restart_disconnect")
+	pack := stageArchive(t, fixture.namespace, "loomspan: {}\n")
+	stage := fixture.stage(t, pack, validEngineReport).revision(t, "completed")
+	original := publishRetainedFixturePack(t, fixture, stage.RevisionID, pack, 204)
+	observed.Store(&restartObservation{original.TargetVersion, "origin"})
+	ops := stateOf(t, fixture.backend).publications
+	gate := restartOutcomeGate{ops.store, make(chan publicationOutcome, 1), make(chan struct{})}
+	ops.store = gate
+	target, eligible := fixture.backend.PlacementTarget()
+	if !eligible {
+		t.Fatal("fixture lost the authenticated engine before Restart")
+	}
+	pending := startReviewedRequest(restartRequest(fixture))
+	exchange := fixture.next(t, "/internal/v1/publish", pack)
+	id := assertRestartDispatch(t, fixture, original.TargetVersion)
+	exchange.reply <- reviewedPackReply{204, ""}
+	select {
+	case outcome := <-gate.entered:
+		if outcome.status != publicationSucceeded || outcome.confirmedAt.IsZero() {
+			t.Fatalf("engine acknowledgement decided %+v", outcome)
 		}
-		assertFixtureVersion(t, fixture, published.TargetVersion)
-	})
+	case <-fixture.ctx.Done():
+		t.Fatal("engine acknowledgement never reached the write boundary")
+	}
+	stopPackFixturePlacement(t, fixture)
+	target.session.cancel()
+	awaitFixtureReceipt(t, fixture, id, publicationPending)
+	select {
+	case response := <-pending:
+		t.Fatalf("Restart returned before commit: %+v", response)
+	default:
+	}
+	close(gate.release)
+	receipt := reviewedPublicationResponse(readStageResponse(t, pending)).operationReceipt(t, 200, publicationSucceeded, publicationOperationRestart)
+	byID := awaitFixtureReceipt(t, fixture, id, publicationSucceeded)
+	status := readLifecycleStatus(t, fixture.ctx, fixture.base, fixture.namespace, fixture.owner)
+	if receipt.RequestID != id || receipt.TargetVersion != original.TargetVersion ||
+		byID.ConfirmedAt == nil || !byID.ConfirmedAt.Equal(*receipt.ConfirmedAt) ||
+		status.ServingStatus != "temporarily_unavailable" || status.LatestOperation == nil ||
+		status.LatestOperation.RequestID != id || status.LatestOperation.Status != publicationSucceeded ||
+		status.LastConfirmation == nil || status.LastConfirmation.Operation != publicationOperationRestart ||
+		!status.LastConfirmation.ConfirmedAt.Equal(*receipt.ConfirmedAt) || len(fixture.exchanges) != 0 {
+		t.Fatalf("Restart receipt %+v, saved %+v, status %+v", receipt, byID, status)
+	}
+	assertFixtureVersion(t, fixture, original.TargetVersion)
+}
+
+func TestRestartKnownUnsentKeepsDiagnostic(t *testing.T) {
+	fixture := startReviewedPackFixture(t, "restart_unsent")
+	pack := stageArchive(t, fixture.namespace, "loomspan: {}\n")
+	stage := fixture.stage(t, pack, validEngineReport).revision(t, "completed")
+	original := publishRetainedFixturePack(t, fixture, stage.RevisionID, pack, 204)
+	untrusted := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("untrusted peer received HTTP request bytes")
+	}))
+	defer untrusted.Close()
+	client := makeStageTLS(t).client(t, untrusted.URL, fixture.backend.proxy.expectedVersion)
+	ops := stateOf(t, fixture.backend).publications
+	placement := ops.placement
+	ops.placement = func() (EngineTarget, bool, bool) {
+		target, eligible, shuttingDown := placement()
+		target.Client = client
+		return target, eligible, shuttingDown
+	}
+	result := reviewedPublicationResponse(sendStage(http.DefaultClient, restartRequest(fixture))).
+		operationReceipt(t, 503, publicationFailed, publicationOperationRestart)
+	id := assertRestartDispatch(t, fixture, original.TargetVersion)
+	saved := awaitFixtureReceipt(t, fixture, id, publicationFailed)
+	const diagnostic = "Could not connect to the execution engine. No Publish request was sent."
+	if result.RequestID != id || result.TargetVersion != original.TargetVersion || result.Message == nil ||
+		*result.Message != diagnostic || saved.Message == nil || *saved.Message != diagnostic || len(fixture.exchanges) != 0 {
+		t.Fatalf("known-unsent Restart returned %+v, saved %+v", result, saved)
+	}
+	assertFixtureVersion(t, fixture, original.TargetVersion)
 }

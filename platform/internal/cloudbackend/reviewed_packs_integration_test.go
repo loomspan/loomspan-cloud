@@ -119,14 +119,14 @@ func startReviewedPackFixtureWithStartup(t *testing.T, suffix string, namespaces
 	source := controlledStagePodSource()
 	engineClient := tls.client(t, peer, backend.proxy.expectedVersion)
 	observerSource := func(ctx context.Context, logger *slog.Logger, update podUpdate) {
-		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
+		source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
 			if invoke != nil {
 				for uid, pod := range pods {
 					pod.Ready = true
 					pods[uid] = pod
 				}
 			}
-			update(pods, synchronized, deleted...)
+			update(pods, synchronized)
 		})
 	}
 	setStageObserver(backend, engineClient, observerSource)

@@ -145,8 +145,7 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}
 			// A previous process lost the candidate reply on another JVM
 			// of this same Pod. The replacement must load only durable P.
-			original := publicationDispatch{identity: EngineIdentity{PodUID: "restore", InstanceID: jvmTwo}}
-			if err := store.recordDispatch(ctx, candidate, original); err != nil {
+			if err := store.recordDispatch(ctx, candidate); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.record(ctx, candidate, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
@@ -327,7 +326,7 @@ func TestPublicationRecoveryIncludesFirstPendingPublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+	if err := store.recordDispatch(ctx, intent); err != nil {
 		t.Fatal(err)
 	}
 	sentinel, sentinelRevision := stage("sentinel")
@@ -587,7 +586,7 @@ func TestPublicationRecoveryRestoresCurrentAfterLostReply(t *testing.T) {
 	var pendingID string
 	eventually(t, "sole Manager is durably admitted during already claimed restore", func() bool {
 		return db.QueryRowContext(ctx, `SELECT request_id FROM cloud_publication_requests
-			WHERE namespace=$1 AND status='pending' AND revision_id=$2 AND pod_uid IS NULL`, namespace, cRev).Scan(&pendingID) == nil
+			WHERE namespace=$1 AND status='pending' AND revision_id=$2 AND NOT dispatch_possible`, namespace, cRev).Scan(&pendingID) == nil
 	})
 	publish(cRev).want(t, http.StatusConflict, "publication_in_progress", pendingID)
 	if replacementValidations.Load() != 0 || replacementWrites.Load() != 1 {
@@ -630,7 +629,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordDispatch(t.Context(), later, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+	if err := store.recordDispatch(t.Context(), later); err != nil {
 		t.Fatal(err)
 	}
 	selected, err := store.restoreSelection(t.Context(), db, namespace)

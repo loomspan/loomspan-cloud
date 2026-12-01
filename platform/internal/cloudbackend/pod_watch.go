@@ -35,14 +35,14 @@ type EnginePod struct {
 	Namespace, Name, UID, IP string
 	Ready, Terminating       bool
 	ContainerID              string
-	terminatedContainers     [2]containerTermination
+	containerTerminated      bool
 }
 
 func (pod EnginePod) samePeer(other EnginePod) bool {
 	return pod.Namespace == other.Namespace && pod.Name == other.Name && pod.UID == other.UID && pod.IP == other.IP
 }
 
-type podUpdate func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod)
+type podUpdate func(pods map[string]EnginePod, synchronized bool)
 type podSource func(context.Context, *slog.Logger, podUpdate)
 
 type podWatcher struct {
@@ -105,10 +105,10 @@ func (watcher *podWatcher) run(ctx context.Context, logger *slog.Logger, update 
 	for delay := 250 * time.Millisecond; ctx.Err() == nil; {
 		pods, version, err := watcher.list(ctx)
 		if err == nil {
-			err = watcher.watch(ctx, pods, version, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
+			err = watcher.watch(ctx, pods, version, func(pods map[string]EnginePod, synchronized bool) {
 				delay = 250 * time.Millisecond
 				lastFailure = ""
-				update(pods, synchronized, deleted...)
+				update(pods, synchronized)
 			})
 		}
 		update(nil, false)
@@ -156,14 +156,9 @@ func (watcher *podWatcher) request(ctx context.Context, parameters url.Values) (
 	return response, nil
 }
 
-type containerTermination struct {
-	ContainerID string
-	FinishedAt  time.Time
-}
-
 type podContainerState struct {
 	Running    *struct{}
-	Terminated *containerTermination
+	Terminated *struct{}
 }
 
 type podDocument struct {
@@ -177,7 +172,7 @@ type podDocument struct {
 		Conditions        []struct{ Type, Status string }
 		ContainerStatuses []struct {
 			Name, ContainerID string
-			State, LastState  podContainerState
+			State             podContainerState
 		}
 	}
 }
@@ -215,15 +210,7 @@ func (document podDocument) pod() (EnginePod, error) {
 		if container.State.Running != nil && container.State.Terminated == nil {
 			pod.ContainerID = container.ContainerID
 		}
-		if terminated := container.State.Terminated; terminated != nil {
-			pod.terminatedContainers[0] = *terminated
-			if pod.terminatedContainers[0].ContainerID == "" {
-				pod.terminatedContainers[0].ContainerID = container.ContainerID
-			}
-		}
-		if terminated := container.LastState.Terminated; terminated != nil {
-			pod.terminatedContainers[1] = *terminated
-		}
+		pod.containerTerminated = container.State.Terminated != nil
 	}
 	return pod, nil
 }
@@ -299,11 +286,10 @@ func (watcher *podWatcher) watch(parent context.Context, pods map[string]EngineP
 			}
 			if event.Type == "DELETED" {
 				delete(pods, pod.UID)
-				update(pods, true, pod)
 			} else {
 				pods[pod.UID] = pod
-				update(pods, true)
 			}
+			update(pods, true)
 		case "ERROR":
 			return errors.New("Kubernetes reported a Pod watch error")
 		default:

@@ -86,17 +86,8 @@ func memoryPublicationOps(t *testing.T, refresh func(context.Context, EngineIden
 	return ops, store
 }
 
-var originalPublicationEngine = EngineIdentity{PodUID: "original", InstanceID: jvmOne}
-
-func acknowledgedPublication() (publicationOutcome, applicationclient.PublishResult) {
-	at := time.Now()
-	return publicationOutcome{status: publicationSucceeded, confirmedAt: at, dispatch: publicationDispatch{identity: originalPublicationEngine}},
-		applicationclient.PublishResult{Disposition: applicationclient.PublishAcknowledged, ObservedAt: at}
-}
-
-func ambiguousPublication() (publicationOutcome, applicationclient.PublishResult) {
-	return publicationOutcome{dispatch: publicationDispatch{identity: originalPublicationEngine}},
-		applicationclient.PublishResult{Disposition: applicationclient.PublishAmbiguous, ObservedAt: time.Now()}
+func acknowledgedPublication() publicationOutcome {
+	return publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}
 }
 
 func (store *memoryPublicationJournal) activeRequest(context.Context, string) error { return nil }
@@ -110,9 +101,9 @@ func TestPublicationLostReplyEndsImmediately(t *testing.T) {
 					return applicationclient.Instance{}, nil
 				})
 				calls := 0
-				ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+				ops.exchange = func(publicationIntent) publicationOutcome {
 					calls++
-					return ambiguousPublication()
+					return publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}
 				}
 				start := time.Now()
 				var receipt publicationReceipt
@@ -140,7 +131,7 @@ func TestPublicationRetriesOnlyOutcomePersistence(t *testing.T) {
 		journal := &retryPublicationJournal{memoryPublicationJournal: store}
 		ops.store = journal
 		calls := 0
-		ops.exchange = func(publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+		ops.exchange = func(publicationIntent) publicationOutcome {
 			calls++
 			return acknowledgedPublication()
 		}

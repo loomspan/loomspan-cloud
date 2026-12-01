@@ -82,7 +82,7 @@ Exercise both JSON forms, a missing declaration with engine credentials availabl
 
 ### Publication and cutover
 
-For an application restart, the wrapper prepares and publishes a fresh Framework generation even when the requested publication version is already active. Console exposes the resulting generation ID for the [restart confirmation in Go](go-backend-roadmap.md#restarting-an-application).
+For an application restart, the wrapper prepares and publishes a fresh Framework generation even when the requested publication version is already active. Its authenticated `204` confirms [Restart](go-backend-roadmap.md#restarting-an-application). Console continues to expose the generation ID for observation.
 
 **V1 invocation cutover.** Go routes each invocation to an eligible engine. Framework runs the invocation on the generation active in its namespace when Framework accepts it. Work already accepted finishes on its captured generation, including reachable child skills. Once a replacement is active, Framework uses it for every newly accepted invocation, including requests already in transit. This rule applies to every input shape and transport. Go and the Java wrapper leave generation selection to Framework.
 

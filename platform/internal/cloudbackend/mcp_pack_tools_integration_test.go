@@ -293,7 +293,7 @@ func TestCloudMCPPublicationBusyIntegration(t *testing.T) {
 
 	restart := startMCPCall(fixture.ctx, session, "restart_application", appArg)
 	restartDispatch := fixture.next(t, "/internal/v1/publish", aData)
-	restartID := assertRestartDispatch(t, fixture, firstReceipt.TargetVersion, "original")
+	restartID := assertRestartDispatch(t, fixture, firstReceipt.TargetVersion)
 	assertRESTBusy := func(request *http.Request) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(fixture.ctx, 2*time.Second)
@@ -308,9 +308,6 @@ func TestCloudMCPPublicationBusyIntegration(t *testing.T) {
 	assertRESTBusy(fixture.publish(b.RevisionID, ""))
 	assertRESTBusy(restartRequest(fixture))
 	restartDispatch.reply <- reviewedPackReply{204, ""}
-	awaitFixtureReceipt(t, fixture, restartID, publicationPending)
-	assertRESTBusy(fixture.publish(b.RevisionID, ""))
-	observed.Store(&restartObservation{firstReceipt.TargetVersion, "restarted"})
 	if result := mcpDecode[publicationReceipt](t, awaitMCPCall(t, restart)); result.Status != publicationSucceeded ||
 		result.RequestID != restartID || result.TargetVersion != firstReceipt.TargetVersion {
 		t.Fatalf("original Restart yielded %+v", result)
@@ -409,8 +406,7 @@ func TestCloudMCPReviewedPublishIntegration(t *testing.T) {
 	}
 	restartCall := startMCPCall(fixture.ctx, session, "restart_application", appArg)
 	restartDispatch := fixture.next(t, "/internal/v1/publish", aBytes)
-	restartID := assertRestartDispatch(t, fixture, published.TargetVersion, "published-A")
-	observed.Store(&restartObservation{published.TargetVersion, "restarted-A"})
+	restartID := assertRestartDispatch(t, fixture, published.TargetVersion)
 	restartDispatch.reply <- reviewedPackReply{204, ""}
 	restarted := mcpDecode[publicationReceipt](t, awaitMCPCall(t, restartCall))
 	if restarted.Status != publicationSucceeded || restarted.Operation != publicationOperationRestart ||
@@ -426,8 +422,23 @@ func TestCloudMCPReviewedPublishIntegration(t *testing.T) {
 		t.Fatalf("offline history lost Manager attribution or independent markers: %+v", history)
 	}
 	latest := mcpDecode[latestOperationView](t, mcpTool(t, fixture, session, "get_latest_operation", appArg))
-	if latest.LatestOperation == nil || latest.LatestOperation.RequestID != restartID {
+	if latest.LatestOperation == nil || latest.LatestOperation.RequestID != restartID ||
+		latest.LatestOperation.Status != publicationSucceeded || latest.LatestOperation.TargetVersion != published.TargetVersion {
 		t.Fatalf("offline latest operation = %+v", latest)
+	}
+	restStatus := readLifecycleStatus(t, fixture.ctx, fixture.base, app, fixture.issuer.bearer(t, manager))
+	mcpStatus := mcpDecode[applicationStatusView](t, mcpTool(t, fixture, session, "get_application_status", appArg))
+	for _, status := range []applicationStatusView{restStatus, mcpStatus} {
+		if status.ServingStatus != "temporarily_unavailable" || status.LatestOperation == nil ||
+			status.LatestOperation.Status != publicationSucceeded || status.LatestOperation.RequestID != restartID ||
+			status.LatestOperation.TargetVersion != published.TargetVersion || status.LastConfirmation == nil ||
+			status.LastConfirmation.Operation != publicationOperationRestart || restarted.ConfirmedAt == nil ||
+			!status.LastConfirmation.ConfirmedAt.Equal(*restarted.ConfirmedAt) {
+			t.Fatalf("offline Restart status = %+v", status)
+		}
+	}
+	if len(fixture.exchanges) != 0 {
+		t.Fatal("Restart or offline status dispatched an extra engine request")
 	}
 	for _, receipt := range []publicationReceipt{published, failed, restarted} {
 		result := mcpDecode[publicationReceipt](t, mcpTool(t, fixture, session, "get_operation_request", mcpArgs{"applicationId": app, "requestId": receipt.RequestID}))
@@ -437,7 +448,8 @@ func TestCloudMCPReviewedPublishIntegration(t *testing.T) {
 		}
 		rest := publicationCall(fixture.ctx, http.MethodGet, fixture.base, app, fixture.issuer.bearer(t, manager), receipt.RequestID).
 			operationReceipt(t, http.StatusOK, receipt.Status, receipt.Operation)
-		if rest.TargetVersion != result.TargetVersion || rest.RequestID != result.RequestID {
+		if rest.TargetVersion != result.TargetVersion || rest.RequestID != result.RequestID ||
+			(rest.ConfirmedAt != nil && (result.ConfirmedAt == nil || !result.ConfirmedAt.Equal(*rest.ConfirmedAt))) {
 			t.Fatal("REST and MCP by-ID receipts diverged")
 		}
 	}

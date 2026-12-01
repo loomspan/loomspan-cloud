@@ -147,16 +147,21 @@ test("uses Manager admission for direct routes and responds to engine loss, down
   let role: "Manager" | "Caller" | null = "Manager";
   let serving = "serving";
   let operationStatus = "pending";
+  const restartConfirmedAt = "2026-11-28T12:01:00Z";
   const { router, requests } = mount("/applications/shared/management", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: role ? [app("shared", role)] : [] });
     if (url === appPath("shared", "/status")) {
       if (!role) return Response.json({ message: "Application not found." }, { status: 404 });
       if (role === "Caller") return Response.json({ message: "Manager access is required." }, { status: 403 });
+      const restarted = operationStatus === "succeeded";
+      const operation = restarted ? "restart" : "publish";
       return Response.json({
         ...currentStatus(serving),
-        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: operationStatus,
+        latestOperation: { operation, requestId: restarted ? "request-R" : "request-B",
+          targetVersion: restarted ? "version-A" : "version-B", status: operationStatus,
+          confirmedAt: restarted ? restartConfirmedAt : undefined,
           message: operationStatus === "outcome_unknown" ? "The publication may have been applied." : undefined },
-        lastConfirmation: { operation: "publish", confirmedAt },
+        lastConfirmation: { operation, confirmedAt: restarted ? restartConfirmedAt : confirmedAt },
       });
     }
     if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [] });
@@ -180,6 +185,13 @@ test("uses Manager admission for direct routes and responds to engine loss, down
   operationStatus = "failed";
   fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
   expect(await screen.findByText("Failed")).toBeVisible();
+  operationStatus = "succeeded";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
+  expect(await screen.findByText("Succeeded")).toBeVisible();
+  expect(screen.getAllByText("restart")).toHaveLength(2);
+  expect(screen.getByText("version-A")).toBeVisible();
+  expect(screen.getByText(restartConfirmedAt)).toBeVisible();
+  expect(screen.getByText("Temporarily unavailable")).toBeVisible();
   role = "Caller";
   fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
   await screen.findByText("Manager access is required.");

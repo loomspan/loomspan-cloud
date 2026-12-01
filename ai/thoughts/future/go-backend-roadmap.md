@@ -232,7 +232,7 @@ For each staged revision, the Cloud API keeps the last completed validation resu
 
 For a Publish request, Go fixes the selected pack revision, reads the required variable values and effective runtime settings, and holds them in memory. Go uses those values for its checks and sends the same values and settings with that revision for engine Publish. The engine checks the combination it actually publishes. V1 leaves the timing of edits that overlap those reads unspecified and requires no configuration version history or edit lock. Users save settings before selecting Publish. If they edit settings during Publish, they can select Restart afterward to apply the latest saved values. Console shows the confirmed active settings separately from subsequent edits. [Administrative runtime settings](java-execution-engine-roadmap.md#administrative-runtime-settings)
 
-Go reads the application's active trace persistence policy and mission timeout from `tracePersistencePolicy` and `missionTimeout` on the matching namespace entry in a fresh authenticated instance snapshot. Application status shows the observed timeout alongside the saved override or inherited selection and its effective duration. A fresh snapshot supplies the active settings after a Go restart or a lost publish response. If fresh observation is unavailable, report the active timeout as unknown. To confirm that a particular restart completed, Go still applies the [JVM and generation checks](#restarting-an-application).
+Go reads the application's active trace persistence policy and mission timeout from `tracePersistencePolicy` and `missionTimeout` on the matching namespace entry in a fresh authenticated instance snapshot. Application status shows the observed timeout alongside the saved override or inherited selection and its effective duration. A fresh snapshot supplies the active settings after a Go restart or a lost publish response. If fresh observation is unavailable, report the active timeout as unknown.
 
 ### Publishing a reviewed revision
 
@@ -320,9 +320,9 @@ If the caller loses the response before receiving the ID, the [ordinary Console 
 
 Go admits one Manager Publish or Restart per application at a time. After the shared permission and lifecycle checks, an overlapping request returns an immediate conflict identifying the active request. It creates no receipt, reserves no version and makes no engine call. Applications proceed independently. An admitted operation runs synchronously through its bounded engine calls. A caller disconnect leaves Go responsible for finishing that attempt and recording its outcome.
 
-A successful Publish records its receipt and current publication together in Postgres. Restart retains its [same-version confirmation rule](#restarting-an-application). Known failures retain their diagnostics. If the request may have reached Java and Go loses the definitive reply, record terminal `outcome_unknown` immediately and release the slot and the attempt's ZIP and Delete holds. A later snapshot, reconnection or JVM exit cannot revise this receipt. Go neither queues successors nor retries the engine call. A Manager may submit a new request.
+Java’s authenticated `204 No Content` confirms both Manager Publish and Restart. Go execution interprets the engine client’s wire disposition once and passes one final outcome to persistence. Before returning success, Go commits the receipt and, for a new publication, its current-publication pointer. Known failures retain their diagnostics. A lost definitive reply after possible dispatch yields terminal `outcome_unknown`. The terminal receipt releases the slot and the attempt’s ZIP and Delete holds. A Manager may submit a new request.
 
-On Go startup, finalize any interrupted active receipt before admitting another attempt for that application. Record a known pre-dispatch interruption as failed. If dispatch was possible and a definitive outcome was never committed, record `outcome_unknown`. Startup performs no historical confirmation.
+Immediately before the outbound engine Publish call, Go durably marks the accepted receipt `dispatch_possible`. This single marker supplies the dispatch evidence needed at startup. Finalize each interrupted active receipt before admitting another attempt for its application. An unmarked receipt becomes failed with “Interrupted before dispatch.” A marked receipt becomes `outcome_unknown`, including a crash between committing the marker and sending the request. Both are final. Startup neither reconstructs JVM history nor replays the attempt.
 
 For example, Java may activate B while Go still has A as its last durable confirmation. Restore uses A on a replacement engine. The receipt for B remains unknown even if Console observes B on the original JVM. An explicit retry may overlap work Java already received. Go serializes attempts under its control and makes no ordering guarantee for delayed work on the engine after a lost reply.
 
@@ -332,12 +332,7 @@ Saving variables or administrative settings leaves the running generation unchan
 
 Restart shares the application’s [single publication slot](#publication-attempts) with Publish and requires a first confirmed publication.
 
-Before dispatching a restart, Go reads a fresh Console snapshot and records the JVM’s `instanceId` and the namespace’s `generationId` if present. After Java reports success, Go requests another snapshot from the same JVM to confirm the current published version:
-
-- If the namespace was present, confirm that it serves the requested version with a different `generationId`.
-- If the namespace was absent, confirm that it now appears with the requested version.
-
-After an acknowledged Restart, perform the existing same-JVM check within the synchronous 30-second confirmation budget. If Go cannot obtain the required evidence by the deadline, finish with `outcome_unknown`. A lost engine reply ends the attempt immediately. Both outcomes release the slot without a successor hold or a background confirmation worker.
+Restart uses the ordinary live engine eligibility and identity checks. Java publishes a fresh Framework generation under the existing publication version. Its authenticated `204` is sufficient for Go to record success. Restart needs no generation snapshot before dispatch or confirmation poll afterward. A subsequent Console disconnect can make serving status temporarily unavailable while the durable Restart receipt shows success.
 
 If preparation fails, the Cloud API reports the diagnostic and any previously active generation keeps serving. If the response is lost, the placement controller follows the [publication outcome rule](#publication-attempts). Generation IDs are process-local. A changed instance ID triggers engine recovery and fresh placement confirmation.
 
@@ -421,7 +416,7 @@ Operations-log writes are best effort. If an append fails, Go continues the othe
 
 ### Observe live engines
 
-For a new Publish, an authenticated Java success response confirms the outcome of that request. Reads of the currently serving namespace use the Console proxy's observation. A same-version Restart and an automatic restore require the Console confirmation specified in the [engine integration contract](execution-engine-api.md#integration-contracts).
+For Manager Publish and Restart, the authenticated Java acknowledgement confirms the request. The Console proxy supplies serving observations and verifies automatic restoration under the [engine integration contract](execution-engine-api.md#integration-contracts).
 
 The Console proxy maintains its in-memory observations using the [pod and JVM identity contract](execution-engine-api.md#pod-and-jvm-identity). After an engine Publish succeeds, the placement controller asks the Console proxy to refresh that engine's snapshot. On disconnect, the Console proxy keeps the last observation available for inspection and marks it disconnected. The placement controller uses fresh observations from connected instances to confirm placements.
 

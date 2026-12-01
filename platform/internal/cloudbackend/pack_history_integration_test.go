@@ -223,9 +223,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generation := "original-generation"
-	identity := EngineIdentity{PodUID: "stage-fixture", InstanceID: jvmOne}
-	if err := store.recordDispatch(ctx, restart, publicationDispatch{identity: identity, preRestartGeneration: &generation}); err != nil {
+	if err := store.recordDispatch(ctx, restart); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.record(ctx, restart, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
@@ -390,12 +388,12 @@ func TestRetainedPackUnknownOutcomeIntegration(t *testing.T) {
 	ops := stateOf(t, fixture.backend).publications
 	exchange := ops.exchange
 	var ambiguous atomic.Int32
-	ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
-		outcome, reply := exchange(intent)
-		if reply.Disposition == applicationclient.PublishAmbiguous {
+	ops.exchange = func(intent publicationIntent) publicationOutcome {
+		outcome := exchange(intent)
+		if outcome.status == publicationUnknown {
 			ambiguous.Add(1)
 		}
-		return outcome, reply
+		return outcome
 	}
 	data := func(label string) []byte {
 		return stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", label})
@@ -419,7 +417,7 @@ func TestRetainedPackUnknownOutcomeIntegration(t *testing.T) {
 		t.Fatal("lost reply changed the pending receipt identity")
 	}
 	if ambiguous.Load() != 1 {
-		t.Fatal("A's connection drop did not produce a real ambiguous engine result")
+		t.Fatal("A's connection drop did not produce an unknown Cloud outcome")
 	}
 	eventually(t, "lost reply recorded as unknown", func() bool {
 		result := publicationCall(fixture.ctx, http.MethodGet, fixture.base, fixture.namespace, fixture.owner, aReceipt.RequestID)

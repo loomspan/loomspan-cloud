@@ -32,9 +32,9 @@ func seedConfirmedPublication(t *testing.T, db *sql.DB, namespace, revision, ver
 	t.Helper()
 	requestID := version + "-request"
 	sqlExec(t, db, `INSERT INTO cloud_publication_requests
-		(namespace, request_id, target_version, operation, actor, revision_id, digest, status, pod_uid, instance_id, confirmed_at)
-		SELECT namespace, $3, $4, 'publish', staged_by, revision_id, digest, 'succeeded', 'fixture', $5, clock_timestamp()
-		FROM cloud_staged_revisions WHERE namespace=$1 AND revision_id=$2`, namespace, revision, requestID, version, jvmOne)
+		(namespace, request_id, target_version, operation, actor, revision_id, digest, status, dispatch_possible, confirmed_at)
+		SELECT namespace, $3, $4, 'publish', staged_by, revision_id, digest, 'succeeded', true, clock_timestamp()
+		FROM cloud_staged_revisions WHERE namespace=$1 AND revision_id=$2`, namespace, revision, requestID, version)
 	sqlExec(t, db, "UPDATE cloud_applications SET current_publication_request_id=$2 WHERE namespace=$1", namespace, requestID)
 	return requestID
 }
@@ -162,35 +162,18 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			!first.ConfirmedAt.Equal(firstConfirmation) || originalActor != author {
 			t.Fatalf("origin = %+v, actor %q", first, originalActor)
 		}
-		generation := "prior-generation"
 		lastID := origin
-		for index, evidence := range []publicationDispatch{
-			{identity: originalPublicationEngine, preRestartGeneration: &generation},
-			{identity: originalPublicationEngine, preRestartAbsent: true},
-		} {
+		for index := range 2 {
 			restart, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
 			if err != nil || restart.receipt.RequestID == lastID || restart.receipt.RequestID == origin ||
 				restart.receipt.TargetVersion != version || restart.key.id != revision.ID || restart.digest != digest {
 				t.Fatalf("Restart %d intent = %+v, %v", index, restart, err)
 			}
-			if err := store.recordDispatch(ctx, restart, publicationDispatch{identity: evidence.identity}); err == nil {
-				t.Fatal("Restart marker accepted neither generation nor observed absence")
-			}
-			if err := store.recordDispatch(ctx, restart, evidence); err != nil {
+			if err := store.recordDispatch(ctx, restart); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.recordDispatch(ctx, restart, publicationDispatch{identity: EngineIdentity{"replacement", jvmTwo}, preRestartAbsent: true}); err == nil {
+			if err := store.recordDispatch(ctx, restart); err == nil {
 				t.Fatal("accepted Restart marker was overwritten")
-			}
-			var pod, jvm string
-			var prior *string
-			var absent bool
-			if err := db.QueryRowContext(ctx, `SELECT pod_uid, instance_id, pre_restart_generation_id, pre_restart_namespace_absent
-			    FROM cloud_publication_requests WHERE namespace=$1 AND request_id=$2`, namespace, restart.receipt.RequestID).
-				Scan(&pod, &jvm, &prior, &absent); err != nil || pod != evidence.identity.PodUID ||
-				jvm != evidence.identity.InstanceID || absent != evidence.preRestartAbsent ||
-				(prior == nil) != (evidence.preRestartGeneration == nil) || (prior != nil && *prior != generation) {
-				t.Fatalf("Restart %d evidence = %v/%v, %v", index, prior, absent, err)
 			}
 			at := firstConfirmation.Add(time.Duration(index+1) * time.Second)
 			if _, err := store.record(ctx, restart, publicationOutcome{status: publicationSucceeded, confirmedAt: at}); err != nil {
@@ -299,7 +282,12 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id IN (4,5) AND is_applied", 2)
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='ambiguous-legacy'", 0)
-		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='recorded-legacy' AND pod_uid='phase-one-pod'", 1)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='recorded-legacy' AND dispatch_possible", 1)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='legacy-pending' AND NOT dispatch_possible", 1)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE dispatch_possible", 4)
+		assertCount(t, db, `SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
+		    AND table_name='cloud_publication_requests' AND column_name IN ('pod_uid','instance_id','engine_container_id',
+		    'engine_container_observed_at','pre_restart_generation_id','pre_restart_namespace_absent','original_jvm_exited_at')`, 0)
 		assertCount(t, db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id='phase-one-request'", 1)
 		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
 		for _, legacyID := range []string{"legacy-unconfirmed", "legacy-exited"} {
@@ -409,7 +397,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatalf("overlap should see the active ID before selecting a missing ZIP: %v", err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 1)
-		if err := store.recordDispatch(ctx, accepted, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+		if err := store.recordDispatch(ctx, accepted); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.record(ctx, accepted, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
@@ -435,7 +423,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if remove(shared) {
 			t.Fatal("pending attempt did not protect the digest shared by two revisions")
 		}
-		if err := store.recordDispatch(ctx, successor, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+		if err := store.recordDispatch(ctx, successor); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
@@ -736,7 +724,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+			if err := store.recordDispatch(ctx, intent); err != nil {
 				t.Fatal(err)
 			}
 			return intent
@@ -824,11 +812,11 @@ func TestPublishPlacement(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			var pod, jvm string
-			err := witness.QueryRowContext(r.Context(), `SELECT pod_uid, instance_id FROM cloud_publication_requests
-				WHERE namespace=$1 AND target_version=$2 AND status='pending'`, stageNamespace, meta.PublicationVersion).Scan(&pod, &jvm)
-			if err != nil || pod != "original" || jvm != jvmOne {
-				t.Errorf("wire Publish arrived without committed original dispatch evidence: %q/%q, %v", pod, jvm, err)
+			var dispatchPossible bool
+			err := witness.QueryRowContext(r.Context(), `SELECT dispatch_possible FROM cloud_publication_requests
+				WHERE namespace=$1 AND target_version=$2 AND status='pending'`, stageNamespace, meta.PublicationVersion).Scan(&dispatchPossible)
+			if err != nil || !dispatchPossible {
+				t.Errorf("wire Publish arrived without a committed dispatch marker: %t, %v", dispatchPossible, err)
 			}
 			publishEntered <- meta.PublicationVersion
 			if waitSignal(r.Context(), dropPublish) {
@@ -900,7 +888,7 @@ func TestPublishPlacement(t *testing.T) {
 	}
 	source.update(t, publicationPod("original", false))
 	waitStagePlacement(t, backend)
-	sqlExec(t, db, "ALTER TABLE cloud_publication_requests ADD CONSTRAINT fixture_deny_dispatch CHECK (pod_uid IS NULL) NOT VALID")
+	sqlExec(t, db, "ALTER TABLE cloud_publication_requests ADD CONSTRAINT fixture_deny_dispatch CHECK (NOT dispatch_possible) NOT VALID")
 	assertFailed(publish(), "Could not record publication dispatch. No Publish request was sent.")
 	sqlExec(t, db, "ALTER TABLE cloud_publication_requests DROP CONSTRAINT fixture_deny_dispatch")
 	if validates.Load() != 1 || installs.Load() != 0 {
@@ -939,7 +927,7 @@ func TestPublishPlacement(t *testing.T) {
 	eventually(t, "dispatch evidence write waited on its receipt row", func() bool {
 		var blocked bool
 		return witness.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-		    AND wait_event_type='Lock' AND query LIKE '%SET pod_uid =%')`).Scan(&blocked) == nil && blocked
+		    AND wait_event_type='Lock' AND query LIKE '%SET dispatch_possible =%')`).Scan(&blocked) == nil && blocked
 	})
 	source.update(t, publicationPod("original", true), publicationPod("replacement", false))
 	waitShutdown(true, 2)
@@ -947,11 +935,11 @@ func TestPublishPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := assertFailed(<-inFlight, "shutting down", "No Publish request was sent.")
-	var markedPod string
-	if err := witness.QueryRowContext(ctx, "SELECT pod_uid FROM cloud_publication_requests WHERE namespace=$1 AND request_id=$2",
-		namespace, moved.RequestID).Scan(&markedPod); err != nil || markedPod != "original" || moved.RequestID != movingID ||
+	var marked bool
+	if err := witness.QueryRowContext(ctx, "SELECT dispatch_possible FROM cloud_publication_requests WHERE namespace=$1 AND request_id=$2",
+		namespace, moved.RequestID).Scan(&marked); err != nil || !marked || moved.RequestID != movingID ||
 		validates.Load() != 3 || installs.Load() != 0 {
-		t.Fatalf("target change during marker write: receipt %+v, marker %q, error %v", moved, markedPod, err)
+		t.Fatalf("target change during marker write: receipt %+v, marker %t, error %v", moved, marked, err)
 	}
 	holdValidate.Store(nil)
 	source.update(t, publicationPod("original", false))
@@ -976,11 +964,10 @@ func TestPublishPlacement(t *testing.T) {
 	if fresh.RequestID == requestID || installs.Load() != 1 || validates.Load() != 4 {
 		t.Fatalf("fresh request did not independently check placement: %+v", fresh)
 	}
-	var pod, jvm string
-	if err := witness.QueryRowContext(ctx, `SELECT pod_uid, instance_id FROM cloud_publication_requests
-	    WHERE namespace=$1 AND request_id=$2`, namespace, requestID).Scan(&pod, &jvm); err != nil ||
-		pod != "original" || jvm != jvmOne {
-		t.Fatalf("confirmation did not preserve dispatch evidence: %q/%q, %v", pod, jvm, err)
+	var dispatchPossible bool
+	if err := witness.QueryRowContext(ctx, `SELECT dispatch_possible FROM cloud_publication_requests
+	    WHERE namespace=$1 AND request_id=$2`, namespace, requestID).Scan(&dispatchPossible); err != nil || !dispatchPossible {
+		t.Fatalf("terminal outcome did not preserve the dispatch marker: %t, %v", dispatchPossible, err)
 	}
 }
 

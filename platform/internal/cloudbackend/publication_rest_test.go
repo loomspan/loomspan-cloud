@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -31,10 +30,10 @@ func TestPublicationRESTDuringShutdown(t *testing.T) {
 			ops := newPublicationOperations(process, store, nil, nil, nil, state.logger)
 			state.publications = ops
 			dispatch := make(chan publicationIntent, 1)
-			ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+			ops.exchange = func(intent publicationIntent) publicationOutcome {
 				dispatch <- intent
 				<-process.Done()
-				return publicationOutcome{}, applicationclient.PublishResult{}
+				return publicationOutcome{}
 			}
 			body := ""
 			if operation == publicationOperationPublish {

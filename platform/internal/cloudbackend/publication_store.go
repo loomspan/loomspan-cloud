@@ -82,18 +82,9 @@ type publicationIntent struct {
 
 type publicationOutcome struct {
 	status      publicationStatus
-	dispatch    publicationDispatch
 	failureCode int
 	message     string
 	confirmedAt time.Time
-}
-
-type publicationDispatch struct {
-	identity             EngineIdentity
-	containerID          string
-	containerObservedAt  time.Time
-	preRestartGeneration *string
-	preRestartAbsent     bool
 }
 
 type publicationStore interface {
@@ -102,7 +93,7 @@ type publicationStore interface {
 	acceptRestart(context.Context, context.Context, string, string) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
-	recordDispatch(context.Context, publicationIntent, publicationDispatch) error
+	recordDispatch(context.Context, publicationIntent) error
 	record(context.Context, publicationIntent, publicationOutcome) (publicationReceipt, error)
 }
 
@@ -399,18 +390,11 @@ func scanPublicationReceipt(row *sql.Row) (publicationReceipt, error) {
 	return receipt, nil
 }
 
-func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent, dispatch publicationDispatch) error {
-	var observedAt *time.Time
-	if dispatch.containerID != "" && !dispatch.containerObservedAt.IsZero() {
-		observedAt = &dispatch.containerObservedAt
-	}
+func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent) error {
 	result, err := store.db.ExecContext(ctx, `UPDATE cloud_publication_requests
-		SET pod_uid = $3, instance_id = $4, pre_restart_generation_id = $5, pre_restart_namespace_absent = $6,
-			engine_container_id = CASE WHEN $8::timestamptz IS NOT NULL THEN NULLIF($7, '') END,
-			engine_container_observed_at = $8
-		WHERE namespace = $1 AND request_id = $2 AND status = 'pending' AND pod_uid IS NULL`,
-		intent.key.namespace, intent.receipt.RequestID, dispatch.identity.PodUID, dispatch.identity.InstanceID,
-		dispatch.preRestartGeneration, dispatch.preRestartAbsent, dispatch.containerID, observedAt)
+		SET dispatch_possible = true
+		WHERE namespace = $1 AND request_id = $2 AND status = 'pending' AND NOT dispatch_possible`,
+		intent.key.namespace, intent.receipt.RequestID)
 	if err != nil {
 		return err
 	}

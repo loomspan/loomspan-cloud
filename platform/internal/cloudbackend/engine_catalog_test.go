@@ -144,12 +144,12 @@ func (peer *catalogTestPeer) connect(t *testing.T, backend *Backend) stagePodSou
 	run := source.run
 	if peer.invoke != nil {
 		run = func(ctx context.Context, logger *slog.Logger, update podUpdate) {
-			source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
+			source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
 				for uid, pod := range pods {
 					pod.Ready = true
 					pods[uid] = pod
 				}
-				update(pods, synchronized, deleted...)
+				update(pods, synchronized)
 			})
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +14,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
 
-const (
-	publicationConfirmationWait = 30 * time.Second
-	publicationRetryInterval    = time.Second
-)
+const publicationRetryInterval = time.Second
 
 type publicationOperations struct {
 	ctx        context.Context
@@ -26,7 +22,7 @@ type publicationOperations struct {
 	readValues func(context.Context, string, []string) (map[string]string, error)
 	placement  func() (EngineTarget, bool, bool)
 	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
-	exchange   func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
+	exchange   func(publicationIntent) publicationOutcome
 	logger     *slog.Logger
 
 	mu        sync.Mutex
@@ -96,26 +92,15 @@ func (ops *publicationOperations) runAttempt(ctx context.Context, namespace stri
 	if err := ops.ctx.Err(); err != nil {
 		return publicationReceipt{}, err
 	}
-	outcome, exchange := ops.exchange(intent)
-	switch exchange.Disposition {
-	case applicationclient.PublishAmbiguous:
-		outcome = publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}
-	case applicationclient.PublishAcknowledged:
-		if intent.receipt.Operation == publicationOperationRestart {
-			outcome = ops.confirmRestart(intent, outcome.dispatch, exchange.ObservedAt)
-		} else {
-			// Placement refresh observes serving state independently of the receipt.
-			ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.dispatch.identity) })
-		}
-	}
-	return ops.persist(intent, outcome)
+	return ops.persist(intent, ops.exchange(intent))
 }
-func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
+
+func (ops *publicationOperations) dispatchPublish(intent publicationIntent) publicationOutcome {
 	restart := intent.receipt.Operation == publicationOperationRestart
-	fail := func(code int, message string) (publicationOutcome, applicationclient.PublishResult) {
-		return publicationOutcome{status: publicationFailed, failureCode: code, message: message}, applicationclient.PublishResult{}
+	fail := func(code int, message string) publicationOutcome {
+		return publicationOutcome{status: publicationFailed, failureCode: code, message: message}
 	}
-	noPlacement := func(shutdown bool) (publicationOutcome, applicationclient.PublishResult) {
+	noPlacement := func(shutdown bool) publicationOutcome {
 		if shutdown {
 			return fail(http.StatusServiceUnavailable, "An execution engine pod is shutting down. No Publish request was sent. Retry when the engine is available.")
 		}
@@ -145,32 +130,12 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		return fail(http.StatusServiceUnavailable, "Could not read the application variables for the selected ZIP. Retry Publish.")
 	}
 	configured := func(name string) bool { return !publicationpack.BlankValue(values[name]) }
-	var dispatch publicationDispatch
 	if restart {
 		if missing := missingVariables(pack.Variables, configured); len(missing) != 0 {
 			var message strings.Builder
 			message.WriteString("The accepted ZIP requires application variables before Restart.")
 			writeMissingVariables(&message, missing)
 			return fail(http.StatusUnprocessableEntity, message.String())
-		}
-		instance, err := ops.refresh(ops.ctx, target.Identity)
-		if err != nil || instance.InstanceID != target.Identity.InstanceID {
-			return noPlacement(false)
-		}
-		dispatch.preRestartAbsent = true
-		target.observedAt = instance.ObservedAt
-		for _, row := range instance.Namespaces {
-			if row.Namespace == intent.key.namespace {
-				if strings.TrimSpace(row.GenerationID) == "" {
-					return noPlacement(false)
-				}
-				dispatch.preRestartGeneration, dispatch.preRestartAbsent = &row.GenerationID, false
-				break
-			}
-		}
-		current, admitted, shutdown := ops.placement()
-		if !admitted || current.Identity != target.Identity || current.session != target.session {
-			return noPlacement(shutdown)
 		}
 	} else {
 		report, err := validatePack(ops.ctx, target, intent.key.namespace, data, intent.settings, pack.Variables, configured)
@@ -185,9 +150,8 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 			return noPlacement(shutdown)
 		}
 	}
-	dispatch.identity, dispatch.containerID, dispatch.containerObservedAt = target.Identity, target.containerID, target.observedAt
 	markerCtx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
-	err = ops.store.recordDispatch(markerCtx, intent, dispatch)
+	err = ops.store.recordDispatch(markerCtx, intent)
 	cancel()
 	if err != nil {
 		ops.logger.Warn("Could not record publication dispatch", "reason", databaseReason(err))
@@ -201,21 +165,18 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (pub
 		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
 	}
 	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
-	outcome := publicationOutcome{dispatch: dispatch}
 	switch result.Disposition {
 	case applicationclient.PublishAcknowledged:
-		outcome.status = publicationSucceeded
-		outcome.confirmedAt = result.ObservedAt
+		// Refresh serving state independently of the durable operation receipt.
+		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, current.Identity) })
+		return publicationOutcome{status: publicationSucceeded, confirmedAt: result.ObservedAt}
 	case applicationclient.PublishRejected:
-		outcome.status = publicationFailed
-		outcome.failureCode = result.Status
-		outcome.message = result.Message
+		return fail(result.Status, result.Message)
 	case applicationclient.PublishUnsent:
-		outcome.status = publicationFailed
-		outcome.failureCode = http.StatusServiceUnavailable
-		outcome.message = "Could not connect to the execution engine. No Publish request was sent."
+		return fail(http.StatusServiceUnavailable, "Could not connect to the execution engine. No Publish request was sent.")
+	default:
+		return publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}
 	}
-	return outcome, result
 }
 
 func (ops *publicationOperations) resolveValues(namespace string, variables publicationpack.Discovery) (map[string]string, error) {
@@ -260,41 +221,6 @@ func writeMissingVariables(message *strings.Builder, occurrences []publicationpa
 	for _, missing := range occurrences {
 		fmt.Fprintf(message, "\n%s: %s: Variable %q requires a nonblank value.", missing.Source, missing.Path, missing.Name)
 	}
-}
-
-func matchesRestartObservation(namespace, version string, dispatch publicationDispatch, instance applicationclient.Instance) bool {
-	if dispatch.identity.PodUID == "" || dispatch.identity.InstanceID == "" || instance.InstanceID != dispatch.identity.InstanceID {
-		return false
-	}
-	return slices.ContainsFunc(instance.Namespaces, func(row applicationclient.NamespacePublication) bool {
-		if row.Namespace != namespace || row.PublicationVersion == nil || *row.PublicationVersion != version ||
-			strings.TrimSpace(row.GenerationID) == "" {
-			return false
-		}
-		prior := dispatch.preRestartGeneration
-		if dispatch.preRestartAbsent {
-			return prior == nil
-		}
-		return prior != nil && strings.TrimSpace(*prior) != "" && row.GenerationID != *prior
-	})
-}
-
-func (ops *publicationOperations) confirmRestart(intent publicationIntent, dispatch publicationDispatch, acknowledgedAt time.Time) publicationOutcome {
-	deadline := acknowledgedAt.Add(publicationConfirmationWait)
-	ctx, cancel := context.WithDeadline(ops.ctx, deadline)
-	defer cancel()
-	for ctx.Err() == nil {
-		instance, err := ops.refresh(ctx, dispatch.identity)
-		at := time.Now()
-		if err == nil && ctx.Err() == nil && at.Before(deadline) &&
-			matchesRestartObservation(intent.key.namespace, intent.receipt.TargetVersion, dispatch, instance) {
-			return publicationOutcome{status: publicationSucceeded, confirmedAt: at}
-		}
-		if !waitFor(ctx, publicationRetryInterval) {
-			break
-		}
-	}
-	return publicationOutcome{status: publicationUnknown, message: "Restart was acknowledged, but the new generation could not be confirmed before the deadline."}
 }
 
 func (ops *publicationOperations) persist(intent publicationIntent, outcome publicationOutcome) (publicationReceipt, error) {

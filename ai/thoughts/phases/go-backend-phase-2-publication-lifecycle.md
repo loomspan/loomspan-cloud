@@ -1,6 +1,6 @@
 # Go backend phase 2 — Publication lifecycle and recovery
 
-**Subsequent V1 decision.** [PR 2.3.12](../tickets/PR-2.3.12-simplify-publication-attempts.md) supersedes the Phase 2 queue, late confirmation and interrupted-request reconciliation requirements below. Use the current [publication attempt contract](../future/go-backend-roadmap.md#publication-attempts) for future work.
+**Subsequent V1 decision.** [PR 2.3.12](../tickets/PR-2.3.12-simplify-publication-attempts.md) supersedes the Phase 2 queue, late confirmation and interrupted-request reconciliation requirements below. [PR 2.3.13](../tickets/PR-2.3.13-simplify-publication-outcomes.md) supersedes the Restart generation check and historical JVM dispatch evidence. Use the current [publication attempt contract](../future/go-backend-roadmap.md#publication-attempts) for future work.
 
 **Proposed boundary for review.** Starting from [Phase 1’s working publication](go-backend-phase-1-first-application.md), an administrator can change what an application serves and determine what happened after an interruption. The owner can exercise these Manager operations before Phase 3 adds membership administration.
 

@@ -110,10 +110,10 @@ func TestPostgresPromotionRejectionsIntegration(t *testing.T) {
 	sourceRevision := seedPromotionPack(t, source, sourceZIP, selected)
 	const unpublished, pending = "never-confirmed", "pending-source"
 	sqlExec(t, source.db, `INSERT INTO cloud_publication_requests
-		(namespace, request_id, target_version, operation, actor, revision_id, digest, status, pod_uid, instance_id, failure_status, diagnostic)
-		SELECT namespace, $3, $4, 'publish', staged_by, revision_id, digest, 'failed', 'fixture', $5, 400, convert_to('fixture failed validation', 'UTF8')
+		(namespace, request_id, target_version, operation, actor, revision_id, digest, status, dispatch_possible, failure_status, diagnostic)
+		SELECT namespace, $3, $4, 'publish', staged_by, revision_id, digest, 'failed', true, 400, convert_to('fixture failed validation', 'UTF8')
 		FROM cloud_staged_revisions WHERE namespace=$1 AND revision_id=$2`,
-		source.namespace, sourceRevision.RevisionID, "failed-promotion-source", unpublished, jvmOne)
+		source.namespace, sourceRevision.RevisionID, "failed-promotion-source", unpublished)
 	sqlExec(t, source.db, `INSERT INTO cloud_publication_requests
 		(namespace, request_id, target_version, operation, actor, revision_id, digest)
 		SELECT namespace, $3, $4, 'publish', staged_by, revision_id, digest

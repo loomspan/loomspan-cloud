@@ -389,9 +389,31 @@ func TestEngineDispatchEligibility(t *testing.T) {
 	}
 }
 
-func TestEngineObservationWatchGapLeavesDifferentJVMUnattributed(t *testing.T) {
+func TestEngineObservationDifferentJVMRevokesSessionAcrossWatchChanges(t *testing.T) {
 	t.Run("watch_gap", func(t *testing.T) { checkReplacedPeerDuringProbe(t, true) })
 	t.Run("overlapping_address", func(t *testing.T) { checkReplacedPeerDuringProbe(t, false) })
+}
+
+func TestEngineDispatchRevokedOnCurrentContainerTermination(t *testing.T) {
+	backend := New()
+	observer := &backend.proxy.observer
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pod := publicationPod("engine", false)
+	observer.synchronized = true
+	observer.pods = map[string]EnginePod{pod.UID: pod}
+	observer.worker = &engineWorker{pod: pod, cancel: cancel, session: &engineSession{
+		ctx: ctx, snapshot: applicationclient.Instance{InstanceID: jvmOne},
+	}}
+	if _, ok := backend.PlacementTarget(); !ok {
+		t.Fatal("initial engine is ineligible")
+	}
+	// Kubernetes can report current termination before supplying a container ID.
+	pod.containerTerminated = true
+	observer.updatePods(ctx, slog.Default(), map[string]EnginePod{pod.UID: pod}, true)
+	if _, ok := backend.PlacementTarget(); ok || observer.worker != nil || ctx.Err() == nil {
+		t.Fatal("the terminated engine remained eligible")
+	}
 }
 
 func checkReplacedPeerDuringProbe(t *testing.T, gap bool) {
@@ -428,11 +450,10 @@ func checkReplacedPeerDuringProbe(t *testing.T, gap bool) {
 		credential: consoleKey("test-engine-console-key-0123456789"),
 		snapshot:   applicationclient.Instance{InstanceID: jvmOne},
 	}}
-	observer.recordInstance(pod.UID, jvmOne)
-	dispatch := publicationDispatch{identity: EngineIdentity{pod.UID, jvmOne}}
+	identity := EngineIdentity{pod.UID, jvmOne}
 	finished := make(chan error, 1)
 	go func() {
-		_, err := backend.RefreshEngine(t.Context(), dispatch.identity)
+		_, err := backend.RefreshEngine(t.Context(), identity)
 		finished <- err
 	}()
 	awaitSignal(t, probeStarted)
@@ -448,8 +469,8 @@ func checkReplacedPeerDuringProbe(t *testing.T, gap bool) {
 	if err := <-finished; !errors.Is(err, ErrEngineObservationUnavailable) {
 		t.Fatalf("different JVM refresh = %v", err)
 	}
-	if observer.provesExit(dispatch) {
-		t.Fatal("a different JVM reached while Pod attribution was uncertain proved original exit")
+	if _, eligible := backend.PlacementTarget(); eligible {
+		t.Fatal("the old session remained eligible after a different JVM responded")
 	}
 }
 

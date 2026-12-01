@@ -1207,7 +1207,7 @@ def publication_recovery(fixture):
         where = "" if request is None else f" AND p.request_id='{request}'"
         return json.loads(fixture.sql(f"""SELECT json_build_object('id',p.request_id,'operation',p.operation,
           'order',p.acceptance_order,'target',p.target_version,'status',p.status,'failure',p.failure_status,
-          'pod',p.pod_uid,'jvm',p.instance_id,'container',p.engine_container_id,
+          'dispatchPossible',p.dispatch_possible,
           'current',origin.target_version)::text
           FROM cloud_publication_requests p JOIN cloud_applications a ON a.namespace=p.namespace
           LEFT JOIN cloud_publication_requests origin ON origin.namespace=a.namespace AND origin.request_id=a.current_publication_request_id
@@ -1216,8 +1216,8 @@ def publication_recovery(fixture):
     def after(previous, *, dispatched):
         def discover():
             latest = row()
-            return latest if latest["order"] > previous and bool(latest["jvm"]) is dispatched else None
-        return wait_until(discover, "accepted receipt and dispatch evidence")
+            return latest if latest["order"] > previous and latest["dispatchPossible"] is dispatched else None
+        return wait_until(discover, "accepted receipt and dispatch marker")
 
     def active_version(expected):
         def observed():
@@ -1286,7 +1286,7 @@ def publication_recovery(fixture):
     prior = p["targetVersion"]
     run_echo("prior")
     with ThreadPoolExecutor(max_workers=2) as executor:
-        fixture.stage = "Go interruption before dispatch evidence"
+        fixture.stage = "Go interruption before the dispatch marker"
         revision = stage("pre-marker")
         gate_wait = gate("validate", "before")
         future = executor.submit(publish, revision)
@@ -1312,7 +1312,7 @@ def publication_recovery(fixture):
         future = executor.submit(publish, revision)
         gate_wait()
         marked = after(before["order"], dispatched=True)
-        assert marked["pod"] and marked["container"] and marked["status"] == "pending"
+        assert marked["dispatchPossible"] and marked["status"] == "pending"
         expect(post_restart(), 409, code="publication_in_progress", requestId=marked["id"])
         expect(publish(revision), 409, code="publication_in_progress", requestId=marked["id"])
         assert row()["id"] == marked["id"] and engine_publishes() == calls + 1
@@ -1403,19 +1403,19 @@ def walkthrough(fixture):
     assert receipt["confirmedAt"] and expect(client.request(prefix + "/requests/" + request_id), 200) == receipt
     durable = json.loads(fixture.sql(f"""
 SELECT json_build_object('version', p.target_version, 'revision', p.revision_id, 'digest', p.digest, 'request', p.request_id,
-                         'podUid', p.pod_uid, 'instanceId', p.instance_id, 'tracePolicy', a.trace_persistence)::text
+                         'dispatchPossible', p.dispatch_possible, 'tracePolicy', a.trace_persistence)::text
 FROM cloud_applications a JOIN cloud_publication_requests p ON p.namespace=a.namespace AND p.request_id=a.current_publication_request_id
 WHERE a.namespace='{namespace}' AND p.status='succeeded'
 """))
-    assert {key: durable[key] for key in ("version", "revision", "digest", "request", "tracePolicy")} == {
-        "version": version, "revision": revision, "digest": checksum, "request": request_id, "tracePolicy": "ONERROR"}, durable
-    assert fixture.pod(ENGINE, "execution-engine")["metadata"]["uid"] == durable["podUid"]
+    assert {key: durable[key] for key in ("version", "revision", "digest", "request", "dispatchPossible", "tracePolicy")} == {
+        "version": version, "revision": revision, "digest": checksum, "request": request_id, "dispatchPossible": True, "tracePolicy": "ONERROR"}, durable
+    original_pod_uid = fixture.pod(ENGINE, "execution-engine")["metadata"]["uid"]
     instance = fixture.snapshot()
     observed = [row for row in instance["namespaces"] if row["namespace"] == namespace]
     assert len(observed) == 1 and observed[0]["publicationVersion"] == version and observed[0]["tracePersistencePolicy"] == "ONERROR"
-    assert instance["instanceId"] == durable["instanceId"], (observed, durable)
     emit("publication", namespace=namespace, createStatuses=[201, 200], stageStatus=200, publishStatus=200,
-         **durable, generation=observed[0]["generationId"], predispatch={"unpublished": 409, "inaccessible": 404, "javaCalls": 0})
+         **durable, podUid=original_pod_uid, instanceId=instance["instanceId"], generation=observed[0]["generationId"],
+         predispatch={"unpublished": 409, "inaccessible": 404, "javaCalls": 0})
 
     fixture.stage = "real Java Invoke"
     caller = {"issuer": "loomspan-cloud", "subject": "owner@example.com", "roles": []}
@@ -1488,7 +1488,7 @@ WHERE a.namespace='{namespace}' AND p.status='succeeded'
     fixture.kube("-n", ENGINE, "scale", deployment, "--replicas=1")
     fixture.kube("-n", ENGINE, "rollout", "status", deployment, "--timeout=120s")
     replacement = fixture.pod(ENGINE, "execution-engine")["metadata"]["uid"]
-    assert replacement != durable["podUid"]
+    assert replacement != original_pod_uid
     after = fixture.kube("-n", ENGINE, "exec", deployment, "--", "sha256sum", path).split()[0]
     assert after == checksum
     def restored():
@@ -1497,7 +1497,7 @@ WHERE a.namespace='{namespace}' AND p.status='succeeded'
             return state
         return None
     state = wait_until(restored, "restored publication on replacement")
-    assert state["instanceId"] != durable["instanceId"]
+    assert state["instanceId"] != instance["instanceId"]
     replacement_statuses = []
     def restored_invoke():
         candidate = call(hello)
@@ -1510,7 +1510,7 @@ WHERE a.namespace='{namespace}' AND p.status='succeeded'
     assert response["sessionId"] and started() == ["1"] and fixture.sql(
         f"SELECT current_publication_request_id FROM cloud_applications WHERE namespace='{namespace}'") == request_id
     emit("trace", sessionId=fail["sessionId"], path=path.removeprefix(TRACE_ROOT + "/"),
-         sha256=checksum, terminal="TRACE_COMPLETED", oldUid=durable["podUid"], newUid=replacement,
+         sha256=checksum, terminal="TRACE_COMPLETED", oldUid=original_pod_uid, newUid=replacement,
          offlineStatus=503, restoredStatus=200, restoredVersion=version, newJavaCalls=1, mountedAt=[MANAGEMENT, ENGINE])
 
     fixture.stage = "active ingress routing evidence"
