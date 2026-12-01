@@ -234,9 +234,15 @@ func TestRestartPlacement(t *testing.T) {
 				})
 			}
 			close(gate.release)
-			failed := reviewedPublicationResponse(readStageResponse(t, pending)).operationReceipt(t, 503, publicationFailed, publicationOperationRestart)
-			if failed.RequestID != id || len(fixture.exchanges) != 0 {
-				t.Fatalf("invalid placement dispatched or returned a different receipt: %+v", failed)
+			wantHTTP, wantStatus := http.StatusServiceUnavailable, publicationFailed
+			if condition == "replacement session of same JVM" {
+				exchange := fixture.next(t, "/internal/v1/publish", pack)
+				exchange.reply <- reviewedPackReply{http.StatusNoContent, ""}
+				wantHTTP, wantStatus = http.StatusOK, publicationSucceeded
+			}
+			receipt := reviewedPublicationResponse(readStageResponse(t, pending)).operationReceipt(t, wantHTTP, wantStatus, publicationOperationRestart)
+			if receipt.RequestID != id || receipt.TargetVersion != published.TargetVersion || len(fixture.exchanges) != 0 {
+				t.Fatalf("unexpected receipt or extra engine call: %+v", receipt)
 			}
 			assertFixtureVersion(t, fixture, published.TargetVersion)
 		})

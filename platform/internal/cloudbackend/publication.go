@@ -161,7 +161,7 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) publ
 	if !admitted {
 		return noPlacement(shutdown)
 	}
-	if current.Identity != target.Identity || current.containerID != target.containerID || (restart && current.session != target.session) {
+	if current.Identity != target.Identity || current.containerID != target.containerID {
 		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
 	}
 	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
