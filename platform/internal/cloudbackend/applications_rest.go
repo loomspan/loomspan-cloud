@@ -15,14 +15,8 @@ const createApplicationPath = "/api/cloud/v1/applications"
 const createApplicationBodyLimit = 64 << 10
 
 func (backend *Backend) createApplication(writer http.ResponseWriter, request *http.Request) {
-	state := backend.runtime.Load()
-	if state == nil {
-		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
-		return
-	}
-	caller, err := verifyRESTCaller(state.Verifier, request)
-	if err != nil {
-		writeApplicationError(writer, state.logger, err)
+	state, caller, ok := backend.authenticateREST(writer, request)
+	if !ok {
 		return
 	}
 	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
@@ -39,16 +33,16 @@ func (backend *Backend) createApplication(writer http.ResponseWriter, request *h
 		return
 	}
 	app, existing, err := state.Applications.CreateApplication(request.Context(), caller, *body.Slug)
-	if err != nil {
-		writeApplicationError(writer, state.logger, err)
-		return
-	}
-	if app.State == ApplicationDeleting {
+	if errors.Is(err, errApplicationDeleting) {
 		writeJSON(writer, http.StatusConflict, struct {
 			ApplicationID string           `json:"applicationId"`
 			State         ApplicationState `json:"state"`
 			Message       string           `json:"message"`
 		}{app.Namespace, app.State, "Application is deleting and its slug is reserved."})
+		return
+	}
+	if err != nil {
+		writeApplicationError(writer, state.logger, err)
 		return
 	}
 	status := http.StatusCreated
@@ -60,6 +54,46 @@ func (backend *Backend) createApplication(writer http.ResponseWriter, request *h
 		Namespace     string `json:"namespace"`
 		Existing      bool   `json:"existing"`
 	}{app.Namespace, app.Namespace, existing})
+}
+
+func (backend *Backend) authenticateREST(writer http.ResponseWriter, request *http.Request) (*RuntimeState, cloudauth.Caller, bool) {
+	state := backend.runtime.Load()
+	if state == nil {
+		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
+		return nil, cloudauth.Caller{}, false
+	}
+	caller, err := verifyRESTCaller(state.Verifier, request)
+	if err != nil {
+		writeApplicationError(writer, state.logger, err)
+		return nil, cloudauth.Caller{}, false
+	}
+	return state, caller, true
+}
+
+type restInputError struct {
+	status  int
+	message string
+}
+
+func (err restInputError) Error() string { return err.message }
+
+func writeOperationError(writer http.ResponseWriter, logger *slog.Logger, err error) bool {
+	var restError restInputError
+	var invalid invalidApplicationInput
+	switch {
+	case errors.As(err, &restError):
+		writeMessage(writer, restError.status, restError.message)
+	case errors.As(err, &invalid):
+		writeMessage(writer, http.StatusBadRequest, invalid.Error())
+	case errors.Is(err, errApplicationDeleting):
+		writeApplicationDeleting(writer)
+	case errors.Is(err, cloudauth.ErrInvalidCredential), errors.Is(err, cloudauth.ErrIssuerUnavailable),
+		errors.Is(err, ErrApplicationNotFound), errors.Is(err, ErrApplicationAccess), errors.Is(err, ErrApplicationForbidden):
+		writeApplicationError(writer, logger, err)
+	default:
+		return false
+	}
+	return true
 }
 
 func verifyRESTCaller(verifier *cloudauth.Verifier, request *http.Request) (cloudauth.Caller, error) {
@@ -81,6 +115,8 @@ func writeApplicationError(writer http.ResponseWriter, logger *slog.Logger, err 
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not verify the bearer token. Retry the request.")
 	case errors.Is(err, ErrApplicationNotFound):
 		writeMessage(writer, http.StatusNotFound, "Application not found.")
+	case errors.Is(err, ErrApplicationForbidden):
+		writeMessage(writer, http.StatusForbidden, "You do not have permission for this application operation.")
 	case errors.Is(err, ErrApplicationAccess):
 		logger.Warn("Cloud application access lookup failed", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not verify access to the application. Retry the request.")

@@ -639,6 +639,7 @@ Remove-ObsoleteInvokeServices "loomspan-invoke-$($policy.publicNanoseconds)"
 Apply-Manifest (Render 'engine' @{ ENGINE_IMAGE = "'$EngineImage'" })
 Apply-Manifest (Render 'backend' @{
     IMAGE = "'$Image'"
+    PUBLIC_ORIGIN = "https://$Hostname"
     POSTGRES_SECRET = "'$PostgresSecret'"
     POSTGRES_KEY = "'$PostgresPasswordKey'"
     POSTGRES_CA_ITEM = $caItem

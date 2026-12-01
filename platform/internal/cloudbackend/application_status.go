@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 )
 
 type latestOperationView struct {
@@ -30,7 +32,7 @@ type applicationStatusView struct {
 	TracePersistence tracePersistenceView     `json:"tracePersistencePolicy"`
 }
 
-func readApplicationLifecycle(ctx context.Context, db *sql.DB, namespace, actor string) (
+func readApplicationLifecycle(ctx context.Context, db *sql.DB, namespace string) (
 	Application, string, *publicationReceipt, *publicationConfirmation, error,
 ) {
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
@@ -40,7 +42,7 @@ func readApplicationLifecycle(ctx context.Context, db *sql.DB, namespace, actor 
 		return Application{}, "", nil, nil, err
 	}
 	defer tx.Rollback()
-	app, err := findOwnedApplication(ctx, tx, actor, namespace)
+	app, err := findApplication(ctx, tx, namespace)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrApplicationNotFound
 	}
@@ -80,8 +82,11 @@ func readLatestPublication(ctx context.Context, query stagingQuery, namespace st
 	return &receipt, nil
 }
 
-func (backend *Backend) applicationStatus(ctx context.Context, state *RuntimeState, namespace, actor string) (applicationStatusView, error) {
-	app, currentVersion, latest, last, err := readApplicationLifecycle(ctx, state.DB, namespace, actor)
+func (backend *Backend) ApplicationStatus(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string) (applicationStatusView, error) {
+	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+		return applicationStatusView{}, err
+	}
+	app, currentVersion, latest, last, err := readApplicationLifecycle(ctx, state.DB, namespace)
 	if err != nil {
 		return applicationStatusView{}, err
 	}

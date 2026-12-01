@@ -27,7 +27,7 @@ func TestApplicationRequestsSettingsREST(t *testing.T) {
 	}
 	saved := func(want bool) {
 		t.Helper()
-		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+		app, err := findApplication(ctx, db, namespace)
 		if err != nil || app.RequestsEnabled != want {
 			t.Fatalf("saved request setting = %t, %v, want %t", app.RequestsEnabled, err, want)
 		}
@@ -60,7 +60,7 @@ func TestApplicationRequestsSettingsREST(t *testing.T) {
 	results := make(chan bool, 2)
 	for range 2 {
 		editors.Go(func() {
-			changed, err := setRequestsEnabled(ctx, db, namespace, testissuer.OwnerEmail, false)
+			changed, err := setRequestsEnabled(ctx, db, namespace, false)
 			if err != nil {
 				t.Error(err)
 			}
@@ -121,7 +121,7 @@ func TestApplicationTracePolicyREST(t *testing.T) {
 	}
 	saved := func(want string) {
 		t.Helper()
-		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+		app, err := findApplication(ctx, db, namespace)
 		if err != nil || app.TracePersistence != want {
 			t.Fatalf("saved policy = %q, %v, want %q", app.TracePersistence, err, want)
 		}
@@ -168,7 +168,7 @@ func TestApplicationMissionTimeoutREST(t *testing.T) {
 	}
 	read := func(store postgresApplicationStore) Application {
 		t.Helper()
-		app, err := store.findOwned(ctx, testissuer.OwnerEmail, namespace)
+		app, err := findApplication(ctx, store.db, namespace)
 		if err != nil {
 			t.Fatal(err)
 		}

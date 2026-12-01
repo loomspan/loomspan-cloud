@@ -23,6 +23,23 @@ type operationLogEntry struct {
 	Event            string            `json:"event,omitempty"`
 	Status           publicationStatus `json:"status,omitempty"`
 	Name             string            `json:"name,omitempty"`
+	Email            string            `json:"email,omitempty"`
+	PreviousRole     *ApplicationRole  `json:"previousRole,omitempty"`
+	NewRole          *ApplicationRole  `json:"newRole,omitempty"`
+}
+
+func (entry operationLogEntry) MarshalJSON() ([]byte, error) {
+	type fields operationLogEntry
+	switch entry.Action {
+	case "member_added", "member_role_changed", "member_removed":
+		return json.Marshal(struct {
+			fields
+			PreviousRole *ApplicationRole `json:"previousRole"`
+			NewRole      *ApplicationRole `json:"newRole"`
+		}{fields(entry), entry.PreviousRole, entry.NewRole})
+	default:
+		return json.Marshal(fields(entry))
+	}
 }
 
 type operationsLog struct {

@@ -203,7 +203,7 @@ func TestPostgresApplicationVariablesIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+	app, err := findApplication(ctx, db, namespace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestPostgresApplicationVariablesIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { tx.Rollback() })
-		if _, err := lockOwnedApplication(ctx, tx, namespace, testissuer.OwnerEmail); err != nil {
+		if _, err := lockApplication(ctx, tx, namespace); err != nil {
 			t.Fatal(err)
 		}
 		return tx

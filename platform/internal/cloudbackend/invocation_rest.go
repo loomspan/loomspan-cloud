@@ -6,7 +6,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
@@ -18,55 +17,38 @@ const (
 )
 
 func (backend *Backend) invokeApplication(writer http.ResponseWriter, request *http.Request) {
-	state := backend.runtime.Load()
-	if state == nil {
-		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
+	state, caller, ok := backend.authenticateREST(writer, request)
+	if !ok {
 		return
 	}
-	caller, err := verifyRESTCaller(state.Verifier, request)
-	if err != nil {
-		writeApplicationError(writer, state.logger, err)
-		return
-	}
-	app, rejection, err := admitInvocation(request.Context(), state.Applications, caller, request.PathValue("applicationId"))
-	if err != nil {
-		writeApplicationError(writer, state.logger, err)
-		return
-	}
-	if rejection != nil {
-		writeInvocationRejection(writer, *rejection)
-		return
-	}
-	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || contentType != "application/json" {
-		writeMessage(writer, http.StatusBadRequest, "Send the skill and input as application/json.")
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, invokeBodyLimit))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeInvokeTooLarge(writer)
-		} else {
-			writeMessage(writer, http.StatusBadRequest, "Could not read the Invoke body.")
+	result, rejection, err := backend.Invoke(request.Context(), state, caller, request.PathValue("applicationId"), func() (invocationInput, error) {
+		contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/json" {
+			return invocationInput{}, invalidApplicationInput("Send the skill and input as application/json.")
 		}
-		return
-	}
-	var body struct {
-		Skill string          `json:"skill"`
-		Input json.RawMessage `json:"input"`
-	}
-	if !utf8.Valid(data) || json.Unmarshal(data, &body) != nil ||
-		strings.TrimSpace(body.Skill) == "" || len(body.Input) == 0 || body.Input[0] != '{' {
-		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with a skill string and an input object.")
-		return
-	}
-	result, rejection, err := backend.invoke(request.Context(), state, app, caller, body.Skill, body.Input)
+		data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, invokeBodyLimit))
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return invocationInput{}, tooLarge
+			}
+			return invocationInput{}, invalidApplicationInput("Could not read the Invoke body.")
+		}
+		var body invocationInput
+		if !utf8.Valid(data) || json.Unmarshal(data, &body) != nil {
+			return invocationInput{}, errInvalidInvocation
+		}
+		return body, nil
+	})
+	var tooLarge *http.MaxBytesError
 	switch {
 	case rejection != nil:
 		writeInvocationRejection(writer, *rejection)
 	case err == nil:
 		writeInvocationResult(writer, result)
+	case errors.As(err, &tooLarge):
+		writeInvokeTooLarge(writer)
+	case writeOperationError(writer, state.logger, err):
 	case request.Context().Err() == nil:
 		state.logger.Warn("Cloud current publication lookup unavailable", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not check the current publication. Retry the request.")

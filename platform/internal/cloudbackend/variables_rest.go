@@ -1,7 +1,6 @@
 package cloudbackend
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,33 +9,20 @@ import (
 	"net/url"
 	"strconv"
 	"unicode/utf8"
-
-	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
 
 const applicationVariablesPath = createApplicationPath + "/{applicationId}/variables"
 const variableEditBodyLimit = 64 << 10
 
-type configuredVariable struct {
-	Name       string `json:"name"`
-	Configured bool   `json:"configured"`
-}
-
 func (backend *Backend) listApplicationVariables(writer http.ResponseWriter, request *http.Request) {
-	state, _, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), reportSQLTimeout)
-	defer cancel()
-	names, err := state.variables.configuredNames(ctx, app.Namespace)
+	variables, err := state.ListApplicationVariables(request.Context(), caller, request.PathValue("applicationId"))
 	if err != nil {
 		writeVariableError(writer, request, state, err)
 		return
-	}
-	variables := make([]configuredVariable, 0, len(names))
-	for _, name := range names {
-		variables = append(variables, configuredVariable{Name: name, Configured: true})
 	}
 	writeJSON(writer, http.StatusOK, struct {
 		Variables []configuredVariable `json:"variables"`
@@ -44,49 +30,34 @@ func (backend *Backend) listApplicationVariables(writer http.ResponseWriter, req
 }
 
 func (backend *Backend) setApplicationVariable(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	if app.State == ApplicationDeleting {
-		writeApplicationDeleting(writer)
-		return
-	}
-	if request.ContentLength > variableEditBodyLimit {
-		writeMessage(writer, http.StatusRequestEntityTooLarge, "The variable edit body must be at most 65,536 bytes.")
-		return
-	}
-	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || contentType != "application/json" {
-		writeMessage(writer, http.StatusBadRequest, "Send the variable edit as application/json.")
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, variableEditBodyLimit))
-	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
-		writeMessage(writer, http.StatusRequestEntityTooLarge, "The variable edit body must be at most 65,536 bytes.")
-		return
-	}
-	var body struct {
-		Name  *string `json:"name"`
-		Value *string `json:"value"`
-	}
-	if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &body) != nil ||
-		body.Name == nil || body.Value == nil || !validVariableJSONEscapes(data) {
-		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with name and value strings.")
-		return
-	}
-	if publicationpack.VariableNameError(*body.Name) != "" {
-		writeVariableError(writer, request, state, errInvalidVariableName)
-		return
-	}
-	if publicationpack.BlankValue(*body.Value) {
-		writeVariableError(writer, request, state, errInvalidVariableValue)
-		return
-	}
-	ctx, cancel := context.WithTimeout(request.Context(), reportSQLTimeout)
-	defer cancel()
-	err = state.variables.set(ctx, app.Namespace, caller.Email(), *body.Name, *body.Value)
+	err := state.SetApplicationVariable(request.Context(), caller, request.PathValue("applicationId"), func() (variableEdit, error) {
+		const tooLargeErrorMessage = "The variable edit body must be at most 65,536 bytes."
+		if request.ContentLength > variableEditBodyLimit {
+			return variableEdit{}, restInputError{http.StatusRequestEntityTooLarge, tooLargeErrorMessage}
+		}
+		contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/json" {
+			return variableEdit{}, invalidApplicationInput("Send the variable edit as application/json.")
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, variableEditBodyLimit))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return variableEdit{}, restInputError{http.StatusRequestEntityTooLarge, tooLargeErrorMessage}
+		}
+		var body struct {
+			Name  *string `json:"name"`
+			Value *string `json:"value"`
+		}
+		if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &body) != nil ||
+			body.Name == nil || body.Value == nil || !validVariableJSONEscapes(data) {
+			return variableEdit{}, invalidApplicationInput("Send one JSON object with name and value strings.")
+		}
+		return variableEdit{name: *body.Name, value: *body.Value}, nil
+	})
 	writeVariableError(writer, request, state, err)
 }
 
@@ -119,27 +90,17 @@ func validVariableJSONEscapes(data []byte) bool {
 }
 
 func (backend *Backend) removeApplicationVariable(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	if app.State == ApplicationDeleting {
-		writeApplicationDeleting(writer)
-		return
-	}
-	query, err := url.ParseQuery(request.URL.RawQuery)
-	if err != nil || len(query) != 1 || len(query["name"]) != 1 {
-		writeMessage(writer, http.StatusBadRequest, "Supply exactly one URL-encoded name query parameter.")
-		return
-	}
-	name := query.Get("name")
-	if publicationpack.VariableNameError(name) != "" {
-		writeVariableError(writer, request, state, errInvalidVariableName)
-		return
-	}
-	ctx, cancel := context.WithTimeout(request.Context(), reportSQLTimeout)
-	defer cancel()
-	err = state.variables.remove(ctx, app.Namespace, caller.Email(), name)
+	err := state.RemoveApplicationVariable(request.Context(), caller, request.PathValue("applicationId"), func() (string, error) {
+		query, err := url.ParseQuery(request.URL.RawQuery)
+		if err != nil || len(query) != 1 || len(query["name"]) != 1 {
+			return "", invalidApplicationInput("Supply exactly one URL-encoded name query parameter.")
+		}
+		return query.Get("name"), nil
+	})
 	writeVariableError(writer, request, state, err)
 }
 
@@ -149,12 +110,9 @@ func writeVariableError(writer http.ResponseWriter, request *http.Request, state
 		writer.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errInvalidVariableName), errors.Is(err, errInvalidVariableValue):
 		writeMessage(writer, http.StatusBadRequest, err.Error())
-	case errors.Is(err, errApplicationDeleting):
-		writeApplicationDeleting(writer)
+	case writeOperationError(writer, state.logger, err):
 	case request.Context().Err() != nil:
 		return
-	case errors.Is(err, ErrApplicationNotFound), errors.Is(err, ErrApplicationAccess):
-		writeApplicationError(writer, state.logger, err)
 	default:
 		state.logger.Warn("Cloud variable settings unavailable", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not access the application variable settings. Retry the request.")

@@ -12,18 +12,19 @@ const packHistoryPath = createApplicationPath + "/{applicationId}/packs"
 const packDownloadPath = packHistoryPath + "/download"
 
 func (backend *Backend) listRetainedPacks(writer http.ResponseWriter, request *http.Request) {
-	state, _, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	query, err := url.ParseQuery(request.URL.RawQuery)
-	values := query["includeValidation"]
-	if err != nil || (len(query) != 0 && (len(query) != 1 || len(values) != 1 ||
-		(values[0] != "true" && values[0] != "false"))) {
-		writeMessage(writer, http.StatusBadRequest, "Supply at most one includeValidation query parameter with value true or false.")
-		return
-	}
-	history, err := state.packHistory.list(request.Context(), app, query.Get("includeValidation") == "true")
+	history, err := state.ListRetainedPacks(request.Context(), caller, request.PathValue("applicationId"), func() (bool, error) {
+		query, err := url.ParseQuery(request.URL.RawQuery)
+		values := query["includeValidation"]
+		if err != nil || (len(query) != 0 && (len(query) != 1 || len(values) != 1 ||
+			(values[0] != "true" && values[0] != "false"))) {
+			return false, invalidApplicationInput("Supply at most one includeValidation query parameter with value true or false.")
+		}
+		return query.Get("includeValidation") == "true", nil
+	})
 	if err != nil {
 		writePackReadError(writer, request, state, err)
 		return
@@ -32,16 +33,13 @@ func (backend *Backend) listRetainedPacks(writer http.ResponseWriter, request *h
 }
 
 func (backend *Backend) downloadRetainedPack(writer http.ResponseWriter, request *http.Request) {
-	state, _, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	selector, err := downloadPackSelector(request.URL.RawQuery)
-	if err != nil {
-		writeMessage(writer, http.StatusBadRequest, err.Error())
-		return
-	}
-	pack, err := state.packHistory.download(request.Context(), app, selector)
+	pack, err := state.DownloadRetainedPack(request.Context(), caller, request.PathValue("applicationId"), func() (packSelector, error) {
+		return downloadPackSelector(request.URL.RawQuery)
+	})
 	if err != nil {
 		writePackReadError(writer, request, state, err)
 		return
@@ -62,13 +60,14 @@ func downloadPackSelector(rawQuery string) (packSelector, error) {
 			return packSelector{kind: publishedPackSelector, id: values[0]}, nil
 		}
 	}
-	return packSelector{}, errors.New("Supply exactly one nonempty stagedRevisionId or publicationVersion query parameter.")
+	return packSelector{}, errInvalidPackSelector
 }
 
 func writePackReadError(writer http.ResponseWriter, request *http.Request, state *RuntimeState, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		writeMessage(writer, http.StatusNotFound, "Retained pack not found.")
+	case writeOperationError(writer, state.logger, err):
 	case request.Context().Err() != nil:
 		return
 	default:

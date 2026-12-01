@@ -27,6 +27,9 @@ spec:
         - name: cloud
           image: __IMAGE__
           args: [--expect-mission-timeout, '__MISSION_DEFAULT__', '__MISSION_MAXIMUM__']
+          env:
+            - name: LOOMSPAN_PUBLIC_ORIGIN
+              value: '__PUBLIC_ORIGIN__'
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

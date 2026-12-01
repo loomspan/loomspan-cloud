@@ -22,12 +22,13 @@ import (
 )
 
 type applicationSpy struct {
-	creates, lookups int
-	email, slug      string
-	app              Application
-	existing         bool
-	lookupErr        error
-	createErr        error
+	creates, lookups, discoveries int
+	email, slug                   string
+	app                           Application
+	existing                      bool
+	lookupErr                     error
+	createErr                     error
+	roles                         map[string]ApplicationRole
 }
 
 func (store *applicationSpy) create(_ context.Context, email, slug string) (Application, bool, error) {
@@ -36,15 +37,32 @@ func (store *applicationSpy) create(_ context.Context, email, slug string) (Appl
 	return store.app, store.existing, store.createErr
 }
 
-func (store *applicationSpy) findOwned(_ context.Context, email, namespace string) (Application, error) {
+func (store *applicationSpy) findAccessible(_ context.Context, email, namespace string) (Application, ApplicationRole, error) {
 	store.lookups++
 	if store.lookupErr != nil {
-		return Application{}, store.lookupErr
+		return Application{}, "", store.lookupErr
 	}
-	if email != testissuer.OwnerEmail || namespace != store.app.Namespace {
-		return Application{}, sql.ErrNoRows
+	role := store.roles[email]
+	if email == testissuer.OwnerEmail {
+		role = OwnerRole
 	}
-	return store.app, nil
+	if role == "" || namespace != store.app.Namespace {
+		return Application{}, "", sql.ErrNoRows
+	}
+	return store.app, role, nil
+}
+
+func (store *applicationSpy) discover(context.Context, string) ([]applicationDiscovery, error) {
+	store.discoveries++
+	return nil, nil
+}
+
+func (*applicationSpy) listMembers(context.Context, string) ([]applicationMember, error) {
+	return nil, errors.New("unexpected member listing")
+}
+
+func (*applicationSpy) changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error) {
+	return nil, false, errors.New("unexpected member edit")
 }
 
 type restIssuer struct {
@@ -146,7 +164,7 @@ func assertMessage(t *testing.T, status int, contentType string, body []byte, wa
 func routeRuntime(backend *Backend, issuer *restIssuer, store applicationStore) *RuntimeState {
 	state := &RuntimeState{
 		Verifier:     cloudauth.New(issuer.url, issuer.server.Client().Transport),
-		Applications: &ApplicationOperations{store},
+		Applications: &ApplicationOperations{store: store, publicOrigin: "https://cloud.example.test"},
 		logger:       slog.New(slog.DiscardHandler),
 	}
 	backend.runtime.Store(state)
@@ -263,7 +281,8 @@ func TestCreateApplicationAuthentication(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{http.MethodGet, createApplicationPath, 405},
+		{http.MethodGet, createApplicationPath, 200},
+		{http.MethodPatch, createApplicationPath, 405},
 		{http.MethodPost, createApplicationPath + "/", 404},
 		{http.MethodPost, createApplicationPath + "/u1-sales/staging", 409},
 		{http.MethodPost, createApplicationPath + "/u1-sales/publish", 409},
@@ -299,7 +318,7 @@ func TestCreateApplicationIssuerRecovery(t *testing.T) {
 	defer stop()
 	waitForStatus(t, ctx, address, http.StatusOK)
 	state := stateOf(t, backend)
-	state.Applications = &ApplicationOperations{store}
+	state.Applications = &ApplicationOperations{store: store, publicOrigin: "https://cloud.example.test"}
 	backend.runtime.Store(&state)
 	token := issuer.bearer(t, testissuer.OwnerEmail)
 	status, header, body := postApplication(t, strings.TrimSuffix(address, ReadinessPath), token, `{"slug":"sales"}`)

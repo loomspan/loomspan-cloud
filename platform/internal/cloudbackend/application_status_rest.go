@@ -1,8 +1,6 @@
 package cloudbackend
 
 import (
-	"context"
-	"errors"
 	"net/http"
 )
 
@@ -10,16 +8,15 @@ const applicationStatusPath = createApplicationPath + "/{applicationId}/status"
 const latestOperationPath = createApplicationPath + "/{applicationId}/latest-operation"
 
 func (backend *Backend) readApplicationStatus(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	status, err := backend.applicationStatus(request.Context(), state, app.Namespace, caller.Email())
+	status, err := backend.ApplicationStatus(request.Context(), state, caller, request.PathValue("applicationId"))
 	switch {
 	case err == nil:
 		writeJSON(writer, http.StatusOK, status)
-	case errors.Is(err, ErrApplicationNotFound):
-		writeApplicationError(writer, state.logger, err)
+	case writeOperationError(writer, state.logger, err):
 	default:
 		state.logger.Warn("Cloud application status lookup unavailable", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not look up the application status. Retry the request.")
@@ -27,17 +24,17 @@ func (backend *Backend) readApplicationStatus(writer http.ResponseWriter, reques
 }
 
 func (backend *Backend) readLatestOperation(writer http.ResponseWriter, request *http.Request) {
-	state, _, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), reportSQLTimeout)
-	defer cancel()
-	latest, err := readLatestPublication(ctx, state.DB, app.Namespace)
+	latest, err := state.LatestOperation(request.Context(), caller, request.PathValue("applicationId"))
 	if err != nil {
-		state.logger.Warn("Cloud application latest operation lookup unavailable", "reason", databaseReason(err))
-		writeMessage(writer, http.StatusServiceUnavailable, "Could not look up the latest publication operation. Retry the request.")
+		if !writeOperationError(writer, state.logger, err) {
+			state.logger.Warn("Cloud application latest operation lookup unavailable", "reason", databaseReason(err))
+			writeMessage(writer, http.StatusServiceUnavailable, "Could not look up the latest publication operation. Retry the request.")
+		}
 		return
 	}
-	writeJSON(writer, http.StatusOK, latestOperationView{LatestOperation: latest})
+	writeJSON(writer, http.StatusOK, latest)
 }

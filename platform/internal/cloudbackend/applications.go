@@ -36,14 +36,37 @@ type Application struct {
 type ApplicationPermission uint8
 
 const (
-	ManagerPermission ApplicationPermission = iota + 1
-	CallerPermission
+	CallerPermission ApplicationPermission = iota + 1
+	ManagerPermission
+	OwnerPermission
 )
 
+type ApplicationRole string
+
+const (
+	OwnerRole   ApplicationRole = "Owner"
+	ManagerRole ApplicationRole = "Manager"
+	CallerRole  ApplicationRole = "Caller"
+)
+
+func (role ApplicationRole) permission() ApplicationPermission {
+	switch role {
+	case OwnerRole:
+		return OwnerPermission
+	case ManagerRole:
+		return ManagerPermission
+	case CallerRole:
+		return CallerPermission
+	default:
+		return 0
+	}
+}
+
 var (
-	ErrApplicationNotFound = errors.New("application not found")
-	ErrApplicationAccess   = errors.New("could not verify access to the application")
-	errApplicationData     = errors.New("application data unavailable")
+	ErrApplicationNotFound  = errors.New("application not found")
+	ErrApplicationAccess    = errors.New("could not verify access to the application")
+	ErrApplicationForbidden = errors.New("application permission denied")
+	errApplicationData      = errors.New("application data unavailable")
 )
 
 type slugError string
@@ -52,17 +75,28 @@ func (err slugError) Error() string { return string(err) }
 
 type applicationStore interface {
 	create(context.Context, string, string) (Application, bool, error)
-	findOwned(context.Context, string, string) (Application, error)
+	findAccessible(context.Context, string, string) (Application, ApplicationRole, error)
+	discover(context.Context, string) ([]applicationDiscovery, error)
+	listMembers(context.Context, string) ([]applicationMember, error)
+	changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error)
 }
 
 // ApplicationOperations is the shared application authorization boundary.
-type ApplicationOperations struct{ store applicationStore }
+type ApplicationOperations struct {
+	store        applicationStore
+	publicOrigin string
+	log          *operationsLog
+}
 
 func (operations *ApplicationOperations) CreateApplication(ctx context.Context, caller cloudauth.Caller, slug string) (Application, bool, error) {
 	if caller.Email() == "" {
 		return Application{}, false, cloudauth.ErrInvalidCredential
 	}
-	return operations.store.create(ctx, caller.Email(), slug)
+	app, existing, err := operations.store.create(ctx, caller.Email(), slug)
+	if err == nil && app.State == ApplicationDeleting {
+		return app, existing, errApplicationDeleting
+	}
+	return app, existing, err
 }
 
 // RequireApplication reads current permission and returns the application
@@ -71,15 +105,21 @@ func (operations *ApplicationOperations) RequireApplication(ctx context.Context,
 	if caller.Email() == "" {
 		return Application{}, cloudauth.ErrInvalidCredential
 	}
-	if permission != ManagerPermission && permission != CallerPermission {
+	if permission < CallerPermission || permission > OwnerPermission {
 		return Application{}, fmt.Errorf("unsupported application permission %d", permission)
 	}
-	app, err := operations.store.findOwned(ctx, caller.Email(), namespace)
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	app, role, err := operations.store.findAccessible(ctx, caller.Email(), namespace)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Application{}, ErrApplicationNotFound
 	case err != nil:
 		return Application{}, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+	case role.permission() == 0:
+		return Application{}, fmt.Errorf("%w: invalid application role", ErrApplicationAccess)
+	case role.permission() < permission:
+		return Application{}, ErrApplicationForbidden
 	default:
 		return app, nil
 	}
@@ -91,14 +131,20 @@ const applicationColumns = `a.namespace, a.owner_id, a.slug, a.created_at, a.lif
 	a.requests_enabled, a.current_publication_request_id, a.current_staged_revision, a.execution_views_enabled, a.trace_persistence,
 	a.mission_timeout_override_ns`
 
-func (store postgresApplicationStore) findOwned(ctx context.Context, email, namespace string) (Application, error) {
-	return findOwnedApplication(ctx, store.db, email, namespace)
+const accessibleApplicationRole = "CASE WHEN o.email = $2 THEN 'Owner' ELSE m.role END"
+const accessibleApplicationJoin = ` FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id
+	LEFT JOIN cloud_application_memberships AS m ON m.namespace = a.namespace AND m.email = $2 `
+
+func (store postgresApplicationStore) findAccessible(ctx context.Context, email, namespace string) (Application, ApplicationRole, error) {
+	var role ApplicationRole
+	app, err := scanApplicationWithRole(store.db.QueryRowContext(ctx, "SELECT "+applicationColumns+", "+accessibleApplicationRole+
+		accessibleApplicationJoin+"WHERE a.namespace = $1 AND (o.email = $2 OR m.email IS NOT NULL)", namespace, email), &role)
+	return app, role, err
 }
 
-func findOwnedApplication(ctx context.Context, query stagingQuery, email, namespace string) (Application, error) {
+func findApplication(ctx context.Context, query stagingQuery, namespace string) (Application, error) {
 	return scanApplication(query.QueryRowContext(ctx, `SELECT `+applicationColumns+`
-		FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id
-		WHERE a.namespace = $1 AND o.email = $2`, namespace, email))
+		FROM cloud_applications AS a WHERE a.namespace = $1`, namespace))
 }
 
 func (store postgresApplicationStore) create(ctx context.Context, email, slug string) (Application, bool, error) {
@@ -157,9 +203,16 @@ func getOrCreateOwner(ctx context.Context, tx *sql.Tx, email string) (int64, err
 }
 
 func scanApplication(row *sql.Row) (Application, error) {
+	return scanApplicationWithRole(row, nil)
+}
+
+func scanApplicationWithRole(row *sql.Row, role *ApplicationRole) (Application, error) {
 	var app Application
-	err := row.Scan(&app.Namespace, &app.OwnerID, &app.Slug, &app.CreatedAt, &app.State,
+	fields := []any{&app.Namespace, &app.OwnerID, &app.Slug, &app.CreatedAt, &app.State,
 		&app.RequestsEnabled, &app.CurrentPublicationRequestID, &app.CurrentStagedRevision, &app.ExecutionViewsEnabled, &app.TracePersistence,
-		&app.MissionTimeoutOverride)
-	return app, err
+		&app.MissionTimeoutOverride}
+	if role != nil {
+		fields = append(fields, role)
+	}
+	return app, row.Scan(fields...)
 }

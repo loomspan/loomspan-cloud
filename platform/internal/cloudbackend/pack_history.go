@@ -46,6 +46,8 @@ const (
 	publishedPackSelector
 )
 
+const errInvalidPackSelector = invalidApplicationInput("Supply exactly one nonempty stagedRevisionId or publicationVersion query parameter.")
+
 type packSelector struct {
 	kind packSelectorKind
 	id   string

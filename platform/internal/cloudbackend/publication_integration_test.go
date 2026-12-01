@@ -202,7 +202,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			}
 			lastID = got.RequestID
 		}
-		if current, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace); err != nil ||
+		if current, err := findApplication(ctx, db, namespace); err != nil ||
 			current.CurrentPublicationRequestID == nil || *current.CurrentPublicationRequestID != origin {
 			t.Fatalf("current application = %+v, %v", current, err)
 		}
@@ -619,7 +619,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer gate.Rollback()
-		if _, err := lockOwnedApplication(ctx, gate, namespace, testissuer.OwnerEmail); err != nil {
+		if _, err := lockApplication(ctx, gate, namespace); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := gate.ExecContext(ctx, "UPDATE cloud_applications SET current_staged_revision=$1 WHERE namespace=$2",

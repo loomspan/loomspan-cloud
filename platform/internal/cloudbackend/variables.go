@@ -165,7 +165,7 @@ func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, n
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockOwnedApplication(ctx, tx, namespace, actor); err != nil {
+	if _, err := lockApplication(ctx, tx, namespace); err != nil {
 		return err
 	}
 	key := []byte(name)

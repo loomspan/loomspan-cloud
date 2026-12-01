@@ -35,6 +35,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	deps.PublicOrigin = os.Getenv("LOOMSPAN_PUBLIC_ORIGIN")
+	if deps.PublicOrigin == "" {
+		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's public origin.")
+		os.Exit(2)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, cloudbackend.NewInCluster(), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, deps); err != nil {

@@ -39,7 +39,7 @@ type stagedRevision struct {
 
 type stagingStore interface {
 	accept(context.Context, Application, string, [sha256.Size]byte, []byte) (stagedRevision, Application, error)
-	selectRevision(context.Context, revisionKey, string) (Application, [sha256.Size]byte, error)
+	selectRevision(context.Context, revisionKey) (Application, [sha256.Size]byte, error)
 	readPack(string, [sha256.Size]byte) ([]byte, error)
 	completed(context.Context, revisionKey) (*CompletedValidation, *time.Time, error)
 	saveReport(context.Context, revisionKey, *CompletedValidation) (time.Time, error)
@@ -59,15 +59,14 @@ type stagingQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func lockOwnedApplication(ctx context.Context, tx *sql.Tx, namespace, actor string) (Application, error) {
+func lockApplication(ctx context.Context, tx *sql.Tx, namespace string) (Application, error) {
 	app, err := scanApplication(tx.QueryRowContext(ctx, "SELECT "+applicationColumns+
-		" FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id"+
-		" WHERE a.namespace = $1 AND o.email = $2 FOR UPDATE OF a", namespace, actor))
+		" FROM cloud_applications AS a WHERE a.namespace = $1 FOR UPDATE OF a", namespace))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Application{}, ErrApplicationNotFound
 	case err != nil:
-		return Application{}, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+		return Application{}, err
 	case app.State == ApplicationDeleting:
 		return Application{}, errApplicationDeleting
 	default:
@@ -123,7 +122,10 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: begin: %w", errStageUnavailable, err)
 	}
 	defer tx.Rollback()
-	app, err := lockOwnedApplication(ctx, tx, authorized.Namespace, actor)
+	app, err := lockApplication(ctx, tx, authorized.Namespace)
+	if err != nil && !errors.Is(err, ErrApplicationNotFound) && !errors.Is(err, errApplicationDeleting) {
+		return stagedRevision{}, Application{}, fmt.Errorf("%w: %w", errStageUnavailable, err)
+	}
 	if err != nil {
 		return stagedRevision{}, Application{}, err
 	}
@@ -178,13 +180,16 @@ func lookupStagedDigest(ctx context.Context, query stagingQuery, key revisionKey
 	return [sha256.Size]byte(digest), err
 }
 
-func (store postgresStagingStore) selectRevision(ctx context.Context, key revisionKey, actor string) (Application, [sha256.Size]byte, error) {
+func (store postgresStagingStore) selectRevision(ctx context.Context, key revisionKey) (Application, [sha256.Size]byte, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Application{}, [sha256.Size]byte{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
 	}
 	defer tx.Rollback()
-	app, err := lockOwnedApplication(ctx, tx, key.namespace, actor)
+	app, err := lockApplication(ctx, tx, key.namespace)
+	if err != nil && !errors.Is(err, ErrApplicationNotFound) && !errors.Is(err, errApplicationDeleting) {
+		return Application{}, [sha256.Size]byte{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
+	}
 	if err != nil {
 		return Application{}, [sha256.Size]byte{}, err
 	}
@@ -278,10 +283,10 @@ func (operations *stagingOperations) stage(ctx context.Context, app Application,
 	return waitForStageAttempt(ctx, revision.ID, attempt, false)
 }
 
-func (operations *stagingOperations) revalidate(ctx context.Context, app Application, actor cloudauth.Caller, id string) (stageResult, error) {
+func (operations *stagingOperations) revalidate(ctx context.Context, app Application, id string) (stageResult, error) {
 	key := revisionKey{app.Namespace, id}
 	readCtx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
-	app, digest, err := operations.store.selectRevision(readCtx, key, actor.Email())
+	app, digest, err := operations.store.selectRevision(readCtx, key)
 	cancel()
 	if err != nil {
 		return stageResult{}, err

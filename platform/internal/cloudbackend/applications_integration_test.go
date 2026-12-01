@@ -207,6 +207,10 @@ func TestPostgresOwnerApplicationsIntegration(t *testing.T) {
 		t.Fatal("restart and repeat did not preserve application settings")
 	}
 	exec("UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", namespace)
+	reserved, exists, err := state.Applications.CreateApplication(ctx, caller(owner), "sales")
+	if !errors.Is(err, errApplicationDeleting) || !exists || reserved.Namespace != namespace || reserved.State != ApplicationDeleting {
+		t.Fatalf("shared create did not report the reserved slug: %+v, %v, %v", reserved, exists, err)
+	}
 	if body := post(owner, "sales", 409); !strings.Contains(body, fmt.Sprintf(`"applicationId":%q,"state":"Deleting"`, namespace)) {
 		t.Fatalf("reserved-slug response was incomplete: %s", body)
 	}
@@ -224,7 +228,7 @@ func TestPostgresOwnerApplicationsIntegration(t *testing.T) {
 	assertDefaults(owned(owner, namespace, CallerPermission))
 	closedDB := openFixture(t, ctx, fixture)
 	closedDB.Close()
-	broken := &ApplicationOperations{postgresApplicationStore{db: closedDB}}
+	broken := &ApplicationOperations{store: postgresApplicationStore{db: closedDB}}
 	if _, err := broken.RequireApplication(ctx, caller(owner), namespace, ManagerPermission); !errors.Is(err, ErrApplicationAccess) {
 		t.Fatalf("unavailable SQL read returned %v", err)
 	}

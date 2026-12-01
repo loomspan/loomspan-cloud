@@ -30,6 +30,10 @@ func New() *Backend {
 		router:    router,
 	}
 	backend.api.routes.HandleFunc("POST "+createApplicationPath, backend.createApplication)
+	backend.api.routes.HandleFunc("GET "+createApplicationPath, backend.listApplications)
+	backend.api.routes.HandleFunc("GET "+applicationMembersPath, backend.listApplicationMembers)
+	backend.api.routes.HandleFunc("PUT "+applicationMembersPath, backend.setApplicationMember)
+	backend.api.routes.HandleFunc("DELETE "+applicationMembersPath, backend.removeApplicationMember)
 	backend.api.routes.HandleFunc("POST "+stageApplicationPath, backend.stageApplication)
 	backend.api.routes.HandleFunc("POST "+validateApplicationPath, backend.validateApplication)
 	backend.api.routes.HandleFunc("POST "+publishApplicationPath, backend.publishApplication)

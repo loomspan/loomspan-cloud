@@ -42,6 +42,7 @@ func (backend *Backend) Runtime() (RuntimeState, bool) {
 
 type StartupDependencies struct {
 	ExpectedMissionTimeout *cloudconfig.MissionTimeoutPolicy
+	PublicOrigin           string
 	Connect                func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
 	Migrate                func(context.Context, *sql.DB) error
 	IssuerTransport        http.RoundTripper
@@ -71,6 +72,15 @@ type startupLoop struct {
 const configPollInterval = 2 * time.Second
 
 func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[RuntimeState]) {
+	var publicOrigin string
+	if loop.deps.PublicOrigin != "" {
+		var err error
+		publicOrigin, err = normalizePublicOrigin(loop.deps.PublicOrigin)
+		if err != nil {
+			loop.logger.Error("Cloud public origin is invalid", "error", err)
+			return
+		}
+	}
 	if loop.deps.Connect == nil {
 		loop.deps.Connect = connectPostgres
 	}
@@ -103,7 +113,6 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		return
 	}
 	state.Verifier = cloudauth.New(state.Startup.Issuer, loop.deps.IssuerTransport)
-	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}}
 	packRoot := loop.deps.PackRoot
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot
@@ -113,6 +122,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		logRoot = cloudconfig.ApplicationLogRoot
 	}
 	state.operationsLog = &operationsLog{root: logRoot, logger: loop.logger}
+	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.operationsLog}
 	state.variables = postgresVariableStore{db: db, key: key, log: state.operationsLog}
 	packs := packStore{root: packRoot}
 	state.packHistory = retainedPackOperations{db: db, packs: packs}

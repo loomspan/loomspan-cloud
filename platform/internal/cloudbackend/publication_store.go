@@ -185,7 +185,7 @@ func (store postgresPublicationStore) admit(ctx context.Context, namespace, acto
 		return publicationIntent{}, err
 	}
 	defer tx.Rollback()
-	app, err := lockOwnedApplication(attempt, tx, namespace, actor)
+	app, err := lockApplication(attempt, tx, namespace)
 	if err != nil {
 		return publicationIntent{}, err
 	}

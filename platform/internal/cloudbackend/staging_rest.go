@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"strings"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
@@ -16,36 +15,30 @@ const stageApplicationPath = createApplicationPath + "/{applicationId}/staging"
 const validateApplicationPath = createApplicationPath + "/{applicationId}/validate"
 
 func (backend *Backend) validateApplication(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	if app.State == ApplicationDeleting {
-		writeApplicationDeleting(writer)
-		return
-	}
-	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || contentType != "application/json" {
-		writeMessage(writer, http.StatusBadRequest, "Send the staged revision ID as application/json.")
-		return
-	}
-	var body struct {
-		StagedRevisionID string `json:"stagedRevisionId"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, publicationBodyLimit))
-	if err := decoder.Decode(&body); err != nil || strings.TrimSpace(body.StagedRevisionID) == "" ||
-		decoder.Decode(new(json.RawMessage)) != io.EOF {
-		writeMessage(writer, http.StatusBadRequest, "Send one JSON object with a stagedRevisionId string.")
-		return
-	}
-	result, err := state.staging.revalidate(request.Context(), app, caller, body.StagedRevisionID)
+	result, err := state.Validate(request.Context(), caller, request.PathValue("applicationId"), func() (string, error) {
+		contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/json" {
+			return "", invalidApplicationInput("Send the staged revision ID as application/json.")
+		}
+		var body struct {
+			StagedRevisionID string `json:"stagedRevisionId"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(writer, request.Body, publicationBodyLimit))
+		if err := decoder.Decode(&body); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+			return "", invalidApplicationInput("Send one JSON object with a stagedRevisionId string.")
+		}
+		return body.StagedRevisionID, nil
+	})
 	switch {
 	case err == nil:
 		writeJSON(writer, http.StatusOK, result)
 	case errors.Is(err, sql.ErrNoRows):
 		writeMessage(writer, http.StatusNotFound, "Staged revision not found.")
-	case errors.Is(err, errApplicationDeleting):
-		writeApplicationDeleting(writer)
+	case writeOperationError(writer, state.logger, err):
 	case request.Context().Err() != nil:
 		return
 	case errors.Is(err, errValidationUnavailable):
@@ -57,42 +50,35 @@ func (backend *Backend) validateApplication(writer http.ResponseWriter, request 
 }
 
 func (backend *Backend) stageApplication(writer http.ResponseWriter, request *http.Request) {
-	state, caller, app, ok := backend.authorizeManager(writer, request)
+	state, caller, ok := backend.authenticateREST(writer, request)
 	if !ok {
 		return
 	}
-	if app.State == ApplicationDeleting {
-		writeApplicationDeleting(writer)
-		return
-	}
-	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || contentType != "application/zip" {
-		writeMessage(writer, http.StatusBadRequest, "Send the original ZIP as application/zip.")
-		return
-	}
-	if request.ContentLength > publicationpack.MaxZIPBytes {
-		writeStageTooLarge(writer)
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, publicationpack.MaxZIPBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeStageTooLarge(writer)
-		} else {
-			writeMessage(writer, http.StatusBadRequest, "Could not read the ZIP body.")
+	result, err := state.Stage(request.Context(), caller, request.PathValue("applicationId"), func() ([]byte, error) {
+		contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/zip" {
+			return nil, invalidApplicationInput("Send the original ZIP as application/zip.")
 		}
-		return
-	}
-	result, err := state.staging.stage(request.Context(), app, caller, data)
+		if request.ContentLength > publicationpack.MaxZIPBytes {
+			return nil, errStageTooLarge
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, publicationpack.MaxZIPBytes))
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return nil, errStageTooLarge
+			}
+			return nil, invalidApplicationInput("Could not read the ZIP body.")
+		}
+		return data, nil
+	})
 	var preflight *publicationpack.PreflightError
 	switch {
 	case err == nil:
 		writeJSON(writer, http.StatusOK, result)
 	case errors.As(err, &preflight):
 		writeJSON(writer, http.StatusBadRequest, preflight)
-	case errors.Is(err, errApplicationDeleting):
-		writeApplicationDeleting(writer)
+	case writeOperationError(writer, state.logger, err):
 	case errors.Is(err, errStageUnavailable):
 		state.logger.Warn("Cloud staging unavailable", "reason", databaseReason(err))
 		writeMessage(writer, http.StatusServiceUnavailable, "Could not stage the ZIP. Retry the request.")
@@ -103,9 +89,7 @@ func (backend *Backend) stageApplication(writer http.ResponseWriter, request *ht
 	}
 }
 
-func writeStageTooLarge(writer http.ResponseWriter) {
-	writeMessage(writer, http.StatusRequestEntityTooLarge, "The ZIP exceeds 1,000,000 bytes.")
-}
+var errStageTooLarge = restInputError{http.StatusRequestEntityTooLarge, "The ZIP exceeds 1,000,000 bytes."}
 
 func writeApplicationDeleting(writer http.ResponseWriter) {
 	writeJSON(writer, http.StatusConflict, struct {

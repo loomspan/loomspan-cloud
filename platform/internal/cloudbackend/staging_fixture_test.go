@@ -42,11 +42,23 @@ func (store immutableStageApplication) create(context.Context, string, string) (
 	return Application{}, false, sql.ErrNoRows
 }
 
-func (store immutableStageApplication) findOwned(_ context.Context, email, namespace string) (Application, error) {
+func (store immutableStageApplication) findAccessible(_ context.Context, email, namespace string) (Application, ApplicationRole, error) {
 	if email != testissuer.OwnerEmail || namespace != store.app.Namespace {
-		return Application{}, sql.ErrNoRows
+		return Application{}, "", sql.ErrNoRows
 	}
-	return store.app, nil
+	return store.app, OwnerRole, nil
+}
+
+func (immutableStageApplication) discover(context.Context, string) ([]applicationDiscovery, error) {
+	return nil, sql.ErrNoRows
+}
+
+func (immutableStageApplication) listMembers(context.Context, string) ([]applicationMember, error) {
+	return nil, sql.ErrNoRows
+}
+
+func (immutableStageApplication) changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error) {
+	return nil, false, sql.ErrNoRows
 }
 
 type stageEntry struct{ name, content string }
@@ -168,7 +180,7 @@ func (store *memoryStagingStore) accept(_ context.Context, app Application, acto
 	return current, app, nil
 }
 
-func (store *memoryStagingStore) selectRevision(context.Context, revisionKey, string) (Application, [sha256.Size]byte, error) {
+func (store *memoryStagingStore) selectRevision(context.Context, revisionKey) (Application, [sha256.Size]byte, error) {
 	return Application{}, [sha256.Size]byte{}, sql.ErrNoRows
 }
 

@@ -118,7 +118,7 @@ func TestPublishRealJavaIntegration(t *testing.T) {
 	}
 	edit(`{"tracePersistencePolicy":"ALWAYS"}`).want(t, http.StatusNoContent)
 	edit(`{"tracePersistencePolicy":"incorrect"}`).want(t, http.StatusBadRequest)
-	app, err := (postgresApplicationStore{stateOf(t, backend).DB}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+	app, err := findApplication(ctx, stateOf(t, backend).DB, namespace)
 	active := readGeneration()
 	if err != nil || app.TracePersistence != "ALWAYS" || !matchesJavaPublication(active, namespace, confirmed.Version) ||
 		active.GenerationID != first.GenerationID || javaValidateCalls(logDir) != 2 || javaPublishCalls(logDir) != 1 {

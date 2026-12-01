@@ -53,7 +53,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 		if err := migratePostgres(ctx, db); err != nil {
 			t.Fatal(err)
 		}
-		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, stageNamespace)
+		app, err := findApplication(ctx, db, stageNamespace)
 		if err != nil || app.CurrentPublicationRequestID != nil || app.CurrentStagedRevision != nil || app.MissionTimeoutOverride != nil {
 			t.Fatalf("upgraded application = %+v, %v", app, err)
 		}
@@ -183,7 +183,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer duplicateGate.Rollback()
-		if _, err := lockOwnedApplication(ctx, duplicateGate, namespace, testissuer.OwnerEmail); err != nil {
+		if _, err := lockApplication(ctx, duplicateGate, namespace); err != nil {
 			t.Fatal(err)
 		}
 		duplicateA := async(ctx, packA)
@@ -241,7 +241,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 		if engineCalls.Load() != 3 {
 			t.Fatal("saved completed valid report dispatched again")
 		}
-		app, err := (postgresApplicationStore{db}).findOwned(ctx, testissuer.OwnerEmail, namespace)
+		app, err := findApplication(ctx, db, namespace)
 		if err != nil || app.CurrentPublicationRequestID == nil || *app.CurrentPublicationRequestID != servingRequest {
 			t.Fatal("Stage changed the publication pointer")
 		}
@@ -347,7 +347,7 @@ func TestPostgresStagingIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer row.Rollback()
-		if _, err := lockOwnedApplication(ctx, row, namespace, testissuer.OwnerEmail); err != nil {
+		if _, err := lockApplication(ctx, row, namespace); err != nil {
 			t.Fatal(err)
 		}
 		preDeletion := engineCalls.Load()

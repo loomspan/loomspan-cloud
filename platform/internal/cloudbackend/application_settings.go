@@ -14,7 +14,7 @@ import (
 var errInvalidTracePolicy = errors.New("Trace persistence policy must be NEVER, ONERROR, or ALWAYS.")
 var errInvalidMissionTimeout = errors.New("The override must have an explicit unit and be positive and below the Framework maximum.")
 
-func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace, actor string, enabled bool) (bool, error) {
+func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace string, enabled bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
@@ -22,7 +22,7 @@ func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace, actor string
 		return false, err
 	}
 	defer tx.Rollback()
-	app, err := lockOwnedApplication(ctx, tx, namespace, actor)
+	app, err := lockApplication(ctx, tx, namespace)
 	if err != nil || app.RequestsEnabled == enabled {
 		return false, err
 	}
@@ -35,7 +35,7 @@ func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace, actor string
 	return true, nil
 }
 
-func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, actor, policy string) error {
+func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, policy string) error {
 	switch policy {
 	case "NEVER", "ONERROR", "ALWAYS":
 	default:
@@ -48,7 +48,7 @@ func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, actor
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockOwnedApplication(ctx, tx, namespace, actor); err != nil {
+	if _, err := lockApplication(ctx, tx, namespace); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET trace_persistence = $2 WHERE namespace = $1", namespace, policy); err != nil {
@@ -57,7 +57,7 @@ func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, actor
 	return tx.Commit()
 }
 
-func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, namespace, actor string, policy cloudconfig.MissionTimeoutPolicy, input *string) error {
+func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, namespace string, policy cloudconfig.MissionTimeoutPolicy, input *string) error {
 	var override *time.Duration
 	if input != nil {
 		duration, err := time.ParseDuration(*input)
@@ -73,7 +73,7 @@ func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, namespace, actor
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockOwnedApplication(ctx, tx, namespace, actor); err != nil {
+	if _, err := lockApplication(ctx, tx, namespace); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET mission_timeout_override_ns = $2 WHERE namespace = $1", namespace, override); err != nil {

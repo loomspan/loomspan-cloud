@@ -1,0 +1,225 @@
+package cloudbackend
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
+)
+
+const applicationDocumentationSuffix = "/openapi.json"
+
+type applicationDiscovery struct {
+	ApplicationID    string          `json:"applicationId"`
+	Namespace        string          `json:"namespace"`
+	Role             ApplicationRole `json:"role"`
+	DocumentationURL string          `json:"documentationUrl"`
+}
+
+type applicationMember struct {
+	Email string          `json:"email"`
+	Role  ApplicationRole `json:"role"`
+}
+
+type invalidApplicationInput string
+
+func (err invalidApplicationInput) Error() string { return string(err) }
+
+const errInvalidMember = invalidApplicationInput("Supply a nonblank email and an assignable role of Manager or Caller.")
+const errOwnerImmutable = invalidApplicationInput("The application owner cannot be changed or removed.")
+
+func normalizePublicOrigin(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Hostname() == "" || parsed.User != nil || parsed.Path != "" ||
+		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" ||
+		parsed.String() != raw {
+		return "", errors.New("public origin must be an absolute HTTP(S) origin")
+	}
+	return parsed.String(), nil
+}
+
+func (operations *ApplicationOperations) ListApplications(ctx context.Context, caller cloudauth.Caller) ([]applicationDiscovery, error) {
+	if caller.Email() == "" {
+		return nil, cloudauth.ErrInvalidCredential
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	apps, err := operations.store.discover(ctx, caller.Email())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+	}
+	for index := range apps {
+		if operations.publicOrigin == "" {
+			return nil, fmt.Errorf("%w: public origin unavailable", ErrApplicationAccess)
+		}
+		apps[index].ApplicationID = apps[index].Namespace
+		apps[index].DocumentationURL = operations.publicOrigin + createApplicationPath + "/" +
+			url.PathEscape(apps[index].Namespace) + applicationDocumentationSuffix
+	}
+	if apps == nil {
+		apps = []applicationDiscovery{}
+	}
+	return apps, nil
+}
+
+func (operations *ApplicationOperations) ListMembers(ctx context.Context, caller cloudauth.Caller, namespace string) ([]applicationMember, error) {
+	if _, err := operations.RequireApplication(ctx, caller, namespace, OwnerPermission); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	members, err := operations.store.listMembers(ctx, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errMembershipUnavailable, err)
+	}
+	return members, nil
+}
+
+func (operations *ApplicationOperations) SetMemberRole(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[applicationMember]) error {
+	return operations.editMember(ctx, caller, namespace, read, false)
+}
+
+func (operations *ApplicationOperations) RemoveMember(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) error {
+	return operations.editMember(ctx, caller, namespace, func() (applicationMember, error) {
+		email, err := read()
+		return applicationMember{Email: email}, err
+	}, true)
+}
+
+var errMembershipUnavailable = errors.New("could not access application memberships")
+
+func (operations *ApplicationOperations) editMember(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[applicationMember], remove bool) error {
+	_, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
+		return err
+	}
+	member, err := read()
+	if err != nil {
+		return err
+	}
+	email := cloudidentity.NormalizeEmail(member.Email)
+	if email == "" || !remove && member.Role != ManagerRole && member.Role != CallerRole {
+		return errInvalidMember
+	}
+	var next *ApplicationRole
+	if !remove {
+		next = &member.Role
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	previous, changed, err := operations.store.changeMember(ctx, namespace, email, next)
+	var invalid invalidApplicationInput
+	switch {
+	case errors.As(err, &invalid), errors.Is(err, errApplicationDeleting), errors.Is(err, ErrApplicationNotFound):
+		return err
+	case err != nil:
+		return fmt.Errorf("%w: %w", errMembershipUnavailable, err)
+	case !changed:
+		return nil
+	}
+	action := "member_role_changed"
+	switch {
+	case previous == nil:
+		action = "member_added"
+	case next == nil:
+		action = "member_removed"
+	}
+	operations.log.append(namespace, operationLogEntry{
+		Actor: caller.Email(), At: time.Now().UTC(), Action: action,
+		Email: email, PreviousRole: previous, NewRole: next,
+	})
+	return nil
+}
+
+func (store postgresApplicationStore) discover(ctx context.Context, email string) ([]applicationDiscovery, error) {
+	rows, err := store.db.QueryContext(ctx, `
+		SELECT a.namespace, 'Owner' AS role FROM cloud_owners AS o
+		JOIN cloud_applications AS a ON a.owner_id = o.id WHERE o.email = $1
+		UNION ALL
+		SELECT namespace, role FROM cloud_application_memberships WHERE email = $1
+		ORDER BY namespace`, email)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	apps := []applicationDiscovery{}
+	for rows.Next() {
+		var app applicationDiscovery
+		if err := rows.Scan(&app.Namespace, &app.Role); err != nil {
+			return nil, err
+		}
+		apps = append(apps, app)
+	}
+	return apps, rows.Err()
+}
+
+func (store postgresApplicationStore) listMembers(ctx context.Context, namespace string) ([]applicationMember, error) {
+	rows, err := store.db.QueryContext(ctx, `
+		SELECT o.email, 'Owner' AS role FROM cloud_applications AS a
+		JOIN cloud_owners AS o ON o.id = a.owner_id WHERE a.namespace = $1
+		UNION ALL
+		SELECT email, role FROM cloud_application_memberships WHERE namespace = $1
+		ORDER BY email`, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	members := []applicationMember{}
+	for rows.Next() {
+		var member applicationMember
+		if err := rows.Scan(&member.Email, &member.Role); err != nil {
+			return nil, err
+		}
+		members = append(members, member)
+	}
+	return members, rows.Err()
+}
+
+func (store postgresApplicationStore) changeMember(ctx context.Context, namespace, email string, next *ApplicationRole) (*ApplicationRole, bool, error) {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	app, err := lockApplication(ctx, tx, namespace)
+	if err != nil {
+		return nil, false, err
+	}
+	var ownerEmail string
+	if err := tx.QueryRowContext(ctx, "SELECT email FROM cloud_owners WHERE id = $1", app.OwnerID).Scan(&ownerEmail); err != nil {
+		return nil, false, err
+	}
+	if email == ownerEmail {
+		return nil, false, errOwnerImmutable
+	}
+	var old ApplicationRole
+	var previous *ApplicationRole
+	switch err := tx.QueryRowContext(ctx, "SELECT role FROM cloud_application_memberships WHERE namespace = $1 AND email = $2", namespace, email).Scan(&old); {
+	case err == nil:
+		previous = &old
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, false, err
+	}
+	switch {
+	case next == nil && previous == nil, next != nil && previous != nil && *next == *previous:
+		return previous, false, nil
+	case next == nil:
+		_, err = tx.ExecContext(ctx, "DELETE FROM cloud_application_memberships WHERE namespace = $1 AND email = $2", namespace, email)
+	default:
+		_, err = tx.ExecContext(ctx, `INSERT INTO cloud_application_memberships (namespace, email, role) VALUES ($1, $2, $3)
+			ON CONFLICT (namespace, email) DO UPDATE SET role = EXCLUDED.role`, namespace, email, *next)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return previous, true, nil
+}
