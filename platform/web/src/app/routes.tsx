@@ -20,3 +20,7 @@ export function browserRouter(profile: "console-only" | "cloud") {
 export function memoryRouter(path: string, modules: readonly ConsoleModule[] = consoleOnlyModules) {
   return createMemoryRouter(definitions(modules, "console-only"), { initialEntries: [path] });
 }
+
+export function cloudMemoryRouter(path: string) {
+  return createMemoryRouter(definitions(cloudModules, "cloud"), { initialEntries: [path] });
+}

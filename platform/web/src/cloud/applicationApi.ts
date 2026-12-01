@@ -1,0 +1,140 @@
+import { CloudAuthProblem } from "./auth";
+
+export type ApplicationRole = "Owner" | "Manager" | "Caller";
+export type DiscoveredApplication = {
+  applicationId: string;
+  namespace: string;
+  role: ApplicationRole;
+  documentationUrl: string;
+};
+
+export type ApplicationStatus = {
+  servingStatus: string;
+  latestOperation: {
+    operation: string;
+    requestId: string;
+    targetVersion: string;
+    status: string;
+    message?: string;
+  } | null;
+  lastConfirmation: { operation: string; confirmedAt: string } | null;
+  restoreFailure: { message: string } | null;
+};
+
+type ValidationReport = {
+  engineReport: { valid: boolean; issues: unknown[]; skills: unknown[] };
+  cloudIssues: unknown[];
+  missingVariables: unknown[];
+};
+
+export type CompletedValidation = ValidationReport & { status: "completed"; completedAt: string };
+export type Validation = CompletedValidation | { status: "unavailable"; message: string };
+
+export type StagedPack = {
+  stagedRevisionId: string;
+  current: boolean;
+  stagedBy: string;
+  stagedAt: string;
+  validation: CompletedValidation | null;
+};
+
+export type StageFeedback = { stagedRevisionId: string; validation: Validation };
+export type InvocationDocument = {
+  raw: string;
+  paths: Record<string, unknown>;
+  info: { description?: string };
+  "x-loomspan-publication-version"?: string;
+};
+
+export type CloudRequest = (path: string, init?: RequestInit) => Promise<Response>;
+
+export class ApplicationProblem extends Error {
+  constructor(message: string, readonly status?: number, readonly details?: unknown) {
+    super(message);
+  }
+
+  get accessDenied() { return this.status === 403 || this.status === 404; }
+}
+
+export class CloudDisconnected extends Error {
+  constructor() { super("The connection to Loomspan Cloud was lost."); }
+}
+
+export function isGatewayFailure(response: Response) {
+  if (response.status === 502 || response.status === 504) return true;
+  // Go sends application and startup errors as JSON.
+  const contentType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+  return response.status === 503 && contentType !== "application/json";
+}
+
+export const applicationListPath = "/api/cloud/v1/applications";
+
+export function applicationPath(applicationId: string, resource: string) {
+  return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
+}
+
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management") {
+  return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
+}
+
+export function documentationPath(applicationId: string, discovered?: DiscoveredApplication) {
+  const expected = applicationPath(applicationId, "openapi.json");
+  if (!discovered) return expected;
+
+  let url: URL;
+  try {
+    url = new URL(discovered.documentationUrl);
+  } catch {
+    throw new ApplicationProblem("This application returned an invalid documentation URL.");
+  }
+  if (url.origin !== location.origin || url.pathname !== expected || url.username || url.password || url.hash || url.search ||
+      url.href !== location.origin + expected) {
+    throw new ApplicationProblem("This application returned an invalid documentation URL.");
+  }
+  return url.pathname;
+}
+
+export async function applicationResponse(request: CloudRequest, path: string, init?: RequestInit) {
+  let response: Response;
+  try {
+    response = await request(path, init);
+  } catch (error) {
+    if (init?.signal?.aborted || error instanceof CloudAuthProblem) throw error;
+    throw new CloudDisconnected();
+  }
+  if (isGatewayFailure(response)) throw new CloudDisconnected();
+  if (response.ok) return response;
+
+  const body = await responseText(response, init?.signal);
+  let details: unknown;
+  try { details = JSON.parse(body); } catch { /* Some HTTP errors do not return JSON. */ }
+  const message = details && typeof details === "object" && "message" in details && typeof details.message === "string"
+    ? details.message : "Loomspan Cloud could not complete the request.";
+  throw new ApplicationProblem(message, response.status, details);
+}
+
+export async function applicationJSON<T>(request: CloudRequest, path: string, init?: RequestInit): Promise<T> {
+  const response = await applicationResponse(request, path, init);
+  return JSON.parse(await responseText(response, init?.signal)) as T;
+}
+
+async function responseText(response: Response, signal?: AbortSignal | null) {
+  try {
+    return await response.text();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new CloudDisconnected();
+  }
+}
+
+export async function readInvocationDocument(
+  request: CloudRequest, id: string, discovered: DiscoveredApplication | undefined, signal: AbortSignal,
+): Promise<InvocationDocument> {
+  const response = await applicationResponse(request, documentationPath(id, discovered), { signal });
+  const raw = await responseText(response, signal);
+  const document = JSON.parse(raw) as Omit<InvocationDocument, "raw">;
+  if (!document || !document.info || !document.paths || typeof document.paths !== "object" || Array.isArray(document.paths)) {
+    throw new ApplicationProblem("Loomspan Cloud returned an invalid invocation document.");
+  }
+  return { ...document, raw };
+}

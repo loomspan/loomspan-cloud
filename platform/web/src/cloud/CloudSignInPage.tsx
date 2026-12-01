@@ -3,10 +3,7 @@ import { CloudAuthProblem } from "./auth";
 import { useCloudSession, type CloudBrowserIdentity } from "./CloudSessionProvider";
 
 export function CloudSignInPage() {
-  const session = useCloudSession();
-  const [notice, setNotice] = useState("");
-  const [signingOut, setSigningOut] = useState(false);
-  const { state, retry } = session;
+  const { state, retry } = useCloudSession();
   if (state.status === "loading" || state.status === "unavailable") {
     return <SessionCheck status={state.status} retry={retry} />;
   }
@@ -16,14 +13,23 @@ export function CloudSignInPage() {
   return (
     <CloudCard title="Loomspan Cloud">
       <p>Signed in as {state.identity.email}</p>
-      <button type="button" disabled={signingOut} onClick={() => {
-        setNotice("");
-        setSigningOut(true);
-        void session.signOut().catch((error: unknown) => setNotice(authNotice(error))).finally(() => setSigningOut(false));
-      }}>Sign out</button>
-      {notice && <p role="alert">{notice}</p>}
+      <CloudSignOut />
     </CloudCard>
   );
+}
+
+export function CloudSignOut() {
+  const { signOut } = useCloudSession();
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState(false);
+  return <div>
+    <button type="button" disabled={pending} onClick={() => {
+      setNotice("");
+      setPending(true);
+      void signOut().catch((error: unknown) => setNotice(authNotice(error))).finally(() => setPending(false));
+    }}>Sign out</button>
+    {notice && <p role="alert">{notice}</p>}
+  </div>;
 }
 
 export function CloudCard({ title, children }: { title: string; children: ReactNode }) {

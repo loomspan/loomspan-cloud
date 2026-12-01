@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { RouteObject } from "react-router";
+import { Navigate, type RouteObject } from "react-router";
 import { Overview } from "../target/Overview";
 import { ObservabilityOverview } from "../observability/Overview";
 import { SkillCatalog } from "../observability/SkillCatalog";
@@ -11,8 +11,10 @@ import { TraceDetailView } from "../observability/TraceDetail";
 import { TraceStorage } from "../observability/TraceStorage";
 import { ImportedTraceView } from "../observability/ImportedTrace";
 import { MCPIntegration } from "../settings/MCPIntegration";
-import { CloudSignInPage } from "../cloud/CloudSignInPage";
 import { CompanionConsentPage } from "../cloud/CompanionConsentPage";
+import { CloudApplicationWorkspace } from "../cloud/CloudApplicationWorkspace";
+import { InvocationDocumentationPage } from "../cloud/InvocationDocumentationPage";
+import { ApplicationManagementPage } from "../cloud/ApplicationManagementPage";
 
 type NavigationItem = {
   to: string;
@@ -109,11 +111,27 @@ export const consoleOnlyModules: readonly ConsoleModule[] = [
   },
 ];
 
-export const cloudModules: readonly ConsoleModule[] = [{
-  id: "cloud-account",
-  navigation: [],
-  routes: [
-    { index: true, element: <CloudSignInPage /> },
-    { path: "oauth/consent", element: <CompanionConsentPage /> },
-  ],
-}];
+const applications = { to: "/applications", label: "Applications", icon: icons.skills };
+
+export const cloudModules: readonly ConsoleModule[] = [
+  {
+    id: "cloud-account",
+    navigation: [],
+    routes: [{ path: "oauth/consent", element: <CompanionConsentPage /> }],
+  },
+  {
+    id: "cloud-applications",
+    navigation: [applications],
+    routes: [
+      { index: true, element: <Navigate to={applications.to} replace /> },
+      {
+        path: applications.to,
+        element: <CloudApplicationWorkspace home={applications} />,
+        children: [
+          { path: ":applicationId/documentation", element: <InvocationDocumentationPage /> },
+          { path: ":applicationId/management", element: <ApplicationManagementPage /> },
+        ],
+      },
+    ],
+  },
+];

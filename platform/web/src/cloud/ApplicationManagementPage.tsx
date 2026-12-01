@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useParams } from "react-router";
+import {
+  applicationJSON, applicationPath, ApplicationProblem, CloudDisconnected,
+  type ApplicationStatus, type CompletedValidation, type StageFeedback, type StagedPack, type Validation,
+} from "./applicationApi";
+import { errorMessage, useCloudApplication } from "./CloudApplicationWorkspace";
+import { useApplicationResource } from "./useApplicationResource";
+
+const servingLabels: Record<string, string> = {
+  serving: "Serving",
+  not_yet_published: "Not yet published",
+  temporarily_unavailable: "Temporarily unavailable",
+  requests_disabled: "Requests disabled",
+  deleting: "Deleting",
+};
+
+type Selection = { recovery: number; id: string; validation: Validation; completed?: CompletedValidation };
+
+export function ApplicationManagementPage() {
+  const { applicationId = "" } = useParams();
+  const { request, discovered, discoveryResolved, disconnected, refresh, recovery, reload, reloadDiscovery, reportLost } =
+    useCloudApplication();
+  const scope = JSON.stringify([applicationId, discovered?.role]);
+  const status = useApplicationResource(scope, refresh, !disconnected && discoveryResolved,
+    (signal) => applicationJSON<ApplicationStatus>(request, applicationPath(applicationId, "status"), { signal }),
+    reportLost, 15_000);
+
+  const [packRefresh, setPackRefresh] = useState(0);
+  const readPacks = (signal: AbortSignal) =>
+    applicationJSON<{ staged: StagedPack[] }>(request, applicationPath(applicationId, "packs?includeValidation=true"), { signal });
+  const packs = useApplicationResource(scope, refresh + packRefresh, !disconnected && !!status.data, readPacks, reportLost);
+
+  const [selection, setSelection] = useState<Selection>();
+  const [file, setFile] = useState<File>();
+  const [notice, setNotice] = useState<{ message: string; details?: unknown }>();
+  const [pending, setPending] = useState<"stage" | "validate">();
+  const [mutationDenial, setMutationDenial] = useState<{ error: ApplicationProblem; refresh: number }>();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const lifetime = useRef<AbortController>(null);
+  const active = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  const statusDenial = status.error instanceof ApplicationProblem && status.error.accessDenied;
+  const packDenial = packs.error instanceof ApplicationProblem && packs.error.accessDenied;
+  const activeDenial = mutationDenial && (mutationDenial.refresh === refresh || !status.fresh);
+  const denied = statusDenial || packDenial || activeDenial;
+  useEffect(() => {
+    if (statusDenial || packDenial) reloadDiscovery();
+  }, [statusDenial, packDenial, reloadDiscovery]);
+
+  const selected = selection?.recovery === recovery ? selection : undefined;
+  const current = packs.data?.staged.find((pack) => pack.current);
+  const revision = selected?.id ?? current?.stagedRevisionId;
+  const retained = packs.data?.staged.find((pack) => pack.stagedRevisionId === revision);
+  const completed = selected?.completed ?? retained?.validation ?? undefined;
+  const unavailable = selected?.validation.status === "unavailable" ? selected.validation.message : undefined;
+  const writable = !disconnected && !pending && status.fresh && !!status.data && packs.fresh && !denied;
+
+  async function submit(action: "stage" | "validate") {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || !writable || active.current || (action === "stage" ? !file : !revision)) return;
+    active.current = true;
+    setPending(action);
+    setNotice(undefined);
+    setMutationDenial(undefined);
+    try {
+      const result = await applicationJSON<StageFeedback>(request, applicationPath(applicationId, action === "stage" ? "staging" : "validate"), {
+        signal,
+        method: "POST",
+        headers: { "Content-Type": action === "stage" ? "application/zip" : "application/json" },
+        body: action === "stage" ? file : JSON.stringify({ stagedRevisionId: revision }),
+      });
+      if (signal.aborted) return;
+      const matchingReport = result.stagedRevisionId === revision ? completed : undefined;
+      setSelection({
+        id: result.stagedRevisionId, recovery, validation: result.validation,
+        completed: result.validation.status === "completed" ? result.validation : matchingReport,
+      });
+      if (action === "stage" || (result.validation.status === "unavailable" && !matchingReport)) {
+        setPackRefresh((previous) => previous + 1);
+      }
+      if (action === "stage") {
+        setFile(undefined);
+        if (fileInput.current) fileInput.current.value = "";
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof CloudDisconnected) {
+        reportLost();
+        setNotice({
+          message: action === "stage"
+            ? "The upload result could not be confirmed. Check the staged revision after reconnecting."
+            : "The validation result could not be confirmed. Check the saved report after reconnecting.",
+        });
+      } else if (error instanceof ApplicationProblem && (error.status === 403 || (error.status === 404 && action === "stage"))) {
+        setMutationDenial({ error, refresh });
+        reload();
+      } else {
+        setNotice({ message: errorMessage(error), details: error instanceof ApplicationProblem ? error.details : undefined });
+        if (error instanceof ApplicationProblem && error.status === 404) reload();
+      }
+    } finally {
+      active.current = false;
+      if (!signal.aborted) setPending(undefined);
+    }
+  }
+
+  function stage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void submit("stage");
+  }
+
+  const managementProblem = status.error ?? (packDenial ? packs.error : undefined) ?? (activeDenial ? mutationDenial?.error : undefined);
+  return <div className="cloud-management">
+    <section className="foundation-card cloud-application-page" aria-label="Application management">
+      <h2>Application management</h2>
+      <p className="cloud-application-identifier">{applicationId}</p>
+      {managementProblem ? <>
+        <p role="alert">{errorMessage(managementProblem)}</p>
+        <button type="button" onClick={reload} disabled={disconnected || !!pending}>Retry status</button>
+      </> : status.data ? <>
+        <StatusFacts status={status.data} />
+        <button type="button" onClick={reload} disabled={disconnected || !!pending}>Refresh application</button>
+      </> : !disconnected && <p role="status">Loading application status…</p>}
+    </section>
+    {status.data && !denied && <section className="foundation-card cloud-application-page" aria-label="Staged pack">
+      <h2>Staged pack</h2>
+      {!!packs.error && <p role="alert">{errorMessage(packs.error)}</p>}
+      {revision ? <>
+        <dl className="cloud-application-facts">
+          <div><dt>Staged revision</dt><dd>{revision}</dd></div>
+          {retained && <>
+            <div><dt>Staged by</dt><dd>{retained.stagedBy}</dd></div>
+            <div><dt>Staged at</dt><dd><time dateTime={retained.stagedAt}>{retained.stagedAt}</time></dd></div>
+          </>}
+        </dl>
+        {completed ? <ValidationDetails completed={completed} /> : <p>No completed validation report.</p>}
+        {unavailable && <p role="status">{unavailable}</p>}
+        <button type="button" disabled={!writable} onClick={() => void submit("validate")}>
+          {pending === "validate" ? "Validating…" : "Rerun validation"}
+        </button>
+      </> : packs.data && <p>No pack staged.</p>}
+      <form className="cloud-stage-form" onSubmit={stage}>
+        <label>Pack ZIP <input type="file" accept=".zip,application/zip" ref={fileInput}
+          disabled={!writable} onChange={(event) => setFile(event.target.files?.[0])} /></label>
+        <button type="submit" disabled={!writable || !file}>{pending === "stage" ? "Uploading…" : "Upload ZIP"}</button>
+      </form>
+      {notice && <div role="alert">
+        <p>{notice.message}</p>
+        <ProblemDetails details={notice.details} />
+      </div>}
+    </section>}
+  </div>;
+}
+
+function StatusFacts({ status }: { status: ApplicationStatus }) {
+  const { servingStatus, latestOperation, lastConfirmation, restoreFailure } = status;
+  return <>
+    <dl className="cloud-application-facts">
+      <div><dt>Serving status</dt><dd>{servingLabels[servingStatus] ?? servingStatus}</dd></div>
+    </dl>
+    {latestOperation && <div>
+      <h3>Latest operation</h3>
+      <dl className="cloud-application-facts">
+        <div><dt>Operation</dt><dd>{latestOperation.operation}</dd></div>
+        <div><dt>Outcome</dt><dd>{latestOperation.status}</dd></div>
+        <div><dt>Target version</dt><dd>{latestOperation.targetVersion}</dd></div>
+        <div><dt>Request ID</dt><dd>{latestOperation.requestId}</dd></div>
+      </dl>
+      {latestOperation.message && <p>{latestOperation.message}</p>}
+    </div>}
+    {lastConfirmation && <div>
+      <h3>Last confirmation</h3>
+      <dl className="cloud-application-facts">
+        <div><dt>Operation</dt><dd>{lastConfirmation.operation}</dd></div>
+        <div><dt>Confirmed at</dt><dd><time dateTime={lastConfirmation.confirmedAt}>{lastConfirmation.confirmedAt}</time></dd></div>
+      </dl>
+    </div>}
+    {restoreFailure && <p>{restoreFailure.message}</p>}
+  </>;
+}
+
+function ValidationDetails({ completed }: { completed: CompletedValidation }) {
+  const valid = completed.engineReport.valid && !completed.cloudIssues?.length && !completed.missingVariables?.length;
+  return <div aria-label="Completed validation report">
+    <p>{valid ? "Validation passed" : "Validation failed"} · <time dateTime={completed.completedAt}>{completed.completedAt}</time></p>
+    {Object.entries({
+      "Engine report": completed.engineReport,
+      "Cloud issues": completed.cloudIssues,
+      "Missing variables": completed.missingVariables,
+    }).map(([label, report]) => <details key={label}>
+      <summary>{label}</summary>
+      <pre className="cloud-application-json">{JSON.stringify(report, null, 2)}</pre>
+    </details>)}
+  </div>;
+}
+
+function ProblemDetails({ details }: { details: unknown }) {
+  if (!details || typeof details !== "object" || !("reason" in details || "locations" in details || "source" in details)) return null;
+  return <details>
+    <summary>Upload details</summary>
+    <pre className="cloud-application-json">{JSON.stringify(details, null, 2)}</pre>
+  </details>;
+}

@@ -1,0 +1,361 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { RouterProvider } from "react-router";
+import { afterEach, expect, test, vi } from "vitest";
+import { cloudMemoryRouter } from "../app/routes";
+import { cloudAuthClient, type CloudProfile } from "./auth";
+import { CloudSessionProvider } from "./CloudSessionProvider";
+
+const profile: CloudProfile = {
+  profile: "cloud",
+  issuer: "https://issuer.example.test/auth/v1",
+  publishableKey: "sb_publishable_fixture",
+  companionNameUrl: "https://issuer.example.test/rest/v1/rpc/loomspan_pending_companion_name",
+};
+const clients: ReturnType<typeof cloudAuthClient>[] = [];
+const app = (namespace: string, role: string, url = location.origin + appPath(namespace, "/openapi.json")) =>
+  ({ applicationId: namespace, namespace, role, documentationUrl: url });
+const appPath = (namespace: string, suffix: string) => `/api/cloud/v1/applications/${namespace}${suffix}`;
+const ordinarySession = () => ({
+  access_token: "ordinary-session", token_type: "bearer", refresh_token: "ordinary-refresh",
+  expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600,
+  user: { id: "issuer-user", email: "not-verified@example.test", app_metadata: {}, user_metadata: {} },
+});
+
+afterEach(async () => {
+  cleanup();
+  await Promise.all(clients.splice(0).map((client) => client.dispose()));
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+type FixtureHandler = (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
+function mount(path: string, handler: FixtureHandler, signedIn = true) {
+  if (signedIn) localStorage.setItem(`loomspan-cloud-session:${profile.issuer}`, JSON.stringify(ordinarySession()));
+  const requests = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/cloud/v1/")) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer ordinary-session");
+      expect(init?.redirect).toBe("error");
+    }
+    const custom = handler(url, init);
+    if (custom) return await custom;
+    if (url === "/api/cloud/v1/browser/session") return Response.json({ email: "member@example.test" });
+    if (url === "/api/browser/profile") return Response.json(profile);
+    throw new Error(`Unexpected fixture request: ${url}`);
+  });
+  vi.stubGlobal("fetch", requests);
+  const client = cloudAuthClient(profile);
+  clients.push(client);
+  const router = cloudMemoryRouter(path);
+  render(<CloudSessionProvider client={client} profile={profile}><RouterProvider router={router} /></CloudSessionProvider>);
+  return { router, requests };
+}
+
+const publishedDoc = { openapi: "3.1.0", info: { description: "<img src=x onerror=alert(1)>" },
+  paths: { "/invoke": {} }, "x-loomspan-publication-version": "published-v1" };
+
+test("opens Caller application documentation through the Cloud profile", async () => {
+  const { requests } = mount("/applications", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("owned", "Owner"), app("shared", "Caller")] });
+    if (url === appPath("shared", "/openapi.json")) return Response.json(publishedDoc);
+  });
+  await screen.findByRole("option", { name: "shared" });
+  fireEvent.change(screen.getByLabelText("Application"), { target: { value: "shared" } });
+  await screen.findByRole("heading", { name: "Invocation documentation" });
+  expect(await screen.findByText(/published-v1/, { selector: "dd" })).toBeVisible();
+  expect(screen.getByLabelText("Application")).toHaveValue("shared");
+  expect(screen.queryByRole("link", { name: "Management" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Invoke" })).not.toBeInTheDocument();
+  expect(document.querySelector("main img")).toBeNull();
+  expect(requests.mock.calls.filter(([url]) => url === appPath("shared", "/openapi.json"))).toHaveLength(1);
+});
+
+const currentStatus = (status: string) => ({ servingStatus: status, latestOperation: null, lastConfirmation: null, restoreFailure: null });
+const confirmedAt = "2026-11-30T12:34:00Z";
+
+function readCount(requests: ReturnType<typeof mount>["requests"], url: string) {
+  return requests.mock.calls.filter(([path, init]) => path === url && (!init?.method || init.method === "GET")).length;
+}
+
+test("preserves signed-out direct link through verified sign-in and isolates consent", async () => {
+  const { router, requests } = mount("/applications/shared/documentation", (url) => {
+    if (url === profile.issuer + "/otp") return Response.json({});
+    if (url === profile.issuer + "/verify") return Response.json(ordinarySession());
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller")] });
+    if (url === appPath("shared", "/openapi.json")) return Response.json(publishedDoc);
+  }, false);
+  await screen.findByRole("heading", { name: "Sign in to Loomspan Cloud" });
+  expect(readCount(requests, "/api/cloud/v1/applications")).toBe(0);
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "member@example.test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send code" }));
+  fireEvent.change(await screen.findByLabelText("Email code"), { target: { value: "012345" } });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByLabelText("OpenAPI document");
+  expect(router.state.location.pathname).toBe("/applications/shared/documentation");
+  expect(screen.getByLabelText("Application")).toHaveValue("shared");
+  const applicationReads = readCount(requests, "/api/cloud/v1/applications");
+  await act(() => router.navigate("/oauth/consent"));
+  await screen.findByText(/this connection request is invalid/i);
+  expect(screen.queryByLabelText("Application")).not.toBeInTheDocument();
+  expect(readCount(requests, "/api/cloud/v1/applications")).toBe(applicationReads);
+});
+
+test("uses empty documents and discards old catalog bytes after unavailability or removal", async () => {
+  let result: "empty" | "published" | "unavailable" | "missing" = "empty";
+  const { router, requests } = mount("/applications/shared/documentation", (url) => {
+    if (url === "/api/cloud/v1/applications") {
+      return Response.json({ applications: result === "missing" ? [] : [app("shared", "Caller")] });
+    }
+    if (url === appPath("shared", "/openapi.json")) {
+      if (result === "missing") return Response.json({ message: "Application not found." }, { status: 404 });
+      if (result === "unavailable") return Response.json({ message: "Current catalog is unavailable." }, { status: 503 });
+      return Response.json(result === "empty"
+        ? { openapi: "3.1.0", paths: {}, info: { description: "This application has no publication yet." } }
+        : publishedDoc);
+    }
+  });
+  await screen.findByText("No published skills");
+  expect(screen.getByText("This application has no publication yet.")).toBeVisible();
+  result = "published";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh documentation" }));
+  await screen.findByText("published-v1", { selector: "dd" });
+  result = "unavailable";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh documentation" }));
+  await screen.findByText("Current catalog is unavailable.");
+  expect(screen.queryByLabelText("OpenAPI document")).not.toBeInTheDocument();
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  result = "missing";
+  fireEvent.click(screen.getByRole("button", { name: "Retry documentation" }));
+  await screen.findByText("Application not found.");
+  await screen.findByText("No applications available.");
+  expect(router.state.location.pathname).toBe("/applications/shared/documentation");
+  expect(readCount(requests, appPath("shared", "/openapi.json"))).toBeGreaterThanOrEqual(4);
+});
+
+test.each([
+  ["foreign origin", "https://foreign.example.test/api/cloud/v1/applications/shared/openapi.json"],
+  ["different application", location.origin + appPath("owned", "/openapi.json")],
+  ["unexpected query", location.origin + appPath("shared", "/openapi.json?copy=1")],
+])("refuses a discovered docs URL with %s", async (_case, url) => {
+  const { requests } = mount("/applications/shared/documentation", (path) => {
+    if (path === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller", url)] });
+  });
+  await screen.findByText("This application returned an invalid documentation URL.");
+  expect(requests.mock.calls.some(([path]) => path.includes("openapi.json"))).toBe(false);
+});
+
+test("uses Manager admission for direct routes and responds to engine loss, downgrade and removal", async () => {
+  let role: "Manager" | "Caller" | null = "Manager";
+  let serving = "serving";
+  const { router, requests } = mount("/applications/shared/management", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: role ? [app("shared", role)] : [] });
+    if (url === appPath("shared", "/status")) {
+      if (!role) return Response.json({ message: "Application not found." }, { status: 404 });
+      if (role === "Caller") return Response.json({ message: "Manager access is required." }, { status: 403 });
+      return Response.json({
+        ...currentStatus(serving),
+        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: "pending" },
+        lastConfirmation: { operation: "publish", confirmedAt },
+      });
+    }
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("shared", "/openapi.json")) return Response.json(publishedDoc);
+  });
+  expect(await screen.findByText("Serving")).toBeVisible();
+  expect(screen.getByText("version-B")).toBeVisible();
+  expect(screen.getByText("Target version")).toBeVisible();
+  expect(screen.getByText("pending")).toBeVisible();
+  expect(screen.getByText(confirmedAt)).toBeVisible();
+  expect(screen.queryByText(/active version/i)).not.toBeInTheDocument();
+  serving = "temporarily_unavailable";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
+  await screen.findByText("Temporarily unavailable");
+  expect(screen.getByText("request-B")).toBeVisible();
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  role = "Caller";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
+  await screen.findByText("Manager access is required.");
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Management" })).not.toBeInTheDocument());
+  expect(screen.queryByLabelText("Pack ZIP")).not.toBeInTheDocument();
+  expect(screen.queryByText("request-B")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "Documentation" }));
+  await screen.findByLabelText("OpenAPI document");
+  expect(screen.getByLabelText("Application")).toHaveValue("shared");
+  await act(() => router.navigate("/applications/shared/management"));
+  await screen.findByText("Manager access is required.");
+  role = null;
+  fireEvent.click(screen.getByRole("button", { name: "Retry status" }));
+  await screen.findByText("Application not found.");
+  expect(readCount(requests, appPath("shared", "/status"))).toBeGreaterThanOrEqual(4);
+});
+
+function report(valid: boolean, date: string, message?: string) {
+  return {
+    status: "completed", completedAt: date,
+    engineReport: { valid, issues: message ? [{ message }] : [], skills: [] },
+    cloudIssues: [], missingVariables: [],
+  };
+}
+
+const staged = (id: string, validation = report(true, confirmedAt)) =>
+  ({ stagedRevisionId: id, current: true, stagedBy: "member@example.test", stagedAt: confirmedAt, validation });
+
+test("stages the original file and validates its revision after another client stages a new one", async () => {
+  const file = new File(["fixture bytes"], "skills.zip", { type: "application/zip" });
+  const invalidAt = "2026-11-30T12:38:00Z";
+  let current = "";
+  let manager = true;
+  let validationAttempts = 0;
+  let uploads = 0;
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", manager ? "Manager" : "Caller")] });
+    if (url === appPath("shared", "/status")) return manager ? Response.json(currentStatus("not_yet_published"))
+      : Response.json({ message: "Manager access is required." }, { status: 403 });
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: current ? [staged(current)] : [] });
+    if (url === appPath("shared", "/staging")) {
+      uploads += 1;
+      expect(init?.body).toBe(file);
+      expect(new Headers(init?.headers).get("Content-Type")).toBe("application/zip");
+      if (uploads === 2) return Response.json({ message: "Archive rejected.", reason: "invalid", source: "skills.zip" }, { status: 400 });
+      current = "revision-B";
+      return Response.json({ stagedRevisionId: "revision-A", validation: report(true, confirmedAt) });
+    }
+    if (url === appPath("shared", "/validate")) {
+      expect(JSON.parse(String(init?.body))).toEqual({ stagedRevisionId: "revision-A" });
+      expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+      validationAttempts += 1;
+      return Response.json({
+        stagedRevisionId: "revision-A",
+        validation: validationAttempts === 1 ? report(false, invalidAt, "Invalid staged skill") :
+          { status: "unavailable", message: "Validation unavailable. Saved report is unchanged." },
+      });
+    }
+  });
+  await screen.findByText("No pack staged.");
+  const upload = () => {
+    fireEvent.change(screen.getByLabelText("Pack ZIP"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Upload ZIP" }));
+  };
+  upload();
+  await screen.findByText("revision-A");
+  expect(screen.getByText("Not yet published")).toBeVisible();
+  expect(screen.queryByText("revision-B")).not.toBeInTheDocument();
+  const validate = async () => {
+    const button = screen.getByRole("button", { name: "Rerun validation" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+  };
+  await validate();
+  await screen.findByText(/Validation failed/);
+  expect(screen.getByText(invalidAt)).toBeVisible();
+  expect(screen.getByText(/Invalid staged skill/, { selector: "pre" })).toBeInTheDocument();
+  await validate();
+  await screen.findByText("Validation unavailable. Saved report is unchanged.");
+  expect(screen.getByText(invalidAt)).toBeVisible();
+  expect(screen.getByText(/Validation failed/)).toBeVisible();
+  upload();
+  await screen.findByText("Archive rejected.");
+  expect(screen.getByText("revision-A")).toBeVisible();
+  expect(requests.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url)).toEqual([
+    appPath("shared", "/staging"), appPath("shared", "/validate"), appPath("shared", "/validate"), appPath("shared", "/staging"),
+  ]);
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  manager = false;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
+  await screen.findByText("Manager access is required.");
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Management" })).not.toBeInTheDocument());
+  expect(screen.queryByText("revision-A")).not.toBeInTheDocument();
+  manager = true;
+  fireEvent.click(screen.getByRole("button", { name: "Retry status" }));
+  await screen.findByText("revision-B");
+  expect(screen.queryByText("revision-A")).not.toBeInTheDocument();
+});
+
+test("ignores the response of a write to the previous scope", async () => {
+  let finish!: (response: Response) => void;
+  const held = new Promise<Response>((resolve) => { finish = resolve; });
+  const { router, requests } = mount("/applications/first/management", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("first", "Owner"), app("second", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("serving"));
+    if (url === appPath("first", "/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("second", "/packs?includeValidation=true")) return Response.json({ staged: [staged("second-revision")] });
+    if (url === appPath("first", "/staging")) return held;
+  });
+  await screen.findByText("No pack staged.");
+  fireEvent.change(screen.getByLabelText("Pack ZIP"), { target: { files: [new File(["bytes"], "skills.zip")] } });
+  fireEvent.click(screen.getByRole("button", { name: "Upload ZIP" }));
+  expect(await screen.findByRole("button", { name: "Uploading…" })).toBeDisabled();
+  const uploadCall = requests.mock.calls.find(([url]) => url === appPath("first", "/staging"));
+  expect(uploadCall).toBeDefined();
+  await act(() => router.navigate("/applications/second/management"));
+  await screen.findByText("second-revision");
+  expect(uploadCall?.[1]?.signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json({ stagedRevisionId: "old-first-result", validation: report(true, confirmedAt) })));
+  expect(screen.queryByText("old-first-result")).not.toBeInTheDocument();
+  expect(screen.getByText("second-revision")).toBeVisible();
+});
+
+test.each(["network error", "gateway 503"])("reloads after a lost upload without replaying the write (%s)", async (failure) => {
+  let connected = true;
+  let submissions = 0;
+  let finishOldProbe!: (response: Response) => void;
+  let profileProbes = 0;
+  const oldProbe = new Promise<Response>((resolve) => { finishOldProbe = resolve; });
+  const { requests } = mount("/applications/shared/management", (url) => {
+    if (url === "/api/browser/profile") {
+      profileProbes += 1;
+      if (profileProbes === 1) return oldProbe;
+      if (!connected) throw new TypeError("Network disconnected");
+    }
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (url === appPath("shared", "/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("shared", "/staging")) {
+      submissions += 1;
+      connected = false;
+      if (failure === "gateway 503") return new Response("Service Unavailable", { status: 503 });
+      throw new TypeError("Upload interrupted");
+    }
+  });
+  await screen.findByText("No pack staged.");
+  fireEvent.change(screen.getByLabelText("Pack ZIP"), { target: { files: [new File(["bytes"], "skills.zip")] } });
+  fireEvent.click(screen.getByRole("button", { name: "Upload ZIP" }));
+  await screen.findByText("Disconnected");
+  await screen.findByRole("button", { name: "Upload ZIP" });
+  expect(screen.getByRole("button", { name: "Upload ZIP" })).toBeDisabled();
+  await act(async () => finishOldProbe(Response.json(profile)));
+  await waitFor(() => expect(profileProbes).toBe(2));
+  expect(screen.getByText("Disconnected")).toBeVisible();
+  expect(readCount(requests, appPath("shared", "/packs?includeValidation=true"))).toBe(1);
+  connected = true;
+  window.dispatchEvent(new Event("online"));
+  await waitFor(() => expect(readCount(requests, appPath("shared", "/packs?includeValidation=true"))).toBe(2));
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  expect(screen.getByText("No pack staged.")).toBeVisible();
+  expect(submissions).toBe(1);
+});
+
+test("recognizes a gateway 503 on the profile probe and waits through Go startup", async () => {
+  let gatewayMode: "ready" | "gateway" | "startup" = "ready";
+  const { requests } = mount("/applications/shared/documentation", (url) => {
+    if (url === "/api/browser/profile") {
+      if (gatewayMode === "gateway") return new Response("Service Unavailable", { status: 503 });
+      if (gatewayMode === "startup") return Response.json({ message: "Cloud is starting. Retry the request." }, { status: 503 });
+    }
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller")] });
+    if (url === appPath("shared", "/openapi.json")) return Response.json(publishedDoc);
+  });
+  await screen.findByLabelText("OpenAPI document");
+  gatewayMode = "gateway";
+  window.dispatchEvent(new Event("online"));
+  await screen.findByText("Disconnected");
+  gatewayMode = "startup";
+  const profileReads = readCount(requests, "/api/browser/profile");
+  window.dispatchEvent(new Event("online"));
+  await waitFor(() => expect(readCount(requests, "/api/browser/profile")).toBeGreaterThan(profileReads));
+  expect(screen.getByText("Disconnected")).toBeVisible();
+  expect(readCount(requests, appPath("shared", "/openapi.json"))).toBe(1);
+  gatewayMode = "ready";
+  window.dispatchEvent(new Event("online"));
+  await waitFor(() => expect(readCount(requests, appPath("shared", "/openapi.json"))).toBe(2));
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+});
