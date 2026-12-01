@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -90,6 +91,11 @@ type applicationStore interface {
 	listSkillRoleGrants(context.Context, string, string) ([]string, error)
 	changeSkillRole(context.Context, string, string, bool) (skillRoleChange, error)
 	changeSkillRoleGrant(context.Context, string, skillRoleGrant, bool) (bool, error)
+	listIntegrations(context.Context, string) ([]applicationIntegration, error)
+	createIntegration(context.Context, string, applicationIntegration) error
+	issueIntegrationKey(context.Context, string, string, string, [sha256.Size]byte) (integrationKey, error)
+	revokeIntegrationKey(context.Context, string, string, string) error
+	admitIntegration(context.Context, string, [sha256.Size]byte) (admittedIntegration, error)
 }
 
 // ApplicationOperations is the shared application authorization boundary.

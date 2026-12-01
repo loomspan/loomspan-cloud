@@ -69,13 +69,22 @@ func New(issuer string, transport http.RoundTripper) *Verifier {
 	}
 }
 
-// VerifyBearer verifies an authorization header for the caller-facing audience
-// selected by the interface.
-func (verifier *Verifier) VerifyBearer(ctx context.Context, authorization, audience string) (Caller, error) {
+// BearerToken extracts the token using the shared authorization header grammar.
+func BearerToken(authorization string) (string, bool) {
 	scheme, token, present := strings.Cut(authorization, " ")
 	token = strings.TrimLeft(token, " ")
 	if !present || !strings.EqualFold(scheme, "Bearer") || token == "" ||
-		strings.ContainsAny(token, " \t\r\n") || audience == "" {
+		strings.ContainsAny(token, " \t\r\n") {
+		return "", false
+	}
+	return token, true
+}
+
+// VerifyBearer verifies an authorization header for the caller-facing audience
+// selected by the interface.
+func (verifier *Verifier) VerifyBearer(ctx context.Context, authorization, audience string) (Caller, error) {
+	token, ok := BearerToken(authorization)
+	if !ok || audience == "" {
 		return Caller{}, ErrInvalidCredential
 	}
 	jws, err := jose.ParseSignedCompact(token, signatureAlgorithms)

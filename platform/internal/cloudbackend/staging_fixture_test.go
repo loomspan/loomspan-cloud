@@ -38,6 +38,7 @@ const invalidEngineReport = `{"valid":false,"issues":[{"severity":"ERROR","sourc
 
 type immutableStageApplication struct {
 	unimplementedSkillRoleStore
+	unimplementedIntegrationStore
 	app Application
 }
 

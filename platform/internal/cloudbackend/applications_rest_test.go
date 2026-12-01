@@ -23,6 +23,7 @@ import (
 
 type applicationSpy struct {
 	unimplementedSkillRoleStore
+	unimplementedIntegrationStore
 	creates, lookups, discoveries int
 	email, slug                   string
 	app                           Application

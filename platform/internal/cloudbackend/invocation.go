@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
@@ -21,20 +22,51 @@ type invocationRejection struct {
 }
 
 type invocationInput struct {
-	Skill string          `json:"skill"`
-	Input json.RawMessage `json:"input"`
+	Skill  string          `json:"skill"`
+	Input  json.RawMessage `json:"input"`
+	Caller json.RawMessage `json:"caller"`
+}
+
+type invocationPrincipal struct {
+	engineCaller  applicationclient.InvokeCaller
+	integrationID string
 }
 
 const errInvalidInvocation = invalidApplicationInput("Send one JSON object with a skill string and an input object.")
+const errInvalidInvocationAssertions = invalidApplicationInput("Supply a nonblank caller.subject and a caller.roles array of nonblank strings.")
 
 func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
 	read operationInput[invocationInput],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
-	access, rejection, err := admitInvocation(ctx, state.Applications, caller, namespace)
-	if err != nil || rejection != nil {
-		return applicationclient.InvokeResult{}, rejection, err
+	access, err := state.Applications.requireAccess(ctx, caller, namespace, CallerPermission, true)
+	if err != nil {
+		return applicationclient.InvokeResult{}, nil, err
 	}
-	trustedCaller := applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: access.skillRoles}
+	principal := invocationPrincipal{
+		engineCaller: applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: access.skillRoles},
+	}
+	return backend.invokeAdmitted(ctx, state, access.app, principal, read)
+}
+
+func (backend *Backend) invokeIntegration(ctx context.Context, state *RuntimeState, namespace, token string,
+	read operationInput[invocationInput],
+) (applicationclient.InvokeResult, *invocationRejection, error) {
+	admitted, err := state.Applications.admitIntegration(ctx, namespace, token)
+	if err != nil {
+		return applicationclient.InvokeResult{}, nil, err
+	}
+	return backend.invokeAdmitted(ctx, state, admitted.application, invocationPrincipal{integrationID: admitted.integrationID}, read)
+}
+
+func (backend *Backend) invokeAdmitted(ctx context.Context, state *RuntimeState, app Application, principal invocationPrincipal,
+	read operationInput[invocationInput],
+) (applicationclient.InvokeResult, *invocationRejection, error) {
+	switch {
+	case app.State == ApplicationDeleting:
+		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusConflict, string(ApplicationDeleting), "Application is deleting."}, nil
+	case !app.RequestsEnabled:
+		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "requests_disabled", "Requests are disabled for this application."}, nil
+	}
 	input, err := read()
 	if err != nil {
 		return applicationclient.InvokeResult{}, nil, err
@@ -44,24 +76,48 @@ func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller 
 		len(object) == 0 || object[0] != '{' || !utf8.Valid(object) || !json.Valid(object) {
 		return applicationclient.InvokeResult{}, nil, errInvalidInvocation
 	}
-	return backend.dispatchInvocation(ctx, state, access.app, trustedCaller, input)
-}
-
-func admitInvocation(ctx context.Context, operations *ApplicationOperations, caller cloudauth.Caller, namespace string) (applicationAccess, *invocationRejection, error) {
-	access, err := operations.requireAccess(ctx, caller, namespace, CallerPermission, true)
-	switch {
-	case err != nil:
-		return applicationAccess{}, nil, err
-	case access.app.State == ApplicationDeleting:
-		return applicationAccess{}, &invocationRejection{http.StatusConflict, string(ApplicationDeleting), "Application is deleting."}, nil
-	case !access.app.RequestsEnabled:
-		return applicationAccess{}, &invocationRejection{http.StatusServiceUnavailable, "requests_disabled", "Requests are disabled for this application."}, nil
-	default:
-		return access, nil, nil
+	if principal.integrationID != "" {
+		principal.engineCaller, err = integrationInvocationCaller(principal.integrationID, input.Caller)
+		if err != nil {
+			return applicationclient.InvokeResult{}, nil, err
+		}
 	}
+	return backend.dispatchInvocation(ctx, state, app, principal, input)
 }
 
-func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeState, app Application, caller applicationclient.InvokeCaller,
+func integrationInvocationCaller(integrationID string, asserted json.RawMessage) (applicationclient.InvokeCaller, error) {
+	var assertions struct {
+		Subject json.RawMessage `json:"subject"`
+		Roles   json.RawMessage `json:"roles"`
+	}
+	var subject string
+	var assertedRoles []*string
+	if json.Unmarshal(asserted, &assertions) != nil ||
+		json.Unmarshal(assertions.Subject, &subject) != nil || !validJSONUnicodeEscapes(assertions.Subject) ||
+		blankInvocationIdentity(subject) ||
+		json.Unmarshal(assertions.Roles, &assertedRoles) != nil || !validJSONUnicodeEscapes(assertions.Roles) ||
+		assertedRoles == nil {
+		return applicationclient.InvokeCaller{}, errInvalidInvocationAssertions
+	}
+	roles := make([]string, 0, len(assertedRoles))
+	for _, role := range assertedRoles {
+		if role == nil || blankInvocationIdentity(*role) {
+			return applicationclient.InvokeCaller{}, errInvalidInvocationAssertions
+		}
+		roles = append(roles, *role)
+	}
+	return applicationclient.InvokeCaller{
+		Issuer: "loomspan-cloud-integration:" + integrationID, Subject: subject, Roles: roles,
+	}, nil
+}
+
+func blankInvocationIdentity(value string) bool {
+	return strings.TrimFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r >= '\u001c' && r <= '\u001f'
+	}) == ""
+}
+
+func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeState, app Application, principal invocationPrincipal,
 	input invocationInput,
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	query, cancel := context.WithTimeout(ctx, reportSQLTimeout)
@@ -81,7 +137,7 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 		Namespace: app.Namespace,
 		Skill:     input.Skill,
 		Input:     input.Input,
-		Caller:    caller,
+		Caller:    principal.engineCaller,
 	}, state.Startup.MissionTimeout.EngineInvokeBudget())
 	return result, nil, nil
 }

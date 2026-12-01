@@ -23,6 +23,8 @@ type operationLogEntry struct {
 	Event            string            `json:"event,omitempty"`
 	Status           publicationStatus `json:"status,omitempty"`
 	Name             string            `json:"name,omitempty"`
+	IntegrationID    string            `json:"integrationId,omitempty"`
+	KeyID            string            `json:"keyId,omitempty"`
 	Email            string            `json:"email,omitempty"`
 	PreviousRole     *ApplicationRole  `json:"previousRole,omitempty"`
 	NewRole          *ApplicationRole  `json:"newRole,omitempty"`
