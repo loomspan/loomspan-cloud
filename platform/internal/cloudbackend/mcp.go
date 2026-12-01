@@ -13,7 +13,7 @@ const (
 	mcpPath               = "/mcp"
 	protectedResourcePath = "/.well-known/oauth-protected-resource"
 	mcpMetadataPath       = protectedResourcePath + mcpPath
-	fullCloudMCPBodyLimit = 2 << 20
+	fullCloudMCPBodyLimit = 32 << 20
 )
 
 func (state *RuntimeState) setPublicOrigin(origin string) {
@@ -54,6 +54,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 	addPackMCPTools(server)
 	addPromotionMCPTool(server)
 	backend.addInvocationDocumentationMCPTool(server)
+	backend.addInvocationMCPTools(server)
 	streamable := server.Handler(fullCloudMCPBodyLimit)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")

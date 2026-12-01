@@ -294,9 +294,9 @@ func TestPostgresInvokeSkillRolesIntegration(t *testing.T) {
 	invoke(first, owner, defaultInput).want(t, 200, "accepted")
 	assertEngine(first, testissuer.OwnerEmail, "reviewer")
 
-	result, rejection, err := fixture.backend.Invoke(ctx, &state, member, first, func() (invocationInput, error) {
+	result, rejection, err := fixture.backend.Invoke(ctx, &state, member, first, func() (invocationBody, error) {
 		call(first, http.MethodDelete, roleGrantQuery(fixtureMemberEmail, "reviewer"), "").want(t, 204)
-		return invocationInput{Skill: "echo", Input: json.RawMessage(`{"requireReviewer":true}`)}, nil
+		return invocationBody{"application/json", strings.NewReader(`{"skill":"echo","input":{"requireReviewer":true}}`)}, nil
 	})
 	if err != nil || rejection != nil || result.Status != 200 {
 		t.Fatalf("admitted grant revoked from ongoing Invoke: result %+v, rejection %+v, error %v", result, rejection, err)
@@ -313,9 +313,9 @@ func TestPostgresInvokeSkillRolesIntegration(t *testing.T) {
 	operations := *state.Applications
 	operations.store = membershipAccessFailure{operations.store}
 	broken.Applications = &operations
-	_, _, err = fixture.backend.Invoke(ctx, &broken, member, first, func() (invocationInput, error) {
+	_, _, err = fixture.backend.Invoke(ctx, &broken, member, first, func() (invocationBody, error) {
 		t.Fatal("input read without an admitted application/grant lookup")
-		return invocationInput{}, nil
+		return invocationBody{}, nil
 	})
 	if !errors.Is(err, ErrApplicationAccess) {
 		t.Fatalf("shared Invoke access failure = %v", err)

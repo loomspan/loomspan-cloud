@@ -5,6 +5,8 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingRequestWrapper;
 import org.springframework.web.util.ContentCachingResponseWrapper;
@@ -15,6 +17,7 @@ import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -46,11 +49,15 @@ final class MilestoneInvocationEvidence extends OncePerRequestFilter {
         System.out.println("MILESTONE_INVOKE_STARTED " + count);
         var incoming = new ContentCachingRequestWrapper(request, PREFIX_BYTES);
         var outgoing = new ContentCachingResponseWrapper(response);
-        chain.doFilter(incoming, outgoing);
         var evidence = new LinkedHashMap<String, Object>();
+        boolean multipart = request.getContentType() != null && request.getContentType().startsWith("multipart/form-data");
+        if (multipart) {
+            recordMultipart(request, evidence);
+        }
+        chain.doFilter(incoming, outgoing);
         evidence.put("count", count);
         evidence.put("status", outgoing.getStatus());
-        boolean hold = requestMetadata(incoming.getContentAsByteArray(), evidence);
+        boolean hold = !multipart && requestMetadata(incoming.getContentAsByteArray(), evidence);
         byte[] reply = outgoing.getContentAsByteArray();
         if (reply.length != 0 && outgoing.getContentType() != null && outgoing.getContentType().startsWith("application/json")) {
             JsonNode body = mapper.readTree(reply);
@@ -70,6 +77,30 @@ final class MilestoneInvocationEvidence extends OncePerRequestFilter {
             }
         }
         outgoing.copyBodyToResponse();
+    }
+
+    private void recordMultipart(HttpServletRequest request, Map<String, Object> evidence) {
+        try {
+            var files = new ArrayList<Map<String, Object>>();
+            for (var part : request.getParts()) {
+                if ("request".equals(part.getName())) {
+                    try (var stream = part.getInputStream()) {
+                        requestMetadata(stream.readNBytes(PREFIX_BYTES), evidence);
+                    }
+                    continue;
+                }
+                var file = new LinkedHashMap<String, Object>();
+                file.put("part", part.getName());
+                file.put("filename", ContentDisposition.parse(part.getHeader(HttpHeaders.CONTENT_DISPOSITION)).getFilename());
+                file.put("contentType", part.getContentType());
+                file.put("byteCount", part.getSize());
+                files.add(file);
+            }
+            evidence.put("multipartFiles", files);
+        } catch (IOException | ServletException | RuntimeException invalidPart) {
+            // The Invoke route still observes the servlet parse outcome.
+            evidence.put("requestMetadataIncomplete", true);
+        }
     }
 
     private boolean requestMetadata(byte[] prefix, Map<String, Object> evidence) {

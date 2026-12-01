@@ -5,6 +5,7 @@ import ai.loomspan.api.SkillAccessDeniedException;
 import ai.loomspan.api.SkillExecutionView;
 import ai.loomspan.api.SkillExecutor;
 import ai.loomspan.api.SkillInvocationResult;
+import ai.loomspan.api.SkillReloader;
 import ai.loomspan.api.SkillTemplate;
 import ai.loomspan.api.extensions.v1.SkillExecutorInvocation;
 import ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration.MilestoneExecutor;
@@ -15,12 +16,14 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.web.client.HttpServerErrorException;
 
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,9 @@ import static ai.loomspan.cloud.engine.InvocationTestEngine.JSON;
 import static ai.loomspan.cloud.engine.InvocationTestEngine.SKILL;
 import static ai.loomspan.cloud.engine.InvocationTestEngine.invocation;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 class InvocationControllerTest {
     private static EngineClientIdentityTest.AuthorizedFixture tls;
@@ -240,7 +246,10 @@ class InvocationControllerTest {
             inspect.run();
             withObserver++;
             observer.accept(view);
-            throw failure;
+            if (failure != null) {
+                throw failure;
+            }
+            return new SkillInvocationResult("{\"inner\":true}", "fixture-session");
         }
 
         @Override
@@ -262,6 +271,37 @@ class InvocationControllerTest {
         public void validate(String namespace, String skill, Map<String, Object> input) {
             throw new AssertionError("Unexpected invocation validation");
         }
+    }
+
+    @Test
+    void optionalViewSerializationFailureKeepsTheOrdinaryResponse() throws Exception {
+        var view = new SkillExecutionView("fixture-session", List.of());
+        var mapper = spy(tools.jackson.databind.json.JsonMapper.builder().build());
+        when(mapper.valueToTree(view)).thenThrow(new IllegalArgumentException("view serialization fixture"));
+        var security = new StaticListableBeanFactory().getBeanProvider(SecurityContextHolderStrategy.class);
+        var successTemplate = new RecordingTemplate(() -> {}, view, null);
+        var success = new InvocationController(new InvocationService(successTemplate, security), mapper,
+                mock(SkillReloader.class)).invokeJson(viewRequest());
+        assertThat(success.getStatusCode().value()).isEqualTo(200);
+        assertThat(success.getBody()).containsEntry("result", "{\"inner\":true}")
+                .containsEntry("sessionId", "fixture-session").containsEntry("executionView", null);
+        assertThat(successTemplate.withObserver).isEqualTo(1);
+
+        var failureTemplate = new RecordingTemplate(() -> {}, view,
+                new SkillException("fixture failure", null, null, "failure-session"));
+        var failure = new InvocationController(new InvocationService(failureTemplate, security), mapper,
+                mock(SkillReloader.class)).invokeJson(viewRequest());
+        assertThat(failure.getStatusCode().value()).isEqualTo(500);
+        assertThat(failure.getBody()).containsEntry("message", "fixture failure")
+                .containsEntry("sessionId", "failure-session").containsEntry("executionView", null);
+        assertThat(failureTemplate.withObserver).isEqualTo(1);
+    }
+
+    private static MockHttpServletRequest viewRequest() {
+        var request = new MockHttpServletRequest();
+        request.setContent(invocation("local", "{\"text\":\"ping\"}", CALLER, true)
+                .replace("\"milestone\"", "\"exact\"").getBytes(StandardCharsets.UTF_8));
+        return request;
     }
 
     @Test

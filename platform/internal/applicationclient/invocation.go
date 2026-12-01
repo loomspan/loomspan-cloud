@@ -21,10 +21,12 @@ type InvokeCaller struct {
 }
 
 type InvokeRequest struct {
-	Namespace string          `json:"namespace"`
-	Skill     string          `json:"skill"`
-	Caller    InvokeCaller    `json:"caller"`
-	Input     json.RawMessage `json:"input"`
+	Namespace     string          `json:"namespace"`
+	Skill         string          `json:"skill"`
+	Caller        InvokeCaller    `json:"caller"`
+	Input         json.RawMessage `json:"input"`
+	ExecutionView string          `json:"executionView,omitempty"`
+	Files         []InvokeFile    `json:"-"`
 }
 
 type InvokeDisposition uint8
@@ -37,12 +39,15 @@ const (
 )
 
 type InvokeResult struct {
-	Disposition InvokeDisposition
-	Status      int
-	Result      *string
-	SessionID   *string
-	Message     *string
-	Issues      []json.RawMessage
+	Disposition   InvokeDisposition
+	Status        int
+	Result        *string
+	SessionID     *string
+	Message       *string
+	Issues        []json.RawMessage
+	ExecutionView json.RawMessage
+	Debug         json.RawMessage
+	Diagnosis     json.RawMessage
 }
 
 // Invoke sends one request on a fresh authenticated HTTP/1.1 connection.
@@ -52,7 +57,7 @@ func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest, budg
 	if !client.cloud {
 		return unsent
 	}
-	payload, err := json.Marshal(invocation)
+	contentType, payload, err := encodeInvokeRequest(invocation)
 	if err != nil {
 		return unsent
 	}
@@ -66,7 +71,7 @@ func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest, budg
 		return unsent
 	}
 	request.GetBody = nil
-	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", "application/json")
 	transport := singleUseEngineTransport(client.transport)
 	defer transport.CloseIdleConnections()
@@ -80,26 +85,52 @@ func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest, budg
 	}
 	defer response.Body.Close()
 	wire, complete := readInvokeEnvelope(response)
+	result := InvokeResult{
+		Status: response.StatusCode, Result: wire.Result, SessionID: wire.SessionID, Message: wire.Message, Issues: wire.Issues,
+		ExecutionView: wire.ExecutionView, Debug: wire.Debug, Diagnosis: wire.Diagnosis,
+	}
 	switch status := response.StatusCode; {
 	case status == http.StatusServiceUnavailable:
-		return InvokeResult{Disposition: InvokeRejected, Status: status, Message: wire.Message}
+		result.Disposition = InvokeRejected
+		result.Result = nil
+		return result
 	case !complete:
 		return unknown
 	case status == http.StatusOK && wire.Result != nil &&
 		wire.SessionID != nil && strings.TrimSpace(*wire.SessionID) != "":
-		return InvokeResult{Disposition: InvokeCompleted, Status: status, Result: wire.Result, SessionID: wire.SessionID}
+		result.Disposition = InvokeCompleted
+		result.Message = nil
+		return result
 	case status >= 400 && status <= 599 && wire.Message != nil:
-		return InvokeResult{Disposition: InvokeCompleted, Status: status, Message: wire.Message, SessionID: wire.SessionID, Issues: wire.Issues}
+		result.Disposition = InvokeCompleted
+		result.Result = nil
+		return result
 	default:
 		return unknown
 	}
 }
 
+func encodeInvokeRequest(invocation InvokeRequest) (string, []byte, error) {
+	if len(invocation.Files) == 0 {
+		payload, err := json.Marshal(invocation)
+		return "application/json", payload, err
+	}
+	return EncodeInvokeMultipart(invocation.Files, func(mappings []InvokeFileMapping) ([]byte, error) {
+		return json.Marshal(struct {
+			InvokeRequest
+			Files []InvokeFileMapping `json:"files"`
+		}{invocation, mappings})
+	})
+}
+
 type invokeEnvelope struct {
-	Result    *string           `json:"result"`
-	SessionID *string           `json:"sessionId"`
-	Message   *string           `json:"message"`
-	Issues    []json.RawMessage `json:"issues"`
+	Result        *string           `json:"result"`
+	SessionID     *string           `json:"sessionId"`
+	Message       *string           `json:"message"`
+	Issues        []json.RawMessage `json:"issues"`
+	ExecutionView json.RawMessage   `json:"executionView"`
+	Debug         json.RawMessage   `json:"debug"`
+	Diagnosis     json.RawMessage   `json:"diagnosis"`
 }
 
 func readInvokeEnvelope(response *http.Response) (invokeEnvelope, bool) {

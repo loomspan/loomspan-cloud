@@ -37,6 +37,8 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		"list_variables": "applicationId", "set_variable": "applicationId name value", "remove_variable": "applicationId name",
 		"set_mission_timeout": "applicationId override", "set_trace_policy": "applicationId tracePersistencePolicy",
 		"set_requests_enabled": "applicationId requestsEnabled", "get_operations_log": "applicationId",
+		"invoke_skill": "applicationId skill arguments files?", "get_execution_views": "applicationId",
+		"set_execution_views": "applicationId executionViewsEnabled",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("received %d tools, want %d", len(tools), len(want))
@@ -69,8 +71,12 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			key, optional := strings.CutSuffix(field, "?")
 			wantType := `"string"`
 			switch key {
-			case "includeValidation", "requestsEnabled":
+			case "includeValidation", "requestsEnabled", "executionViewsEnabled":
 				wantType = `"boolean"`
+			case "arguments":
+				wantType = `"object"`
+			case "files":
+				wantType = `"array"`
 			case "override":
 				wantType = `["string","null"]`
 			}

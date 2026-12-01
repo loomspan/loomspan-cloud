@@ -57,7 +57,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 	defer log.Close()
 	runCtx, stop := context.WithCancel(ctx)
 	cmd := exec.CommandContext(runCtx, launcher,
-		"-Dloader.path="+loaderPath, "-cp", jar,
+		"-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Dloader.path="+loaderPath, "-cp", jar,
 		"org.springframework.boot.loader.launch.PropertiesLauncher",
 		"--spring.profiles.active=k3s,milestone-fixture",
 		"--spring.main.sources=ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration",

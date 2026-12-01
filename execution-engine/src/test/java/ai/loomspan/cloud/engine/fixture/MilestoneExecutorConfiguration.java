@@ -12,10 +12,15 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.Resource;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -101,6 +106,30 @@ public class MilestoneExecutorConfiguration {
                 System.out.println("MILESTONE_EXECUTOR_COMPLETED cancel-caller");
             }
             return invocation.skillConfig().get("release") + "/" + text;
+        }
+
+        @SkillExecutor(namespace = "milestone-host", name = "inspect-files")
+        public String inspectFiles(SkillExecutorInvocation invocation) throws IOException, NoSuchAlgorithmException {
+            int count = invocations.incrementAndGet();
+            System.out.println("MILESTONE_FILE_EXECUTED " + count);
+            var documents = (List<?>) invocation.input().get("documents");
+            var reports = new ArrayList<String>(documents.size());
+            for (Object document : documents) {
+                var fields = (Map<?, ?>) document;
+                if (fields.get("attachment") instanceof Resource file) {
+                    reports.add(file.getFilename() + "|" + readFile(file) + "|" + readFile(file));
+                } else {
+                    reports.add("LABEL:" + fields.get("label"));
+                }
+            }
+            return String.join("\n", reports);
+        }
+
+        private static String readFile(Resource file) throws IOException, NoSuchAlgorithmException {
+            try (var stream = file.getInputStream()) {
+                byte[] bytes = stream.readAllBytes();
+                return bytes.length + "|" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            }
         }
     }
 

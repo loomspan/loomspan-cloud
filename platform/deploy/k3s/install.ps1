@@ -607,10 +607,12 @@ if ($Mode -eq 'Reconcile') {
 }
 
 $policy = Read-MissionTimeoutPolicy
+$mcpBudget = if ([uint64]$policy.publicNanoseconds -gt 210000000000) { $policy.public } else { '210s' }
 $ingress = Render 'ingress' @{
     HOSTNAME = $Hostname
     INGRESS_TLS = "'$IngressTlsSecret'"
     PUBLIC_BUDGET = $policy.public
+    MCP_BUDGET = $mcpBudget
     PUBLIC_NANOS = $policy.publicNanoseconds
 }
 $null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $ingress

@@ -26,18 +26,18 @@ class PublicationMultipartTest {
     private static final String BOUNDARY = "loomspan-publication-test";
 
     @Test
-    void enforcesTheIncomingPackPartLimitBeforeDispatch() throws Exception {
+    void enforcesTheIncomingPackLimitForChunkedRequests() throws Exception {
         try (var context = new SpringApplicationBuilder(WebApp.class)
                 .properties("server.address=127.0.0.1", "server.port=0", "spring.main.banner-mode=off")
                 .run();
              var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                      .connectTimeout(Duration.ofSeconds(5)).build()) {
             var config = context.getBean(MultipartConfigElement.class);
-            assertThat(config.getMaxFileSize()).isEqualTo(PublicationZipAdapter.MAX_ZIP_BYTES);
+            assertThat(config.getMaxFileSize()).isEqualTo(-1);
             assertThat(config.getFileSizeThreshold()).isZero();
             var controller = context.getBean(ProbeController.class);
             int port = ((ServletWebServerApplicationContext) context).getWebServer().getPort();
-            URI uri = URI.create("http://127.0.0.1:" + port + "/multipart-test");
+            URI uri = URI.create("http://127.0.0.1:" + port + PublicationController.VALIDATE_PATH);
 
             byte[] exact = PublicationZipAdapterTest.archiveWithSize(PublicationZipAdapter.MAX_ZIP_BYTES);
             var accepted = send(client, uri, exact);
@@ -48,7 +48,8 @@ class PublicationMultipartTest {
             byte[] above = PublicationZipAdapterTest.archiveWithSize(PublicationZipAdapter.MAX_ZIP_BYTES + 1);
             var rejected = send(client, uri, above);
             assertThat(rejected.statusCode()).isEqualTo(413);
-            assertThat(controller.dispatches()).isEqualTo(1);
+            assertThat(rejected.body()).isEqualTo("Publication ZIP exceeds 1000000 bytes");
+            assertThat(controller.dispatches()).isEqualTo(2);
         }
     }
 
@@ -80,7 +81,7 @@ class PublicationMultipartTest {
             "ai.loomspan.autoconfigure.LoomspanAiAutoConfiguration",
             "ai.loomspan.autoconfigure.LoomspanObservabilityWebAutoConfiguration"
     })
-    @Import(ProbeController.class)
+    @Import({ProbeController.class, PublicationExceptionResolver.class})
     static class WebApp {}
 
     @RestController
@@ -88,7 +89,7 @@ class PublicationMultipartTest {
         private final PublicationZipAdapter adapter = new PublicationZipAdapter();
         private final java.util.concurrent.atomic.AtomicInteger dispatches = new java.util.concurrent.atomic.AtomicInteger();
 
-        @PostMapping(path = "/multipart-test", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+        @PostMapping(path = PublicationController.VALIDATE_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
         String adapt(@RequestPart("pack") Part pack) {
             dispatches.incrementAndGet();
             return adapter.adapt("milestone", pack).executionYaml();

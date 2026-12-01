@@ -98,8 +98,14 @@ final class PublicationZipAdapter {
         return bytes.toByteArray();
     }
 
-    private static IllegalArgumentException zipLimit() {
-        return new IllegalArgumentException("Publication ZIP exceeds " + MAX_ZIP_BYTES + " bytes");
+    private static ZipSizeExceeded zipLimit() {
+        return new ZipSizeExceeded();
+    }
+
+    static final class ZipSizeExceeded extends IllegalArgumentException {
+        private ZipSizeExceeded() {
+            super("Publication ZIP exceeds " + MAX_ZIP_BYTES + " bytes");
+        }
     }
 
     private static AdaptedPublication extract(String namespace, byte[] bytes, ZipDirectoryPreflight.Directory directory,

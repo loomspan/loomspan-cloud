@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.ErrorResponse;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.springframework.web.servlet.ModelAndView;
 import tools.jackson.core.JacksonException;
@@ -35,7 +36,8 @@ final class InvocationExceptionResolver implements HandlerExceptionResolver {
         int status = HttpStatus.INTERNAL_SERVER_ERROR.value();
         if (failure instanceof ErrorResponse webFailure && webFailure.getStatusCode().is4xxClientError()) {
             status = webFailure.getStatusCode().value();
-        } else if (failure instanceof IllegalArgumentException || failure instanceof JacksonException) {
+        } else if (failure instanceof IllegalArgumentException || failure instanceof JacksonException
+                || failure instanceof MultipartException) {
             status = HttpStatus.BAD_REQUEST.value();
         }
         response.setStatus(status);

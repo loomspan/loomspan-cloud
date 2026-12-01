@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -181,4 +182,112 @@ func authoredStageSample(t *testing.T, namespace string, extra ...stageEntry) []
 		{"loomspan/skills/echo-authored.yaml", read("echo-authored.yaml")},
 	}
 	return stageZIPEntries(t, namespace, append(entries, extra...))
+}
+
+func TestInvokeMultipartRealJavaIntegration(t *testing.T) {
+	jar := os.Getenv("LOOMSPAN_TEST_STAGE_ENGINE_JAR")
+	if jar == "" {
+		t.Skip("set LOOMSPAN_TEST_STAGE_ENGINE_JAR to the packaged pinned engine JAR")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "invoke_files_java")
+	tls := makeStageTLS(t)
+	peer, logDir := launchStageJava(t, ctx, jar, tls)
+	backend := New()
+	backend.proxy.expectedVersion = stageFrameworkVersion(t)
+	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, _ *slog.Logger, update podUpdate) {
+		pod := publicationPod("java-files-fixture", false)
+		pod.Ready = true
+		update(map[string]EnginePod{pod.UID: pod}, true)
+		<-ctx.Done()
+	})
+	issuer := newRESTIssuer(t)
+	base, stop := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
+	defer stop()
+	owner := issuer.bearer(t, "Owner@Example.com")
+	namespace := createStageApplication(t, ctx, base, owner, "files")
+	waitStagePlacement(t, backend)
+	const fileSkill = `name: inspect-files
+description: Read a multipart file twice
+executor: milestone-host:inspect-files
+input_schema:
+  type: object
+  properties:
+    documents:
+      type: [array, 'null']
+      items:
+        type: object
+        properties:
+          attachment:
+            type: string
+            x-loomspan-attachment: {media_type: file, allowed_content_types: [application/octet-stream]}
+`
+	sample := authoredStageSample(t, namespace, stageEntry{"loomspan/skills/inspect-files.yaml", fileSkill})
+	revision := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), owner, bytes.NewReader(sample))).revision(t, "completed")
+	if !revision.Validation.EngineReport.Valid {
+		t.Fatalf("Java did not accept the fixture skill: %+v", revision.Validation.EngineReport)
+	}
+	publicationCall(ctx, http.MethodPost, base, namespace, owner, revision.RevisionID).receipt(t, 200, publicationSucceeded)
+	eventually(t, "eligible real Java multipart target", func() bool { _, ok := backend.InvokeTarget(namespace); return ok })
+	const filename = "résumé.bin"
+	const contentType = "application/octet-stream"
+	payload := bytes.Repeat([]byte{0x42}, 1_000_001)
+	invoke := func(input, path string) publishHTTPResult {
+		metadata := fmt.Sprintf(`{"skill":"inspect-files","input":%s,"files":[{"part":"part-01","path":%q}]}`, input, path)
+		media, body := restInvokeMultipart(t, metadata, []applicationclient.InvokeFile{
+			{Filename: filename, ContentType: contentType, Data: payload},
+		})
+		return invokeHTTPBody(ctx, base, namespace, owner, media, body)
+	}
+	success := invoke("{}", "/documents/0/attachment")
+	success.want(t, 200)
+	var reply struct{ Result, SessionID string }
+	hash := sha256.Sum256(payload)
+	if err := json.Unmarshal(success.body, &reply); err != nil || reply.SessionID == "" ||
+		reply.Result != fmt.Sprintf("%s|1000001|%x|1000001|%x", filename, hash, hash) {
+		t.Fatalf("real Java resource content did not match the original: %s, %v", success.body, err)
+	}
+	for _, tc := range []struct{ input, path, message string }{
+		{`{"documents":42}`, "/documents/0/attachment", "requires an object or array parent"},
+		{`{"documents":[{"attachment":null}]}`, "/documents/0/attachment", "overwrites supplied input"},
+		{`{"documents":[{"attachment":"supplied"}]}`, "/documents/0/attachment", "overwrites supplied input"},
+		{"{}", "/documents/1/attachment", "leaves an array gap"},
+	} {
+		failure := invoke(tc.input, tc.path)
+		failure.want(t, 400, tc.message)
+		if bytes.Contains(failure.body, []byte("sessionId")) {
+			t.Fatalf("Java started a session for an invalid file mapping: %s", failure.body)
+		}
+	}
+	evidence, err := os.ReadFile(filepath.Join(logDir, "java.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(evidence, []byte("MILESTONE_INVOKE_STARTED ")) != 5 ||
+		bytes.Count(evidence, []byte("MILESTONE_FILE_EXECUTED ")) != 1 {
+		t.Fatal("A shape rejection started a skill or caused another dispatch")
+	}
+	var multipartEvidence []json.RawMessage
+	for _, line := range bytes.Split(evidence, []byte("\n")) {
+		raw, ok := bytes.CutPrefix(line, []byte("MILESTONE_INVOKE_RESULT "))
+		if !ok {
+			continue
+		}
+		multipartEvidence = append(multipartEvidence, json.RawMessage(raw))
+		var record struct {
+			Status         int
+			MultipartFiles []struct {
+				Filename, ContentType string
+				ByteCount             int
+			}
+		}
+		if json.Unmarshal(raw, &record) == nil && record.Status == 200 &&
+			len(record.MultipartFiles) == 1 && record.MultipartFiles[0].Filename == filename &&
+			record.MultipartFiles[0].ContentType == contentType && record.MultipartFiles[0].ByteCount == len(payload) {
+			t.Log("Java recorded the original filename, content type and byte count at its authenticated multipart ingress")
+			return
+		}
+	}
+	t.Fatalf("Real Java ingress did not record original file headers and bytes: %s", multipartEvidence)
 }

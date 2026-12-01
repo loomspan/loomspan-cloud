@@ -109,7 +109,8 @@ func TestInvokeWire(t *testing.T) {
 		want  InvokeResult
 	}{
 		{"success", reply{200, `{"result":"  {\"é\":1}\n","sessionId":" ID ","executionView":{},"debug":"x","diagnosis":{}}`, "application/json", false, false},
-			InvokeResult{Disposition: InvokeCompleted, Status: 200, Result: str("  {\"é\":1}\n"), SessionID: str(" ID ")}},
+			InvokeResult{Disposition: InvokeCompleted, Status: 200, Result: str("  {\"é\":1}\n"), SessionID: str(" ID "),
+				ExecutionView: json.RawMessage(`{}`), Debug: json.RawMessage(`"x"`), Diagnosis: json.RawMessage(`{}`)}},
 		{"empty result", reply{200, `{"result":"","sessionId":"ID"}`, "application/json", false, false},
 			InvokeResult{Disposition: InvokeCompleted, Status: 200, Result: str(""), SessionID: str("ID")}},
 		{"started failure", reply{500, `{"message":"  Échec  ","sessionId":"ID","issues":[]}`, "application/json", false, false},

@@ -175,7 +175,7 @@ class PublicationControllerTest {
             assertFailure(request(operation, "{\"namespace\":\"milestone\"," + metadata.substring(1)), 400, "Duplicate Object property");
             assertFailure(request(operation, metadata + " {}"), 400, "Trailing token");
             assertFailure(send(operation, List.of(metadataPart, part("pack", "application/zip",
-                    new byte[PublicationZipAdapter.MAX_ZIP_BYTES + 1]))), 413, "upload size");
+                    new byte[PublicationZipAdapter.MAX_ZIP_BYTES + 1]))), 413, "Publication ZIP exceeds 1000000 bytes");
             assertFailure(sendRequest(operation, "application/json", HttpRequest.BodyPublishers.ofString(metadata)),
                     415, "application/json");
         }

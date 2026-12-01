@@ -66,6 +66,8 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("PUT "+tracePolicyPath, backend.setApplicationTracePolicy)
 	backend.api.routes.HandleFunc("PUT "+missionTimeoutPath, backend.setApplicationMissionTimeout)
 	backend.api.routes.HandleFunc("PUT "+requestsSettingsPath, backend.setApplicationRequests)
+	backend.api.routes.HandleFunc("GET "+executionViewsPath, backend.getApplicationExecutionViews)
+	backend.api.routes.HandleFunc("PUT "+executionViewsPath, backend.setApplicationExecutionViews)
 	backend.api.routes.HandleFunc("GET "+protectedResourcePath, backend.protectedResource)
 	backend.api.routes.HandleFunc("GET "+mcpMetadataPath, backend.protectedResource)
 	backend.api.routes.Handle(mcpPath, backend.newFullCloudMCP())

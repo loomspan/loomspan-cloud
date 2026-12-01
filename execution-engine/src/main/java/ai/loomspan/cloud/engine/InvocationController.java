@@ -1,8 +1,12 @@
 package ai.loomspan.cloud.engine;
 
 import ai.loomspan.api.SkillException;
+import ai.loomspan.api.SkillExecutionView;
 import ai.loomspan.api.SkillInputValidationException;
+import ai.loomspan.api.SkillReloader;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.Part;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,35 +21,54 @@ import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
 final class InvocationController {
     static final String PATH = "/internal/v1/invoke";
+    private static final System.Logger LOG = System.getLogger(InvocationController.class.getName());
     private static final TypeReference<Map<String, Object>> INPUT = new TypeReference<>() {};
 
     private final InvocationService service;
     private final JsonMapper mapper;
     private final ObjectReader reader;
+    private final SkillReloader reloader;
 
-    InvocationController(InvocationService service, JsonMapper mapper) {
+    InvocationController(InvocationService service, JsonMapper mapper, SkillReloader reloader) {
         this.service = service;
         this.mapper = mapper;
+        this.reloader = reloader;
         this.reader = mapper.reader().with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     @PostMapping(path = PATH, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<Map<String, Object>> invoke(HttpServletRequest request) throws IOException {
-        JsonNode root;
-        try (var stream = request.getInputStream()) {
-            root = reader.readTree(stream);
+    ResponseEntity<Map<String, Object>> invokeJson(HttpServletRequest request) throws IOException {
+        return invoke(readRoot(request.getInputStream()), List.of());
+    }
+
+    @PostMapping(path = PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Map<String, Object>> invokeMultipart(HttpServletRequest request) throws IOException, ServletException {
+        var parts = request.getParts();
+        var metadata = InvocationMultipartInput.requestPart(parts);
+        return invoke(readRoot(metadata.getInputStream()), parts);
+    }
+
+    private JsonNode readRoot(InputStream stream) throws IOException {
+        try (stream) {
+            return reader.readTree(stream);
         }
+    }
+
+    private ResponseEntity<Map<String, Object>> invoke(JsonNode root, Collection<Part> parts) throws IOException {
         requireObject(root, "request");
         JsonNode mode = root.get("executionView");
         boolean includeView = mode != null;
@@ -68,6 +91,7 @@ final class InvocationController {
             String namespace = requireText(root.get("namespace"), "namespace");
             String skill = requireText(root.get("skill"), "skill");
             var input = mapper.convertValue(requireObject(root.get("input"), "input"), INPUT);
+            InvocationMultipartInput.apply(parts, root.get("files"), input, namespace, skill, reloader, mapper);
             var result = service.invoke(namespace, skill, input, new InvocationService.Caller(issuer, subject, roles),
                     includeView);
             var details = new LinkedHashMap<String, Object>();
@@ -80,7 +104,7 @@ final class InvocationController {
                 status = invocationFailureStatus(result.failure());
             }
             if (includeView) {
-                details.put("executionView", result.view());
+                details.put("executionView", serializeView(result.view()));
             }
             if (result.sessionId() != null && !result.sessionId().isBlank()) {
                 details.put("sessionId", result.sessionId());
@@ -95,14 +119,26 @@ final class InvocationController {
         }
     }
 
-    private static JsonNode requireObject(JsonNode value, String path) {
+    private JsonNode serializeView(SkillExecutionView view) {
+        if (view == null) {
+            return null;
+        }
+        try {
+            return mapper.valueToTree(view);
+        } catch (RuntimeException failure) {
+            LOG.log(System.Logger.Level.WARNING, "Could not serialize the optional execution view", failure);
+            return null;
+        }
+    }
+
+    static JsonNode requireObject(JsonNode value, String path) {
         if (value == null || !value.isObject()) {
             throw new IllegalArgumentException(path + " must be an object");
         }
         return value;
     }
 
-    private static String requireText(JsonNode value, String path) {
+    static String requireText(JsonNode value, String path) {
         if (value == null || !value.isString() || value.stringValue().isBlank()) {
             throw new IllegalArgumentException(path + " must be a nonblank string");
         }

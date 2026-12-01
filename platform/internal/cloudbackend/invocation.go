@@ -1,7 +1,6 @@
 package cloudbackend
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,23 +8,10 @@ import (
 	"net/http"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 )
-
-type invocationRejection struct {
-	status  int
-	reason  string
-	message string
-}
-
-type invocationInput struct {
-	Skill  string          `json:"skill"`
-	Input  json.RawMessage `json:"input"`
-	Caller json.RawMessage `json:"caller"`
-}
 
 type invocationPrincipal struct {
 	engineCaller  applicationclient.InvokeCaller
@@ -36,7 +22,7 @@ const errInvalidInvocation = invalidApplicationInput("Send one JSON object with 
 const errInvalidInvocationAssertions = invalidApplicationInput("Supply a nonblank caller.subject and a caller.roles array of nonblank strings.")
 
 func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
-	read operationInput[invocationInput],
+	read operationInput[invocationBody],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	access, err := state.Applications.requireAccess(ctx, caller, namespace, CallerPermission, true)
 	if err != nil {
@@ -49,7 +35,7 @@ func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller 
 }
 
 func (backend *Backend) invokeIntegration(ctx context.Context, state *RuntimeState, namespace, token string,
-	read operationInput[invocationInput],
+	read operationInput[invocationBody],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	admitted, err := state.Applications.admitIntegration(ctx, namespace, token)
 	if err != nil {
@@ -59,7 +45,7 @@ func (backend *Backend) invokeIntegration(ctx context.Context, state *RuntimeSta
 }
 
 func (backend *Backend) invokeAdmitted(ctx context.Context, state *RuntimeState, app Application, principal invocationPrincipal,
-	read operationInput[invocationInput],
+	read operationInput[invocationBody],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	switch {
 	case app.State == ApplicationDeleting:
@@ -67,14 +53,13 @@ func (backend *Backend) invokeAdmitted(ctx context.Context, state *RuntimeState,
 	case !app.RequestsEnabled:
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "requests_disabled", "Requests are disabled for this application."}, nil
 	}
-	input, err := read()
+	body, err := read()
 	if err != nil {
 		return applicationclient.InvokeResult{}, nil, err
 	}
-	object := bytes.TrimSpace(input.Input)
-	if strings.TrimSpace(input.Skill) == "" || !utf8.ValidString(input.Skill) ||
-		len(object) == 0 || object[0] != '{' || !utf8.Valid(object) || !json.Valid(object) {
-		return applicationclient.InvokeResult{}, nil, errInvalidInvocation
+	input, err := readInvocationBody(body)
+	if err != nil {
+		return applicationclient.InvokeResult{}, nil, err
 	}
 	if principal.integrationID != "" {
 		principal.engineCaller, err = integrationInvocationCaller(principal.integrationID, input.Caller)
@@ -133,11 +118,26 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 	if !ok {
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "no_eligible_engine", "No eligible engine is available."}, nil
 	}
-	result := target.Client.Invoke(ctx, applicationclient.InvokeRequest{
+	request := applicationclient.InvokeRequest{
 		Namespace: app.Namespace,
 		Skill:     input.Skill,
 		Input:     input.Input,
 		Caller:    principal.engineCaller,
-	}, state.Startup.MissionTimeout.EngineInvokeBudget())
+		Files:     input.Files,
+	}
+	if app.ExecutionViewsEnabled {
+		request.ExecutionView = "always"
+	}
+	result := target.Client.Invoke(ctx, request, state.Startup.MissionTimeout.EngineInvokeBudget())
+	if !app.ExecutionViewsEnabled {
+		result.ExecutionView, result.Debug, result.Diagnosis = nil, nil, nil
+	} else if result.Disposition == applicationclient.InvokeCompleted || result.Disposition == applicationclient.InvokeRejected {
+		if result.ExecutionView == nil {
+			result.ExecutionView = json.RawMessage("null")
+		}
+		if result.Status < 400 {
+			result.Debug, result.Diagnosis = nil, nil
+		}
+	}
 	return result, nil, nil
 }

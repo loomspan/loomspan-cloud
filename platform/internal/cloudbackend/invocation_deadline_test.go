@@ -13,7 +13,77 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
+
+type invocationDeadlineStore struct {
+	applicationStore
+	deadline chan time.Time
+}
+
+func (store invocationDeadlineStore) findAccessible(ctx context.Context, email, app string, skills bool) (applicationAccess, error) {
+	deadline, _ := ctx.Deadline()
+	store.deadline <- deadline
+	return store.applicationStore.findAccessible(ctx, email, app, skills)
+}
+
+func TestInvokeMCPDeadlineAccountsForHTTPArrival(t *testing.T) {
+	const namespace = "u1-sales"
+	backend := New()
+	issuer := newRESTIssuer(t)
+	store := invocationDeadlineStore{
+		applicationStore: &applicationSpy{app: Application{Namespace: namespace, State: ApplicationActive}},
+		deadline:         make(chan time.Time, 1),
+	}
+	state := routeRuntime(backend, issuer, store)
+	state.setPublicOrigin("https://cloud.example.test")
+	state.Startup.MissionTimeout = cloudconfig.DefaultMissionTimeoutPolicy()
+	publicBudget := state.Startup.MissionTimeout.PublicInvokeBudget()
+	if got := backend.responseBudget(httptest.NewRequest(http.MethodPost, mcpPath, nil)); got != publishBudget {
+		t.Fatalf("MCP POST transport budget = %s", got)
+	}
+	state.Startup.MissionTimeout.Maximum = 200 * time.Second
+	if got := backend.responseBudget(httptest.NewRequest(http.MethodPost, mcpPath, nil)); got != 230*time.Second {
+		t.Fatalf("MCP POST transport budget did not grow with Invoke: %s", got)
+	}
+	state.Startup.MissionTimeout = cloudconfig.DefaultMissionTimeoutPolicy()
+
+	want := make(chan time.Time, 8)
+	serve := backend.servingHandler()
+	httpServer := httptest.NewServer(backend.applyHTTPPolicy(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		// Simulate time already spent receiving and validating a tool call.
+		// Only a small fraction of the Invoke budget remains at SDK dispatch.
+		if request.Method == http.MethodPost && request.URL.Path == mcpPath {
+			deadline := time.Now().Add(time.Second)
+			want <- deadline
+			request = request.WithContext(context.WithValue(request.Context(), httpArrivalTimeKey{}, deadline.Add(-publicBudget)))
+		}
+		serve.ServeHTTP(writer, request)
+	})))
+	t.Cleanup(httpServer.Close)
+	claims := issuer.claims(testissuer.OwnerEmail)
+	claims["aud"] = state.mcpResource
+	session := cloudMCPSession(t, httpServer.URL, signREST(t, issuer.key, claims))
+	// Ignore initialization/initialized requests before the Invoke itself.
+	for len(want) != 0 {
+		<-want
+	}
+	result, err := session.CallResult(t.Context(), "invoke_skill", cloudInvokeInput{
+		cloudApplicationInput: cloudApplicationInput{namespace}, Skill: "echo", Arguments: json.RawMessage("{}"),
+	})
+	if err != nil || !result.IsError {
+		t.Fatalf("disabled MCP Invoke = %+v, %v", result, err)
+	}
+	select {
+	case got := <-store.deadline:
+		if expected := <-want; !got.Equal(expected) {
+			t.Fatalf("shared invocation deadline = %v, want HTTP-arrival-based %v", got, expected)
+		}
+	default:
+		t.Fatal("authenticated Invoke did not pass a deadline to the shared admission")
+	}
+}
 
 func TestInvokeBudgetsForHeadersAndBody(t *testing.T) {
 	for _, tc := range []struct {

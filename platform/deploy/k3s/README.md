@@ -40,10 +40,12 @@ The build exports the locked source, builds its pinned JSLT and starter in an is
 
 ## Cloud sign-in and companion OAuth
 
-The Full Cloud `POST /mcp` route allows 210 seconds for reading and writing
-each call. Preserve that budget through upstream proxies for Publish and
-Restart. Admit the 2 MiB HTTP request envelope so a standard base64-encoded
-1,000,000-byte ZIP and its JSON framing can reach the shared staging operation.
+The shared `POST /mcp` route uses the larger of the public Invoke budget and
+the 210s publication budget. Each Invoke tool call keeps its own public
+Invoke deadline measured from HTTP request arrival. Allow the Full Cloud
+32 MiB encoded MCP envelope at each ingress hop. Invoke measures the JSON
+body or complete decoded multipart body against the shared 20 MiB limit,
+and accepts up to 25 uploaded files including empty files.
 
 Set `startup.issuer` to the exact HTTPS JWT issuer, typically
 `https://<project-or-issuer-host>/auth/v1`. Set
@@ -384,10 +386,12 @@ Inspect the admitted route with `kubectl --context $cloudTestContext -n loomspan
 ```powershell
 $installedIngress = kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o json | ConvertFrom-Json
 $probeInvokeBudget = ($installedIngress.spec.routes | Where-Object priority -EQ 200).respondingTimeouts.readTimeout
+$probeMCPBudget = ($installedIngress.spec.routes | Where-Object priority -EQ 250).respondingTimeouts.readTimeout
 $probeRoute = (Get-Content -Raw ./deploy/k3s/manifests/ingress.yaml).
     Replace('__HOSTNAME__', $probeHostname).
     Replace('__INGRESS_TLS__', $probeIngressTlsSecret).
     Replace('__PUBLIC_BUDGET__', $probeInvokeBudget).
+    Replace('__MCP_BUDGET__', $probeMCPBudget).
     Replace('loomspan-invoke-__PUBLIC_NANOS__', 'loomspan-http-probe').
     Replace('name: loomspan-cloud', 'name: loomspan-http-probe')
 $probeRoute | kubectl --context $cloudTestContext apply -f -

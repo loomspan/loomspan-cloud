@@ -144,7 +144,7 @@ final class InvocationTestEngine implements AutoCloseable {
         }
     }
 
-    private HttpRequest request(String path, String mediaType, HttpRequest.BodyPublisher body) {
+    HttpRequest request(String path, String mediaType, HttpRequest.BodyPublisher body) {
         return HttpRequest.newBuilder(URI.create(host + "/internal/v1/" + path))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", mediaType)

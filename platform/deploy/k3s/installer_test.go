@@ -463,6 +463,8 @@ func TestInstallerMissionTimeoutRollout(t *testing.T) {
 			"55000000000", "55s", "", "", "", []string{"execution-engine", "loomspan-cloud"}},
 		{"unchanged", `{"default":"20s","maximum":"25s","engine":"40s","public":"55s","publicNanoseconds":"55000000000"}`,
 			"55000000000", "55s", "", "", "", nil},
+		{"invoke exceeds publication budget", `{"default":"20s","maximum":"200s","engine":"215s","public":"230s","publicNanoseconds":"230000000000"}`,
+			"230000000000", "230s", "55000000000", "", "", []string{"execution-engine", "loomspan-cloud"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := test.fixture(t)
@@ -521,9 +523,14 @@ func TestInstallerMissionTimeoutRollout(t *testing.T) {
 							dryRun = i
 						} else {
 							ingress = i
+							mcpBudget := "210s"
+							if tc.name == "invoke exceeds publication budget" {
+								mcpBudget = tc.public
+							}
 							for matcher, budget := range map[string]string{
-								"Host(`cloud.fixture.invalid`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)": tc.public,
-								"Host(`cloud.fixture.invalid`) && Method(`POST`) && Path(`/mcp`)":                                            "210s",
+								"Host(`cloud.fixture.invalid`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/(publish|restart)$`)": "210s",
+								"Host(`cloud.fixture.invalid`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)":            tc.public,
+								"Host(`cloud.fixture.invalid`) && Method(`POST`) && Path(`/mcp`)":                                                       mcpBudget,
 							} {
 								routes := child(obj, "spec")["routes"].([]any)
 								index := slices.IndexFunc(routes, func(value any) bool { return value.(map[string]any)["match"] == matcher })
@@ -691,7 +698,7 @@ func assertIngressManifest(t *testing.T, obj document) {
 		timeouts := child(route, "respondingTimeouts")
 		serviceName := "loomspan-cloud"
 		var nativeLB any
-		if want.priority == 200 {
+		if want.priority == 200 || want.priority == 250 {
 			serviceName, nativeLB = "loomspan-invoke-150000000000", true
 		}
 		if route["match"] != "Host(`cloud.fixture.invalid`) && "+want.rule || route["priority"] != want.priority ||

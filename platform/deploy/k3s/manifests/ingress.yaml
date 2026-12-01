@@ -18,10 +18,10 @@ spec:
       match: 'Host(`__HOSTNAME__`) && Method(`POST`) && Path(`/mcp`)'
       priority: 250
       respondingTimeouts:
-        readTimeout: 210s
-        writeTimeout: 210s
+        readTimeout: __MCP_BUDGET__
+        writeTimeout: __MCP_BUDGET__
       services:
-        - {name: loomspan-cloud, port: 8080}
+        - {name: loomspan-invoke-__PUBLIC_NANOS__, port: 8080, nativeLB: true}
     - kind: Rule
       match: 'Host(`__HOSTNAME__`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)'
       priority: 200

@@ -418,11 +418,13 @@ reloadable: {{}}
 
     def deploy_product(self):
         policy = self.inspect_mission_config()
+        mcp_budget = policy["public"] if int(policy["publicNanoseconds"]) > 210_000_000_000 else "210s"
         invoke_service = (MANIFESTS / "invoke-service.yaml").read_text(encoding="utf-8")
         ingress = (MANIFESTS / "ingress.yaml").read_text(encoding="utf-8")
         self.apply(invoke_service.replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]))
         self.apply(ingress.replace("__HOSTNAME__", HOST).replace("__INGRESS_TLS__", "phase1-ingress")
                    .replace("__PUBLIC_BUDGET__", policy["public"])
+                   .replace("__MCP_BUDGET__", mcp_budget)
                    .replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]))
         backend = (MANIFESTS / "backend.yaml").read_text(encoding="utf-8")
         backend = (backend.replace("__IMAGE__", self.cloud_image).replace("__POSTGRES_SECRET__", "phase1-postgres")

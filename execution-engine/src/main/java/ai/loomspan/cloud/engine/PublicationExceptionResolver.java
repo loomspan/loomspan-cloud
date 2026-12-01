@@ -33,6 +33,8 @@ final class PublicationExceptionResolver implements HandlerExceptionResolver {
         HttpStatus status = HttpStatus.INTERNAL_SERVER_ERROR;
         if (failure instanceof ErrorResponse webFailure) {
             response.setStatus(webFailure.getStatusCode().value());
+        } else if (failure instanceof PublicationZipAdapter.ZipSizeExceeded) {
+            response.setStatus(HttpStatus.CONTENT_TOO_LARGE.value());
         } else {
             if (failure instanceof IllegalArgumentException || failure instanceof JacksonException
                     || failure instanceof MultipartException || failure instanceof SkillReloadException) {
