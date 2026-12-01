@@ -48,6 +48,7 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("POST "+applicationIntegrationKeysPath, backend.issueApplicationIntegrationKey)
 	backend.api.routes.HandleFunc("DELETE "+applicationIntegrationKeyPath, backend.revokeApplicationIntegrationKey)
 	backend.api.routes.HandleFunc("POST "+stageApplicationPath, backend.stageApplication)
+	backend.api.routes.HandleFunc("POST "+promotionApplicationPath, backend.promotePublication)
 	backend.api.routes.HandleFunc("POST "+validateApplicationPath, backend.validateApplication)
 	backend.api.routes.HandleFunc("POST "+publishApplicationPath, backend.publishApplication)
 	backend.api.routes.HandleFunc("POST "+restartApplicationPath, backend.restartApplication)

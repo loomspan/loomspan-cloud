@@ -30,6 +30,7 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		"issue_integration_key": "applicationId integrationId", "revoke_integration_key": "applicationId integrationId keyId",
 		"upload_pack": "applicationId zipBase64", "list_packs": "applicationId includeValidation?",
 		"download_pack": "applicationId stagedRevisionId? publicationVersion?", "validate_pack": "applicationId stagedRevisionId",
+		"promote_pack":          "sourceApplicationId destinationApplicationId publicationVersion",
 		"publish_pack": "applicationId selectedRevisionId currentStagedRevisionId?", "restart_application": "applicationId",
 		"get_operation_request": "applicationId requestId", "get_latest_operation": "applicationId", "get_application_status": "applicationId",
 		"list_variables": "applicationId", "set_variable": "applicationId name value", "remove_variable": "applicationId name",

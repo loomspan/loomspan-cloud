@@ -72,6 +72,10 @@ func (backend *Backend) stageApplication(writer http.ResponseWriter, request *ht
 		}
 		return data, nil
 	})
+	writeStageResponse(writer, request, state, result, err)
+}
+
+func writeStageResponse(writer http.ResponseWriter, request *http.Request, state *RuntimeState, result stageResult, err error) {
 	var preflight *publicationpack.PreflightError
 	switch {
 	case err == nil:

@@ -12,7 +12,11 @@ import (
 
 type retainedPackOperations struct {
 	db    *sql.DB
-	packs packStore
+	packs retainedPackReader
+}
+
+type retainedPackReader interface {
+	read(namespace string, digest [sha256.Size]byte) ([]byte, error)
 }
 
 type retainedPackHistory struct {

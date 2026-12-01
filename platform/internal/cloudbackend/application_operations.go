@@ -37,6 +37,45 @@ func (state *RuntimeState) Stage(ctx context.Context, caller cloudauth.Caller, n
 	return state.staging.stage(ctx, app, caller, data)
 }
 
+type promotionSelection struct {
+	SourceApplicationID string `json:"sourceApplicationId"`
+	PublicationVersion  string `json:"publicationVersion"`
+}
+
+type promotionSourceError struct{ error }
+
+func (err promotionSourceError) Unwrap() error { return err.error }
+
+func (state *RuntimeState) Promote(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[promotionSelection]) (stageResult, error) {
+	destination, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
+		return stageResult{}, err
+	}
+	selection, err := read()
+	if err != nil {
+		return stageResult{}, err
+	}
+	if strings.TrimSpace(selection.SourceApplicationID) == "" || strings.TrimSpace(selection.PublicationVersion) == "" {
+		return stageResult{}, invalidApplicationInput("Supply a nonblank sourceApplicationId and publicationVersion.")
+	}
+	source := destination
+	if selection.SourceApplicationID != destination.Namespace {
+		source, err = state.Applications.RequireApplication(ctx, caller, selection.SourceApplicationID, ManagerPermission)
+		if err != nil {
+			return stageResult{}, err
+		}
+	}
+	pack, err := state.packHistory.download(ctx, source, packSelector{kind: publishedPackSelector, id: selection.PublicationVersion})
+	if err != nil {
+		return stageResult{}, promotionSourceError{err}
+	}
+	data, err := publicationpack.RewriteNamespace(source.Namespace, destination.Namespace, pack.data)
+	if err != nil {
+		return stageResult{}, err
+	}
+	return state.staging.stage(ctx, destination, caller, data)
+}
+
 func (state *RuntimeState) Validate(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) (stageResult, error) {
 	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {

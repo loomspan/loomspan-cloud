@@ -44,13 +44,9 @@ func checkCompanion(namespace string, authored []byte) error {
 	if len(authored) == 0 {
 		return invalid(source, "required companion instructions are missing or empty")
 	}
-	normalized := bytes.ReplaceAll(authored, []byte("\r\n"), []byte("\n"))
-	if !utf8.Valid(normalized) || !bytes.HasPrefix(normalized, []byte("---\n")) {
-		return invalid(source, "expected UTF-8 Markdown beginning with YAML frontmatter")
-	}
-	frontmatter, body, found := bytes.Cut(normalized[4:], []byte("\n---\n"))
-	if !found {
-		return invalid(source, "expected closed YAML frontmatter and an instructions body")
+	_, frontmatter, _, body, err := splitCompanionFrontmatter(authored)
+	if err != nil {
+		return err
 	}
 	if blank(string(body)) {
 		return invalid(source, "instructions body must be nonblank")
@@ -98,6 +94,26 @@ func checkCompanion(namespace string, authored []byte) error {
 		}
 	}
 	return nil
+}
+
+// splitCompanionFrontmatter retains the exact delimiter lines and body.
+func splitCompanionFrontmatter(authored []byte) (opening, frontmatter, closing, body []byte, err error) {
+	line, rest, found := bytes.Cut(authored, []byte("\n"))
+	if !utf8.Valid(authored) || !found || !bytes.Equal(bytes.TrimSuffix(line, []byte("\r")), []byte("---")) {
+		return nil, nil, nil, nil, invalid("SKILL.md", "expected UTF-8 Markdown beginning with YAML frontmatter")
+	}
+	start := len(line) + 1
+	for offset := start; found; offset += len(line) + 1 {
+		line, rest, found = bytes.Cut(rest, []byte("\n"))
+		if found && offset > start && bytes.Equal(bytes.TrimSuffix(line, []byte("\r")), []byte("---")) {
+			separator := offset - 1
+			if separator > start && authored[separator-1] == '\r' {
+				separator--
+			}
+			return authored[:start], authored[start:separator], authored[separator : offset+len(line)+1], rest, nil
+		}
+	}
+	return nil, nil, nil, nil, invalid("SKILL.md", "expected closed YAML frontmatter and an instructions body")
 }
 
 func stringMap(root *yaml.Node) bool {

@@ -87,6 +87,7 @@ func (backend *Backend) servingHandler() http.Handler {
 			case mcpPath, "GET " + mcpMetadataPath, "GET " + protectedResourcePath,
 				"GET " + webhost.ProfilePath, "GET " + browserSessionPath,
 				"POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
+				"POST " + promotionApplicationPath,
 				"GET " + createApplicationPath, "GET " + applicationMembersPath, "PUT " + applicationMembersPath, "DELETE " + applicationMembersPath,
 				"GET " + applicationSkillRolesPath, "PUT " + applicationSkillRolesPath, "DELETE " + applicationSkillRolesPath,
 				"GET " + applicationSkillRoleGrantsPath, "PUT " + applicationSkillRoleGrantsPath, "DELETE " + applicationSkillRoleGrantsPath,
