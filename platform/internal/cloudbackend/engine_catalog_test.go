@@ -37,15 +37,16 @@ type catalogTestPeer struct {
 	wire      []byte
 	tls       stageFixtureTLS
 	address   string
+	invoke    http.HandlerFunc
 }
 
-func newCatalogTestPeer(t *testing.T) *catalogTestPeer {
+func newCatalogTestPeer(t *testing.T, invoke http.HandlerFunc) *catalogTestPeer {
 	t.Helper()
 	content, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "application-rest", "namespace-catalog.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer := &catalogTestPeer{wire: content, tls: makeStageTLS(t)}
+	peer := &catalogTestPeer{wire: content, tls: makeStageTLS(t), invoke: invoke}
 	peer.state.Store(&catalogPeerState{instance: jvmOne})
 	peer.address = peer.tls.peer(t, peer.handle)
 	return peer
@@ -65,6 +66,13 @@ func (peer *catalogTestPeer) handle(w http.ResponseWriter, r *http.Request) {
 		defer r.MultipartForm.RemoveAll()
 		peer.publish(metadata.Namespace, jvmOne, metadata.PublicationVersion, fmt.Sprintf("generation-%d", peer.publishes.Add(1)))
 		w.WriteHeader(http.StatusNoContent)
+		return
+	case "/internal/v1/invoke":
+		if peer.invoke == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		peer.invoke(w, r)
 		return
 	}
 	if r.Header.Get(applicationclient.APIKeyHeader) != stageKey {
@@ -133,7 +141,19 @@ func (peer *catalogTestPeer) connect(t *testing.T, backend *Backend) stagePodSou
 	t.Helper()
 	backend.proxy.expectedVersion = "1.0.0-beta.10-SNAPSHOT"
 	source := controlledStagePodSource()
-	setStageObserver(backend, peer.tls.client(t, peer.address, backend.proxy.expectedVersion), source.run)
+	run := source.run
+	if peer.invoke != nil {
+		run = func(ctx context.Context, logger *slog.Logger, update podUpdate) {
+			source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, deleted ...EnginePod) {
+				for uid, pod := range pods {
+					pod.Ready = true
+					pods[uid] = pod
+				}
+				update(pods, synchronized, deleted...)
+			})
+		}
+	}
+	setStageObserver(backend, peer.tls.client(t, peer.address, backend.proxy.expectedVersion), run)
 	backend.proxy.observer.wait = waitFor
 	return source
 }
@@ -179,7 +199,7 @@ func savedCatalogBytes(t *testing.T, store catalogStore, namespace string) []byt
 }
 
 func TestEngineCatalogReuseAndGenerationChange(t *testing.T) {
-	peer, backend := newCatalogTestPeer(t), New()
+	peer, backend := newCatalogTestPeer(t, nil), New()
 	peer.publish("sales", jvmOne, "P1", "generation-A")
 	source := connectCatalogPeer(t, peer, backend)
 	store := catalogStore{root: t.TempDir()}
@@ -227,7 +247,7 @@ func TestEngineCatalogReuseAndGenerationChange(t *testing.T) {
 func TestEngineCatalogRejectsStaleRefresh(t *testing.T) {
 	for _, scenario := range []string{"newer read", "unobserved cutover", "session replacement"} {
 		t.Run(scenario, func(t *testing.T) {
-			peer, backend := newCatalogTestPeer(t), New()
+			peer, backend := newCatalogTestPeer(t, nil), New()
 			peer.publish("sales", jvmOne, "P1", "generation-old")
 			source := connectCatalogPeer(t, peer, backend)
 			store := catalogStore{root: t.TempDir()}

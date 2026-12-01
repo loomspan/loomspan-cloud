@@ -47,17 +47,26 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 	for _, tool := range tools {
 		spec, exists := want[tool.Name]
 		if !exists {
-			t.Fatalf("unexpected Full Cloud tool %s", tool.Name)
+			t.Fatalf("unexpected or duplicate Full Cloud tool %s", tool.Name)
+		}
+		delete(want, tool.Name)
+		type schemaProperty struct {
+			Type      json.RawMessage `json:"type"`
+			Enum      []string        `json:"enum"`
+			Default   json.RawMessage `json:"default"`
+			MinLength *int            `json:"minLength"`
+			Items     *struct {
+				Type                 string                    `json:"type"`
+				Properties           map[string]schemaProperty `json:"properties"`
+				Required             []string                  `json:"required"`
+				AdditionalProperties json.RawMessage           `json:"additionalProperties"`
+			} `json:"items"`
 		}
 		var schema struct {
-			Type       string `json:"type"`
-			Properties map[string]struct {
-				Type    json.RawMessage `json:"type"`
-				Enum    []string        `json:"enum"`
-				Default json.RawMessage `json:"default"`
-			} `json:"properties"`
-			Required             []string        `json:"required"`
-			AdditionalProperties json.RawMessage `json:"additionalProperties"`
+			Type                 string                    `json:"type"`
+			Properties           map[string]schemaProperty `json:"properties"`
+			Required             []string                  `json:"required"`
+			AdditionalProperties json.RawMessage           `json:"additionalProperties"`
 			OneOf                []struct {
 				Required []string `json:"required"`
 			} `json:"oneOf"`
@@ -68,8 +77,12 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		if schema.Type != "object" || string(schema.AdditionalProperties) != "false" || len(schema.Properties) != len(strings.Fields(spec)) {
 			t.Fatalf("%s schema = %s", tool.Name, tool.InputSchema)
 		}
+		requiredCount := 0
 		for _, field := range strings.Fields(spec) {
 			key, optional := strings.CutSuffix(field, "?")
+			if !optional {
+				requiredCount++
+			}
 			wantType := `"string"`
 			switch key {
 			case "includeValidation", "requestsEnabled", "executionViewsEnabled":
@@ -85,6 +98,9 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			if string(property.Type) != wantType || slices.Contains(schema.Required, key) == optional {
 				t.Errorf("%s.%s type/required does not match %s", tool.Name, key, tool.InputSchema)
 			}
+		}
+		if len(schema.Required) != requiredCount {
+			t.Errorf("%s required field list does not match %s", tool.Name, tool.InputSchema)
 		}
 		switch tool.Name {
 		case "list_packs":
@@ -103,6 +119,29 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			if len(schema.OneOf) != 2 || !slices.Equal(schema.OneOf[0].Required, []string{"stagedRevisionId"}) || !slices.Equal(schema.OneOf[1].Required, []string{"publicationVersion"}) {
 				t.Error("download_pack must advertise exactly one selector")
 			}
+			for _, field := range []string{"stagedRevisionId", "publicationVersion"} {
+				if length := schema.Properties[field].MinLength; length == nil || *length != 1 {
+					t.Errorf("download_pack must advertise a nonempty %s", field)
+				}
+			}
+		case "publish_pack":
+			for _, field := range []string{"selectedRevisionId", "currentStagedRevisionId"} {
+				if length := schema.Properties[field].MinLength; length == nil || *length != 1 {
+					t.Errorf("publish_pack must advertise a nonempty %s when supplied", field)
+				}
+			}
+		case "invoke_skill":
+			items := schema.Properties["files"].Items
+			fields := []string{"filename", "contentType", "dataBase64", "path"}
+			if items == nil || items.Type != "object" || len(items.Properties) != len(fields) || len(items.Required) != len(fields) ||
+				string(items.AdditionalProperties) != "false" {
+				t.Fatalf("invoke_skill file element schema differs: %s", tool.InputSchema)
+			}
+			for _, field := range fields {
+				if string(items.Properties[field].Type) != `"string"` || !slices.Contains(items.Required, field) {
+					t.Errorf("invoke_skill files must require string %s", field)
+				}
+			}
 		}
 	}
 	for _, tc := range []struct{ tool, input string }{
@@ -112,6 +151,10 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		{"download_pack", `{"applicationId":"fixture","stagedRevisionId":""}`},
 		{"set_mission_timeout", `{"applicationId":"fixture"}`},
 		{"publish_pack", `{"applicationId":"fixture","selectedRevisionId":"A","currentStagedRevisionId":null}`},
+		{"publish_pack", `{"applicationId":"fixture","selectedRevisionId":"A","currentStagedRevisionId":""}`},
+		{"promote_pack", `{"sourceApplicationId":"fixture","publicationVersion":"A"}`},
+		{"invoke_skill", `{"applicationId":"fixture","skill":"model","arguments":[]}`},
+		{"invoke_skill", `{"applicationId":"fixture","skill":"model","arguments":{},"files":[{"filename":"file.txt","contentType":"text/plain","path":"/a"}]}`},
 	} {
 		result, err := session.CallResult(t.Context(), tc.tool, json.RawMessage(tc.input))
 		if err != nil || !result.IsError || !strings.Contains(result.Text, "validating") {

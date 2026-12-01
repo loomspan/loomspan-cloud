@@ -188,8 +188,9 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	received := make(chan engineCall, 24)
 	release := make(chan struct{})
 	var dispatches atomic.Int32
-	fixture := startReviewedPackFixtureWithInvoke(t, "integration_invoke", func() string {
-		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+	fixture := startReviewedPackFixtureWithStartup(t, "integration_invoke", func() string {
+		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"},` +
+			`{"namespace":"u1-wrong-key","generationId":"gen-b","publicationVersion":"version-b","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
 	}, func(writer http.ResponseWriter, request *http.Request) {
 		dispatches.Add(1)
 		var call engineCall
@@ -209,7 +210,7 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 			return
 		}
 		fmt.Fprint(writer, `{"result":"accepted","sessionId":"fixture-accepted"}`)
-	})
+	}, StartupDependencies{ApplicationLogRoot: t.TempDir()}, slog.New(slog.DiscardHandler))
 	ctx, base, owner, app := fixture.ctx, fixture.base, fixture.owner, fixture.namespace
 	other := createStageApplication(t, ctx, base, owner, "wrong-key")
 	attack := func(token, namespace, method, route, body string) publishHTTPResult {
@@ -251,14 +252,20 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	}
 	checkUse(first.ID, nil)
 	checkUse(second.ID, nil)
-	pack := stageArchive(t, app, "loomspan: {}\n")
-	revision, _, err := (postgresStagingStore{db: fixture.db, packs: packStore{fixture.root}}).accept(ctx,
-		Application{Namespace: app}, testissuer.OwnerEmail, sha256.Sum256(pack), pack)
-	if err != nil {
-		t.Fatal(err)
+	publishFixture := func(namespace, version string) string {
+		t.Helper()
+		pack := stageArchive(t, namespace, "loomspan: {}\n")
+		revision, _, err := (postgresStagingStore{db: fixture.db, packs: packStore{fixture.root}}).accept(ctx,
+			Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(pack), pack)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requestID := seedConfirmedPublication(t, fixture.db, namespace, revision.ID, version)
+		eventually(t, "eligible integration namespace", func() bool { _, ok := fixture.backend.InvokeTarget(namespace); return ok })
+		return requestID
 	}
-	requestID := seedConfirmedPublication(t, fixture.db, app, revision.ID, "version-a")
-	eventually(t, "eligible integration namespace", func() bool { _, ok := fixture.backend.InvokeTarget(app); return ok })
+	requestID := publishFixture(app, "version-a")
+	publishFixture(other, "version-b")
 	invoke := func(bearer, namespace, body string) publishHTTPResult {
 		return invokeCall(ctx, base, namespace, bearer, strings.NewReader(body))
 	}
@@ -299,13 +306,30 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	}
 	checkUse(first.ID, firstUse)
 
-	missing := invoke(owner, "u9-missing", valid)
-	for _, namespace := range []string{other, "u9-missing"} {
-		wrong := invoke(keyBearer(first), namespace, valid)
-		wrong.want(t, 404)
-		if !bytes.Equal(wrong.body, missing.body) {
-			t.Fatal("out-of-scope integration key revealed application existence")
+	history := decodeIntegrationResponse[invocationHistoryPage](t, historyREST(t, fixture, owner, nil), http.StatusOK)
+	if len(history.Entries) != 2 {
+		t.Fatalf("integration history has %d records, want 2", len(history.Entries))
+	}
+	for i, subject := range []string{"customer-42", " customer-42 "} {
+		if entry := history.Entries[i]; entry.IntegrationID != integration.ID || entry.EndUserID != subject ||
+			entry.Email != "" || entry.Interface != invocationREST || entry.RoutingDecision != invocationEngineSelected {
+			t.Fatalf("incorrect authenticated integration history: %+v", entry)
 		}
+	}
+
+	missing := invoke(owner, "u9-missing", valid)
+	for _, key := range []issuedIntegrationKey{first, second} {
+		bearer := keyBearer(key)
+		for _, namespace := range []string{other, "u9-missing"} {
+			wrong := invoke(bearer, namespace, valid)
+			wrong.want(t, http.StatusNotFound)
+			if !bytes.Equal(wrong.body, missing.body) {
+				t.Fatal("out-of-scope integration key revealed application existence")
+			}
+		}
+		attack(bearer, app, http.MethodGet, applicationDocumentationSuffix, "").want(t, http.StatusUnauthorized)
+		phaseThreeMCPToolsList(t, ctx, base, bearer).want(t, http.StatusUnauthorized)
+		attack(bearer, app, http.MethodGet, "/integrations", "").want(t, http.StatusUnauthorized)
 	}
 	wrongKey := "Bearer " + integrationKeyPrefix + strings.Repeat("A", 43)
 	fetches := fixture.issuer.fetches.Load()
@@ -324,7 +348,7 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	}
 	checkUse(first.ID, firstUse)
 	checkUse(second.ID, secondUse)
-	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests", 1)
+	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests", 2)
 	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_application_memberships", 0)
 
 	invoke(keyBearer(first), app, `{"skill":"echo","input":{}}`).want(t, 400)

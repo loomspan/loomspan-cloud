@@ -32,7 +32,7 @@ func TestInvocationDocumentationRESTRequiresSignedUser(t *testing.T) {
 }
 
 func TestInvocationDocumentationOpenAPI(t *testing.T) {
-	peer := newCatalogTestPeer(t)
+	peer := newCatalogTestPeer(t, nil)
 	peer.publish("sales", jvmOne, "P7", "generation-A")
 	catalog, err := applicationclient.DecodeNamespaceCatalog(peer.state.Load().body, "sales")
 	if err != nil {

@@ -8,7 +8,7 @@ import (
 )
 
 func TestCatalogStore(t *testing.T) {
-	peer, backend := newCatalogTestPeer(t), New()
+	peer, backend := newCatalogTestPeer(t, nil), New()
 	peer.publish("sales", jvmOne, "P1", "generation-A")
 	connectCatalogPeer(t, peer, backend)
 	store := catalogStore{root: t.TempDir()}

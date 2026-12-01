@@ -29,7 +29,7 @@ type catalogApplicationFixture struct {
 	base, namespace, owner string
 }
 
-func newCatalogApplicationFixture(t *testing.T, suffix string) *catalogApplicationFixture {
+func newCatalogApplicationFixture(t *testing.T, suffix string, invoke http.HandlerFunc) *catalogApplicationFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -37,8 +37,8 @@ func newCatalogApplicationFixture(t *testing.T, suffix string) *catalogApplicati
 	fixture := &catalogApplicationFixture{
 		ctx: ctx, pg: postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix),
 		deps: StartupDependencies{PublicOrigin: fixtureCloudOrigin, IssuerTransport: issuer.server.Client().Transport,
-			CatalogRoot: t.TempDir(), PackRoot: t.TempDir()},
-		peer: newCatalogTestPeer(t), issuer: issuer, owner: issuer.bearer(t, testissuer.OwnerEmail),
+			CatalogRoot: t.TempDir(), PackRoot: t.TempDir(), ApplicationLogRoot: t.TempDir()},
+		peer: newCatalogTestPeer(t, invoke), issuer: issuer, owner: issuer.bearer(t, testissuer.OwnerEmail),
 	}
 	fixture.launch(t)
 	fixture.namespace = createStageApplication(t, ctx, fixture.base, fixture.owner, "sales")
@@ -132,7 +132,7 @@ func compareCatalogDocuments(t *testing.T, first, second []byte) {
 }
 
 func TestCloudMCPInvocationDocumentationIntegration(t *testing.T) {
-	f := newCatalogApplicationFixture(t, "catalog_parity")
+	f := newCatalogApplicationFixture(t, "catalog_parity", nil)
 	a := f.publish(t, f.stage(t, "A").RevisionID)
 	callers := []string{"granted@example.test", "caller@example.test", "manager@example.test"}
 	for i, email := range callers {
@@ -257,7 +257,7 @@ input_schema: {type: object, properties: {newParameter: {type: string}}, additio
 }
 
 func TestInvocationDocumentationAvailabilityIntegration(t *testing.T) {
-	f := newCatalogApplicationFixture(t, "catalog_availability")
+	f := newCatalogApplicationFixture(t, "catalog_availability", nil)
 	ownerSession := func() *mcptest.Session { return f.mcp(t, testissuer.OwnerEmail) }
 	check := func(status int, message string) []byte {
 		t.Helper()

@@ -376,6 +376,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
   mission-timeout-default: {default}s
   mission-timeout-maximum: {maximum}s
   issuer: {ISSUER}
+  supabase-publishable-key: sb_publishable_local_fixture
   postgres:
     host: {DB_SERVICE}
     port: 5432
@@ -429,14 +430,15 @@ reloadable: {{}}
         backend = (MANIFESTS / "backend.yaml").read_text(encoding="utf-8")
         backend = (backend.replace("__IMAGE__", self.cloud_image).replace("__POSTGRES_SECRET__", "phase1-postgres")
                    .replace("__POSTGRES_KEY__", "password").replace("              __POSTGRES_CA_ITEM__\n", "")
+                   .replace("__PUBLIC_ORIGIN__", f"https://{HOST}")
                    .replace("__PUBLIC_NANOS__", policy["publicNanoseconds"]).replace("__MISSION_DEFAULT__", policy["default"])
                    .replace("__MISSION_MAXIMUM__", policy["maximum"]))
         engine = (MANIFESTS / "engine.yaml").read_text(encoding="utf-8").replace("__ENGINE_IMAGE__", self.engine_image)
         cloud_deploy, service = self.decode_manifests(backend)
         engine_deploy, = self.decode_manifests(engine)
         c_spec = cloud_deploy["spec"]["template"]["spec"]
-        c_spec["containers"][0].update(imagePullPolicy="Never",
-                                      env=[{"name": "SSL_CERT_FILE", "value": "/etc/loomspan/issuer/ca.pem"}])
+        c_spec["containers"][0]["imagePullPolicy"] = "Never"
+        c_spec["containers"][0]["env"].append({"name": "SSL_CERT_FILE", "value": "/etc/loomspan/issuer/ca.pem"})
         c_spec["containers"][0]["volumeMounts"].append({"name": "issuer", "mountPath": "/etc/loomspan/issuer", "readOnly": True})
         c_spec["volumes"].append({"name": "issuer", "configMap": {"name": "phase1-issuer-ca"}})
         java = engine_deploy["spec"]["template"]["spec"]["containers"][0]

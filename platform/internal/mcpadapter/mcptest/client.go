@@ -44,12 +44,11 @@ type Tool struct {
 }
 
 func (session *Session) Tools(ctx context.Context) ([]Tool, error) {
-	result, err := session.client.ListTools(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	tools := make([]Tool, 0, len(result.Tools))
-	for _, tool := range result.Tools {
+	var tools []Tool
+	for tool, err := range session.client.Tools(ctx, nil) {
+		if err != nil {
+			return nil, err
+		}
 		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			return nil, err
