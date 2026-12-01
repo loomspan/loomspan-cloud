@@ -40,8 +40,9 @@ func (backend *Backend) protectedResource(writer http.ResponseWriter, _ *http.Re
 type cloudMCPContextKey struct{}
 
 type cloudMCPAdmission struct {
-	state  *RuntimeState
-	caller cloudauth.Caller
+	state   *RuntimeState
+	caller  cloudauth.Caller
+	arrival invocationArrival
 }
 
 type applicationDiscoveryResult struct {
@@ -55,6 +56,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 	addPromotionMCPTool(server)
 	backend.addInvocationDocumentationMCPTool(server)
 	backend.addInvocationMCPTools(server)
+	addInvocationHistoryMCPTool(server)
 	streamable := server.Handler(fullCloudMCPBodyLimit)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
@@ -63,6 +65,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 			writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
 			return
 		}
+		arrival := state.invocationLog.arrival(request.Context(), invocationMCP)
 		origins := request.Header.Values("Origin")
 		if len(origins) > 1 || (len(origins) == 1 && origins[0] != state.publicOrigin) {
 			writeMessage(writer, http.StatusForbidden, "Origin is not allowed.")
@@ -81,7 +84,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 			writer.Header().Set("WWW-Authenticate", "Bearer resource_metadata=\""+state.mcpMetadata+"\"")
 			writeMessage(writer, http.StatusUnauthorized, "Send a valid companion bearer token.")
 		default:
-			ctx := context.WithValue(request.Context(), cloudMCPContextKey{}, cloudMCPAdmission{state, caller})
+			ctx := context.WithValue(request.Context(), cloudMCPContextKey{}, cloudMCPAdmission{state, caller, arrival})
 			streamable.ServeHTTP(writer, request.WithContext(ctx))
 		}
 	})

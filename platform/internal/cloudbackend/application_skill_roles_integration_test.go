@@ -294,7 +294,7 @@ func TestPostgresInvokeSkillRolesIntegration(t *testing.T) {
 	invoke(first, owner, defaultInput).want(t, 200, "accepted")
 	assertEngine(first, testissuer.OwnerEmail, "reviewer")
 
-	result, rejection, err := fixture.backend.Invoke(ctx, &state, member, first, func() (invocationBody, error) {
+	result, rejection, err := fixture.backend.Invoke(ctx, &state, member, first, invocationArrival{time.Now(), invocationREST}, func() (invocationBody, error) {
 		call(first, http.MethodDelete, roleGrantQuery(fixtureMemberEmail, "reviewer"), "").want(t, 204)
 		return invocationBody{"application/json", strings.NewReader(`{"skill":"echo","input":{"requireReviewer":true}}`)}, nil
 	})
@@ -313,7 +313,7 @@ func TestPostgresInvokeSkillRolesIntegration(t *testing.T) {
 	operations := *state.Applications
 	operations.store = membershipAccessFailure{operations.store}
 	broken.Applications = &operations
-	_, _, err = fixture.backend.Invoke(ctx, &broken, member, first, func() (invocationBody, error) {
+	_, _, err = fixture.backend.Invoke(ctx, &broken, member, first, invocationArrival{time.Now(), invocationREST}, func() (invocationBody, error) {
 		t.Fatal("input read without an admitted application/grant lookup")
 		return invocationBody{}, nil
 	})

@@ -33,6 +33,7 @@ type RuntimeState struct {
 	packHistory   retainedPackOperations
 	variables     variableSettingsStore
 	operationsLog *operationsLog
+	invocationLog *invocationLog
 	catalogs      catalogStore
 	logger        *slog.Logger
 }
@@ -54,6 +55,8 @@ type StartupDependencies struct {
 	PackRoot string
 	// ApplicationLogRoot overrides the deployed application logs mount for disposable fixtures.
 	ApplicationLogRoot string
+	// invocationClock controls arrival and retention time in disposable fixtures.
+	invocationClock func() time.Time
 	// CatalogRoot overrides the deployed catalog mount for disposable fixtures.
 	CatalogRoot string
 	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
@@ -129,6 +132,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		logRoot = cloudconfig.ApplicationLogRoot
 	}
 	state.operationsLog = &operationsLog{root: logRoot, logger: loop.logger}
+	state.invocationLog = &invocationLog{root: logRoot, logger: loop.logger, clock: loop.deps.invocationClock}
 	catalogRoot := loop.deps.CatalogRoot
 	if catalogRoot == "" {
 		catalogRoot = cloudconfig.CatalogRoot

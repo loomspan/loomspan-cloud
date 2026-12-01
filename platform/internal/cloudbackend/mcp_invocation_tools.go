@@ -57,7 +57,7 @@ func (backend *Backend) addInvocationMCPTools(server *mcpadapter.CloudServer) {
 func (backend *Backend) invokeMCP(ctx context.Context, call cloudMCPAdmission, input cloudInvokeInput) (any, error) {
 	ctx, cancel := context.WithDeadline(ctx, httpRequestArrival(ctx).Add(call.state.Startup.MissionTimeout.PublicInvokeBudget()))
 	defer cancel()
-	result, rejection, err := backend.Invoke(ctx, call.state, call.caller, input.ApplicationID, func() (invocationBody, error) {
+	result, rejection, err := backend.Invoke(ctx, call.state, call.caller, input.ApplicationID, call.arrival, func() (invocationBody, error) {
 		// Preserve the raw arguments so large integers and exact decimals reach Java.
 		return encodeMCPInvoke(mcpadapter.CloudArguments(ctx))
 	})

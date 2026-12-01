@@ -413,7 +413,7 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	// Verify this at the delayed body-read boundary, before another engine request starts.
 	last := issue(integration.ID)
 	state := stateOf(t, fixture.backend)
-	result, rejection, err := fixture.backend.invokeIntegration(ctx, &state, app, last.Secret, func() (invocationBody, error) {
+	result, rejection, err := fixture.backend.invokeIntegration(ctx, &state, app, last.Secret, invocationArrival{time.Now(), invocationREST}, func() (invocationBody, error) {
 		revoke(integration.ID, last.ID)
 		return invocationBody{"application/json", strings.NewReader(`{"skill":"echo","input":{},"caller":{"subject":"admitted","roles":[]}}`)}, nil
 	})

@@ -62,6 +62,13 @@ func startReviewedPackFixtureWithObservation(t *testing.T, suffix string, namesp
 
 func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces func() string, invoke http.HandlerFunc) reviewedPackFixture {
 	t.Helper()
+	return startReviewedPackFixtureWithStartup(t, suffix, namespaces, invoke, StartupDependencies{}, slog.New(slog.DiscardHandler))
+}
+
+func startReviewedPackFixtureWithStartup(t *testing.T, suffix string, namespaces func() string, invoke http.HandlerFunc,
+	deps StartupDependencies, logger *slog.Logger,
+) reviewedPackFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
 	backend, issuer, tls := New(), newRESTIssuer(t), makeStageTLS(t)
@@ -125,7 +132,10 @@ func startReviewedPackFixtureWithInvoke(t *testing.T, suffix string, namespaces 
 	setStageObserver(backend, engineClient, observerSource)
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
 	root := t.TempDir()
-	base, stop := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+	deps.IssuerTransport, deps.PackRoot = issuer.server.Client().Transport, root
+	address, stop := serveFixture(t, ctx, backend, fixture, deps, logger, issuer.url)
+	waitForStatus(t, ctx, address, http.StatusOK)
+	base := strings.TrimSuffix(address, ReadinessPath)
 	owner := issuer.bearer(t, testissuer.OwnerEmail)
 	namespace := createStageApplication(t, ctx, base, owner, "sales")
 	source.update(t, true)

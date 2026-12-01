@@ -25,6 +25,7 @@ import (
 
 type observedInvoke struct {
 	Namespace     string
+	Skill         string
 	Input         json.RawMessage
 	Caller        applicationclient.InvokeCaller
 	ExecutionView string
@@ -89,6 +90,11 @@ func startInvokeFixture(t *testing.T, suffix string, receive http.HandlerFunc) r
 	fixture := startReviewedPackFixtureWithInvoke(t, suffix, func() string {
 		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
 	}, receive)
+	return confirmInvokeFixturePublication(t, fixture)
+}
+
+func confirmInvokeFixturePublication(t *testing.T, fixture reviewedPackFixture) reviewedPackFixture {
+	t.Helper()
 	pack := stageArchive(t, fixture.namespace, "loomspan: {}\n")
 	revision, _, err := (postgresStagingStore{db: fixture.db, packs: packStore{fixture.root}}).accept(fixture.ctx,
 		Application{Namespace: fixture.namespace}, testissuer.OwnerEmail, sha256.Sum256(pack), pack)

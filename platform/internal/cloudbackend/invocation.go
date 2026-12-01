@@ -16,13 +16,14 @@ import (
 type invocationPrincipal struct {
 	engineCaller  applicationclient.InvokeCaller
 	integrationID string
+	arrival       invocationArrival
 }
 
 const errInvalidInvocation = invalidApplicationInput("Send one JSON object with a skill string and an input object.")
 const errInvalidInvocationAssertions = invalidApplicationInput("Supply a nonblank caller.subject and a caller.roles array of nonblank strings.")
 
 func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
-	read operationInput[invocationBody],
+	arrival invocationArrival, read operationInput[invocationBody],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	access, err := state.Applications.requireAccess(ctx, caller, namespace, CallerPermission, true)
 	if err != nil {
@@ -30,18 +31,21 @@ func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller 
 	}
 	principal := invocationPrincipal{
 		engineCaller: applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: access.skillRoles},
+		arrival:      arrival,
 	}
 	return backend.invokeAdmitted(ctx, state, access.app, principal, read)
 }
 
 func (backend *Backend) invokeIntegration(ctx context.Context, state *RuntimeState, namespace, token string,
-	read operationInput[invocationBody],
+	arrival invocationArrival, read operationInput[invocationBody],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	admitted, err := state.Applications.admitIntegration(ctx, namespace, token)
 	if err != nil {
 		return applicationclient.InvokeResult{}, nil, err
 	}
-	return backend.invokeAdmitted(ctx, state, admitted.application, invocationPrincipal{integrationID: admitted.integrationID}, read)
+	return backend.invokeAdmitted(ctx, state, admitted.application, invocationPrincipal{
+		integrationID: admitted.integrationID, arrival: arrival,
+	}, read)
 }
 
 func (backend *Backend) invokeAdmitted(ctx context.Context, state *RuntimeState, app Application, principal invocationPrincipal,
@@ -115,6 +119,7 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 		return applicationclient.InvokeResult{}, nil, err
 	}
 	target, ok := backend.InvokeTarget(app.Namespace)
+	state.invocationLog.append(app.Namespace, invocationHistoryEntry(principal, input, ok))
 	if !ok {
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "no_eligible_engine", "No eligible engine is available."}, nil
 	}
@@ -140,4 +145,26 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 		}
 	}
 	return result, nil, nil
+}
+
+func invocationHistoryEntry(principal invocationPrincipal, input invocationInput, selected bool) invocationLogEntry {
+	entry := invocationLogEntry{
+		At: principal.arrival.at, Interface: principal.arrival.source,
+		Skill: input.Skill, Arguments: input.Input, Files: make([]invocationLogFile, 0, len(input.Files)),
+		RoutingDecision: invocationRejectedBeforeDispatch,
+	}
+	if selected {
+		entry.RoutingDecision = invocationEngineSelected
+	}
+	if principal.integrationID != "" {
+		entry.IntegrationID, entry.EndUserID = principal.integrationID, principal.engineCaller.Subject
+	} else {
+		entry.Email = principal.engineCaller.Subject
+	}
+	for _, file := range input.Files {
+		entry.Files = append(entry.Files, invocationLogFile{
+			Path: file.Path, Filename: file.Filename, ContentType: file.ContentType, ByteCount: len(file.Data),
+		})
+	}
+	return entry
 }

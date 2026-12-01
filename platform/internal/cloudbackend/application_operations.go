@@ -2,6 +2,7 @@ package cloudbackend
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -169,6 +170,25 @@ func (state *RuntimeState) ApplicationOperationsLog(ctx context.Context, caller 
 		return nil, err
 	}
 	return state.operationsLog.read(namespace)
+}
+
+func (state *RuntimeState) ApplicationInvocationHistory(ctx context.Context, caller cloudauth.Caller, namespace string,
+	read operationInput[*string],
+) (invocationHistoryPage, error) {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
+		return invocationHistoryPage{}, err
+	}
+	cursor, err := read()
+	if err != nil {
+		return invocationHistoryPage{}, err
+	}
+	page, err := state.invocationLog.page(app.Namespace, cursor)
+	if err != nil && !errors.Is(err, errInvocationHistoryCursor) {
+		state.logger.Warn("Cloud application invocation log read unavailable", "namespace", app.Namespace, "error", err)
+		return invocationHistoryPage{}, errInvocationHistoryUnavailable
+	}
+	return page, err
 }
 
 type configuredVariable struct {

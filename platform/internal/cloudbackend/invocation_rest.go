@@ -17,6 +17,7 @@ func (backend *Backend) invokeApplication(writer http.ResponseWriter, request *h
 		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
 		return
 	}
+	arrival := state.invocationLog.arrival(request.Context(), invocationREST)
 	token, integration, err := classifyInvokeCredential(request.Header)
 	if err != nil {
 		writeApplicationError(writer, state.logger, err)
@@ -27,14 +28,14 @@ func (backend *Backend) invokeApplication(writer http.ResponseWriter, request *h
 	var rejection *invocationRejection
 	namespace := request.PathValue("applicationId")
 	if integration {
-		result, rejection, err = backend.invokeIntegration(request.Context(), state, namespace, token, read)
+		result, rejection, err = backend.invokeIntegration(request.Context(), state, namespace, token, arrival, read)
 	} else {
 		caller, verifyErr := verifyRESTCaller(state.Verifier, request)
 		if verifyErr != nil {
 			writeApplicationError(writer, state.logger, verifyErr)
 			return
 		}
-		result, rejection, err = backend.Invoke(request.Context(), state, caller, namespace, read)
+		result, rejection, err = backend.Invoke(request.Context(), state, caller, namespace, arrival, read)
 	}
 	var invalidSize invocationRejection
 	switch {
