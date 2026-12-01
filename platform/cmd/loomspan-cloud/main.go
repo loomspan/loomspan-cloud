@@ -10,12 +10,14 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webassets"
 )
 
 func main() {
@@ -36,13 +38,21 @@ func main() {
 		os.Exit(2)
 	}
 	deps.PublicOrigin = os.Getenv("LOOMSPAN_PUBLIC_ORIGIN")
-	if deps.PublicOrigin == "" {
-		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's public origin.")
+	if !strings.HasPrefix(deps.PublicOrigin, "https://") {
+		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's HTTPS public origin.")
 		os.Exit(2)
+	}
+	files, err := webassets.Embedded()
+	if err == nil {
+		_, err = webassets.Verify(files, release.ProductVersion())
+	}
+	if err != nil {
+		slog.Error("Full Cloud browser assets failed verification", "error", err)
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cloudbackend.NewInCluster(), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, deps); err != nil {
+	if err := run(ctx, cloudbackend.NewInCluster(files), cloudbackend.DefaultListenAddress, cloudconfig.DefaultPath, deps); err != nil {
 		slog.Error("Full Cloud server stopped", "error", err)
 		os.Exit(1)
 	}

@@ -595,6 +595,15 @@ func assertBackendManifest(t *testing.T, obj document) {
 		child(child(container, "readinessProbe"), "httpGet")["path"] != "/readyz" {
 		t.Fatal("backend rollout, identity or readiness differs from deployment contract")
 	}
+	publicOrigin := ""
+	for _, value := range container["env"].([]any) {
+		if variable := value.(map[string]any); variable["name"] == "LOOMSPAN_PUBLIC_ORIGIN" {
+			publicOrigin, _ = variable["value"].(string)
+		}
+	}
+	if publicOrigin != "https://cloud.fixture.invalid" {
+		t.Fatal("installer did not derive Cloud's browser origin and MCP audience from its hostname")
+	}
 	wantScopes := map[string]string{
 		"/var/lib/loomspan/packs": "packs", "/var/lib/loomspan/engine-traces": "engine-traces",
 		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
@@ -743,7 +752,7 @@ func setupInstaller(t *testing.T) installerFixture {
 func (test installerFixture) run(t *testing.T, mode, wantError string) {
 	t.Helper()
 	common := []string{
-		"-Context", fakeContext, "-Mode", mode, "-Hostname", "cloud.fixture.invalid", "-Image", "example.invalid/loomspan:fixture",
+		"-Context", fakeContext, "-Mode", mode, "-Hostname", "CLOUD.fixture.invalid", "-Image", "example.invalid/loomspan:fixture",
 		"-IngressTlsSecret", "fixture-ingress", "-PostgresSecret", "fixture-postgres",
 		"-EngineImage", "example.invalid/engine:fixture", "-ClusterIssuer", "fixture-issuer",
 	}

@@ -17,6 +17,7 @@
     "build:web": "vite build"
   },
   "dependencies": {
+    "@supabase/auth-js": "2.119.2",
     "@tailwindcss/vite": "4.3.3",
     "react": "19.2.8",
     "react-aria-components": "1.19.0",

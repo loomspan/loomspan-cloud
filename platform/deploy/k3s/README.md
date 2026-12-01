@@ -35,8 +35,78 @@ The build exports the locked source, builds its pinned JSLT and starter in an is
 - Use Longhorn 1.13 or newer in `longhorn-system`, Linux nodes with NFSv4.1 clients and `dm_crypt`/cryptsetup, a healthy CSI driver, and a regular RWX share reachable from the kubelet through its IPv4 ClusterIP. Use a CNI that enforces NetworkPolicy port ranges for workload TCP/UDP, including Service and endpoint access. Enforce restricted pod security in `loomspan-engine`. Limit creation of policies and pods to trusted operators and the authorized deployment path. Admission checks confirm the schema, and the storage probes below confirm actual enforcement. [Longhorn encryption](https://longhorn.io/docs/1.13.0/advanced-resources/security/volume-encryption/) · [Longhorn RWX](https://longhorn.io/docs/1.13.0/nodes-and-volumes/volumes/rwx-volumes/)
 - Restrict reads of Longhorn share-manager Pods to trusted storage operators. Longhorn 1.13 reads the passphrase from the PV's node-publish Secret and puts its value in the share-manager Pod spec. For cluster auditing, configure metadata-only capture for Secrets and Longhorn Pods before provisioning. Use selected fields for storage evidence and exclude full Longhorn Pod specs, Secret payloads and share-manager environment dumps from diagnostic exports and support bundles. [Longhorn 1.13 share-manager controller](https://github.com/longhorn/longhorn-manager/blob/v1.13.0/controller/share_manager_controller.go#L1466-L1476) · [Kubernetes audit levels](https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/#audit-policy)
 - Start with a dedicated Postgres database and a user with permission to connect and create the migration history and required schema objects. For Supabase use the direct endpoint or the session pooler with `verify-full`, using the actual endpoint hostname and its CA. Reserve `disable` for an approved cleartext private fixture. Use a test database whose interruption and restoration are explicitly authorized to exercise readiness recovery.
-- Configure the dedicated Supabase Auth issuer under `startup.issuer`. Enable **Confirm Email** and verify that every enabled Cloud sign-in method establishes control of the supplied email address. PR 2.1.4 will set its local test issuer through the same setting. Go validates the issuer URL locally during startup.
+- Configure the dedicated Supabase issuer using [Cloud sign-in and companion OAuth](#cloud-sign-in-and-companion-oauth).
 - Install cert-manager with a Ready, operator-designated `$clusterIssuer` ClusterIssuer that signs all three engine credentials and supplies the installation trust bundle in `ca.crt`. It must support DNS SANs, URI SANs and separate TLS client and server usages. Keep its private issuer key and authority under the installation's credential policy.
+
+## Cloud sign-in and companion OAuth
+
+Set `startup.issuer` to the exact HTTPS JWT issuer, typically
+`https://<project-or-issuer-host>/auth/v1`. Set
+`startup.supabase-publishable-key` to the issuer project's `sb_publishable_`
+key. Cloud passes this publishable key to the browser. Deploy the standard
+Supabase gateway routes for Auth and `/rest/v1/rpc` at the same issuer origin.
+`startup.postgres` can point to a separate database.
+
+The installer derives the canonical MCP endpoint
+`https://<installation-host>/mcp` from `-Hostname`. Set the issuer's Site URL
+to `https://<installation-host>` and its authorization path to `/oauth/consent`.
+Enable asymmetric signing, **Confirm Email**, email sign-in and six-digit
+codes by including the `{{ .Token }}` variable in the email sign-in template.
+Every enabled sign-in method must verify control of the email address.
+Enable the OAuth server and dynamic client registration. Use this issuer's
+OAuth server exclusively for the installation's MCP resource.
+
+Run [supabase-cloud-auth.sql](supabase-cloud-auth.sql) in the issuer's
+PostgreSQL database as the project operator with access to the Auth tables.
+Replace the example audience with the exact installed MCP URL. Enable the
+Custom Access Token Hook and select `loomspan_auth.custom_access_token_hook`.
+The hook preserves ordinary user sessions and assigns the MCP audience to
+OAuth client access tokens during both exchange and refresh. The separate
+anonymous RPC exposes just the name for a pending opaque authorization
+handle. Keep the `auth` schema outside the exposed Data API schemas.
+
+- **Hosted Supabase.** Set up the OAuth Server, URL Configuration, email
+  templates, and Custom Access Token Hook in the dedicated project's
+  dashboard. Verify that the publishable key reaches the project's Data API.
+  [Supabase OAuth setup](https://supabase.com/docs/guides/auth/oauth-server/getting-started)
+- **Self-hosted Supabase.** With Supabase Auth v2.199.0, set
+  `GOTRUE_OAUTH_SERVER_ENABLED=true`,
+  `GOTRUE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION=true`,
+  `GOTRUE_OAUTH_SERVER_AUTHORIZATION_PATH=/oauth/consent`, and
+  `GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED=true` on GoTrue. Set
+  `GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI=pg-functions://postgres/loomspan_auth/custom_access_token_hook`,
+  substituting the issuer database name when different. Route public OAuth
+  metadata, registration, authorize and token requests through the issuer
+  gateway; keep its native Auth routes and Data API accessible to the
+  browser with the publishable key.
+  [Self-hosted OAuth setup](https://supabase.com/docs/guides/self-hosting/self-hosted-oauth-server)
+
+In an authorized test installation, request the Cloud resource metadata at
+`/.well-known/oauth-protected-resource/mcp`. Discover the issuer's OAuth
+metadata from its advertised issuer. With a disposable user and OAuth client,
+register dynamically, start the authorization with S256 PKCE, approve the
+named connection, verify callback state, exchange the code and refresh with
+the same client. Both companion access tokens should initialize MCP and call
+`list_applications`. The ordinary user token should discover applications
+through REST and get 401 at MCP. Companion tokens should get 401 at REST.
+
+From `platform/`, run the lightweight protocol test in a disposable issuer
+environment with `go test ./internal/cloudbackend -run '^TestConfiguredCloudIssuerOAuth$' -count=1 -v`.
+Set these test-only inputs before running the command.
+
+| Variable | Value |
+| --- | --- |
+| `LOOMSPAN_TEST_SUPABASE_ISSUER` | Exact HTTPS issuer URL |
+| `LOOMSPAN_TEST_SUPABASE_ORIGIN` | Cloud installation origin used by the audience hook |
+| `LOOMSPAN_TEST_SUPABASE_SITE_ORIGIN` | Issuer Site URL, whose `/callback` is used as the test client's registered redirect |
+| `LOOMSPAN_TEST_SUPABASE_PUBLISHABLE_KEY` | Issuer publishable key |
+| `LOOMSPAN_TEST_SUPABASE_CA` | PEM trust file for a private fixture CA, such as a local TLS gateway |
+| `LOOMSPAN_TEST_SUPABASE_SESSIONS` | File containing `browserAccessToken` and `browserRefreshedAccessToken` for one confirmed test user |
+
+Use the browser's initial token and its replacement after an ordinary
+session refresh. The test creates two OAuth clients and exercises the
+real issuer before testing the returned access tokens through Cloud HTTP.
+Keep the sessions file outside the repository's tracked files.
 
 ## First installation and ordinary updates
 

@@ -52,6 +52,8 @@ func (realRunner) run(current phase, context pipelineContext) error {
 		return runCommand(context.paths.module, nil, "go", "test", "./...")
 	case phaseGoBuild:
 		return buildExecutable(context, "loomspan-console")
+	case phaseCloudBuild:
+		return buildExecutable(context, "loomspan-cloud")
 	default:
 		return fmt.Errorf("unknown pipeline phase %q", current)
 	}

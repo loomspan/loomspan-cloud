@@ -17,9 +17,13 @@ const (
 
 var contentAddressedAsset = regexp.MustCompile(`(?:^|/)[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$`)
 
-func StaticHandler(files fs.FS) http.Handler {
+func StaticHandler(files fs.FS, issuerOrigin func() string) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		ApplyBrowserHeaders(response.Header())
+		if issuerOrigin == nil {
+			ApplyBrowserHeaders(response.Header())
+		} else {
+			ApplyCloudBrowserHeaders(response.Header(), issuerOrigin())
+		}
 		response.Header().Set("Cache-Control", noStore)
 		if request.Method != http.MethodGet && request.Method != http.MethodHead {
 			response.Header().Set("Allow", "GET, HEAD")
@@ -80,6 +84,14 @@ func ApplyBrowserHeaders(header http.Header) {
 	header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	header.Set("Cross-Origin-Opener-Policy", "same-origin")
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+// ApplyCloudBrowserHeaders permits the installation's configured issuer gateway.
+func ApplyCloudBrowserHeaders(header http.Header, issuerOrigin string) {
+	ApplyBrowserHeaders(header)
+	if issuerOrigin != "" {
+		header.Set("Content-Security-Policy", strings.Replace(browserContentSecurityPolicy, "connect-src 'self';", "connect-src 'self' "+issuerOrigin+";", 1))
+	}
 }
 
 func requestPath(request *http.Request) (name string, navigation bool, ok bool) {

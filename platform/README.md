@@ -72,10 +72,9 @@ go run ./internal/buildtool package --expected-version VERSION
 browser, clean and rebuild assets, generate and verify their integrity
 manifest, and run all Go tests. `build` then writes the current-platform
 executable beneath `build/` with the same complete version injected.
-`build-cloud` links the separate Full Cloud composition from the same pinned
-version. Its operation handler starts with an empty route table, and the
-checkpoint process waits for cancellation. Deployable startup belongs to
-[PR 2.1.2](../ai/thoughts/tickets/PR-2.1.2-backend-readiness.md).
+`build-cloud` runs the same verification and links the Full Cloud executable.
+Both executables embed the verified browser bundle and serve a profile endpoint
+that selects their matching browser routes and credential flow.
 
 The product version cannot be overridden. A release caller may add
 `--expected-version VERSION` to assert that its expected tag/version equals

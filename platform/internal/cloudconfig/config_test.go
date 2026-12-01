@@ -10,6 +10,7 @@ import (
 
 const validStartup = `startup:
   issuer: https://offline.invalid/auth/v1
+  supabase-publishable-key: sb_publishable_fixture
   postgres:
     host: db.invalid
     port: 5432
@@ -62,7 +63,8 @@ func TestProductionExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if startup.Issuer != "https://project-ref.supabase.co/auth/v1" ||
+	if startup.Issuer != "https://project-ref.supabase.co/auth/v1" || startup.IssuerOrigin != "https://project-ref.supabase.co" ||
+		startup.SupabasePublishableKey != "sb_publishable_replace-me" ||
 		startup.Postgres.PasswordFile != PasswordPath || startup.Postgres.TLSMode != "verify-full" ||
 		startup.Postgres.Port != 5432 || startup.MissionTimeout != DefaultMissionTimeoutPolicy() ||
 		reloadable.SubscriptionPermissionCheckInterval() != 60*time.Second {
@@ -87,6 +89,10 @@ func TestStartupAndReloadValidation(t *testing.T) {
 		{"https://offline.invalid/auth/v1", "http://offline.invalid/", "startup.issuer"},
 		{"https://offline.invalid/auth/v1", "https://user@offline.invalid/", "startup.issuer"},
 		{"https://offline.invalid/auth/v1", "https://offline.invalid/#frag", "startup.issuer"},
+		{"https://offline.invalid/auth/v1", "https://offline.invalid/?query", "startup.issuer"},
+		{"sb_publishable_fixture", "sb_secret_fixture", "startup.supabase-publishable-key"},
+		{"sb_publishable_fixture", "sb_publishable_", "startup.supabase-publishable-key"},
+		{"  supabase-publishable-key: sb_publishable_fixture\n", "", "startup.supabase-publishable-key"},
 		{"https://offline.invalid/auth/v1", "offline.invalid", "startup.issuer"},
 		{"https://offline.invalid/auth/v1", "''", "startup.issuer"},
 		{"host: db.invalid", "host: '[::1]'", "startup.postgres.host"},

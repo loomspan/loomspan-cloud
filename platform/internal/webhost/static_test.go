@@ -9,7 +9,7 @@ import (
 )
 
 func TestStaticHandlerServesEntryAndDeepLinks(t *testing.T) {
-	handler := StaticHandler(testFiles())
+	handler := StaticHandler(testFiles(), nil)
 	for _, target := range []string{"/", "/foundation/deep-link"} {
 		response := request(t, handler, http.MethodGet, target)
 		if response.Code != http.StatusOK || response.Body.String() != "<main>loomspan</main>" {
@@ -22,7 +22,7 @@ func TestStaticHandlerServesEntryAndDeepLinks(t *testing.T) {
 }
 
 func TestStaticHandlerServesContentAddressedAssets(t *testing.T) {
-	handler := StaticHandler(testFiles())
+	handler := StaticHandler(testFiles(), nil)
 	for _, target := range []string{"/assets/app-12345678.js", "/assets/index-mcU-Khxd.js"} {
 		response := request(t, handler, http.MethodGet, target)
 		if response.Code != http.StatusOK || response.Body.String() != `console.log("loomspan")` {
@@ -39,7 +39,7 @@ func TestStaticHandlerServesContentAddressedAssets(t *testing.T) {
 
 func TestStaticHandlerDoesNotFallbackAssetOrReservedPaths(t *testing.T) {
 	for _, target := range []string{"/assets/missing-12345678.js", "/api/console/missing", "/file.css", "/../secret", "/%2e%2e/secret"} {
-		response := request(t, StaticHandler(testFiles()), http.MethodGet, target)
+		response := request(t, StaticHandler(testFiles(), nil), http.MethodGet, target)
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("%s returned %d, want 404", target, response.Code)
 		}
@@ -50,7 +50,7 @@ func TestStaticHandlerDoesNotFallbackAssetOrReservedPaths(t *testing.T) {
 }
 
 func TestStaticHandlerMethodAndHeaderPolicy(t *testing.T) {
-	handler := StaticHandler(testFiles())
+	handler := StaticHandler(testFiles(), nil)
 	head := request(t, handler, http.MethodHead, "/assets/app-12345678.js")
 	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") == "" {
 		t.Fatalf("HEAD response = %d length=%q body=%q", head.Code, head.Header().Get("Content-Length"), head.Body.String())
@@ -65,7 +65,7 @@ func TestStaticHandlerMethodAndHeaderPolicy(t *testing.T) {
 }
 
 func TestStaticHandlerAppliesCompleteBrowserSecurityHeaders(t *testing.T) {
-	response := request(t, StaticHandler(testFiles()), http.MethodGet, "/")
+	response := request(t, StaticHandler(testFiles(), nil), http.MethodGet, "/")
 	expected := map[string]string{
 		"Content-Security-Policy":      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; manifest-src 'self'",
 		"X-Frame-Options":              "DENY",

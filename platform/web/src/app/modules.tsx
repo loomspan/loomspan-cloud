@@ -11,6 +11,8 @@ import { TraceDetailView } from "../observability/TraceDetail";
 import { TraceStorage } from "../observability/TraceStorage";
 import { ImportedTraceView } from "../observability/ImportedTrace";
 import { MCPIntegration } from "../settings/MCPIntegration";
+import { CloudSignInPage } from "../cloud/CloudSignInPage";
+import { CompanionConsentPage } from "../cloud/CompanionConsentPage";
 
 type NavigationItem = {
   to: string;
@@ -106,3 +108,12 @@ export const consoleOnlyModules: readonly ConsoleModule[] = [
     routes: [{ path: settings.to, element: <MCPIntegration /> }],
   },
 ];
+
+export const cloudModules: readonly ConsoleModule[] = [{
+  id: "cloud-account",
+  navigation: [],
+  routes: [
+    { index: true, element: <CloudSignInPage /> },
+    { path: "oauth/consent", element: <CompanionConsentPage /> },
+  ],
+}];

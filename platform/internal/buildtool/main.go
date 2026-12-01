@@ -68,16 +68,6 @@ func run(arguments []string) error {
 	}
 	fmt.Printf("loomspan Console %s: %s\n", mode, version)
 	context := pipelineContext{paths: paths, productVersion: version}
-	if mode == modeBuildCloud {
-		goVersion, err := commandOutput(paths.module, nil, "go", "version")
-		if err != nil {
-			return err
-		}
-		if err := validateGoToolchain(goVersion); err != nil {
-			return err
-		}
-		return buildExecutable(context, "loomspan-cloud")
-	}
 	if err := runPipeline(mode, context, pipelineDependencies{run: realRunner{}.run}); err != nil {
 		return err
 	}

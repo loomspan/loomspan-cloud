@@ -47,6 +47,10 @@ export function createViteConfig(input: ConfigInput): UserConfig {
           target,
           changeOrigin: false,
         },
+        "/api/browser/profile": {
+          target,
+          changeOrigin: false,
+        },
       },
     };
   }

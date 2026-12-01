@@ -524,6 +524,7 @@ if ($Mode -eq 'Prepare') {
 if (!$Hostname -or !$Image -or !$EngineImage -or !$ClusterIssuer -or !$IngressTlsSecret -or !$PostgresSecret) {
     throw 'Hostname, Image, EngineImage, ClusterIssuer, IngressTlsSecret and PostgresSecret are required.'
 }
+$Hostname = $Hostname.ToLowerInvariant()
 $ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', $consoleSecretName, $variableKeySecretName)
 if ($IngressTlsSecret -in $ownedSecrets -or $PostgresSecret -in ($ownedSecrets + $IngressTlsSecret)) {
     throw 'Postgres, ingress TLS, Console key, engine client TLS, variable key and volume passphrase must use distinct Secrets.'

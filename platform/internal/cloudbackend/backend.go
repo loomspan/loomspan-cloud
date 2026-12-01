@@ -1,12 +1,14 @@
 package cloudbackend
 
 import (
+	"io/fs"
 	"net/http"
 	"sync"
 	"sync/atomic"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webhost"
 )
 
 // Backend owns the in-process Full Cloud components. The caller owns serving
@@ -17,6 +19,7 @@ type Backend struct {
 	placement *placementController
 	router    *invocationRouter
 	runtime   atomic.Pointer[RuntimeState]
+	browser   http.Handler
 }
 
 func New() *Backend {
@@ -57,12 +60,18 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("PUT "+tracePolicyPath, backend.setApplicationTracePolicy)
 	backend.api.routes.HandleFunc("PUT "+missionTimeoutPath, backend.setApplicationMissionTimeout)
 	backend.api.routes.HandleFunc("PUT "+requestsSettingsPath, backend.setApplicationRequests)
+	backend.api.routes.HandleFunc("GET "+protectedResourcePath, backend.protectedResource)
+	backend.api.routes.HandleFunc("GET "+mcpMetadataPath, backend.protectedResource)
+	backend.api.routes.Handle(mcpPath, backend.newFullCloudMCP())
+	backend.api.routes.HandleFunc("GET "+webhost.ProfilePath, backend.browserProfile)
+	backend.api.routes.HandleFunc("GET "+browserSessionPath, backend.browserSession)
 	return backend
 }
 
 // NewInCluster also owns the installed Pod watch and engine Console session.
-func NewInCluster() *Backend {
+func NewInCluster(files fs.FS) *Backend {
 	backend := New()
+	backend.browser = webhost.StaticHandler(files, backend.browserIssuerOrigin)
 	backend.proxy.observer.source = inClusterPods
 	backend.proxy.observer.newClient = backend.proxy.newMountedClient
 	backend.proxy.observer.wait = waitFor
@@ -70,7 +79,7 @@ func NewInCluster() *Backend {
 }
 
 func (backend *Backend) Handler() http.Handler {
-	return backend.api.routes
+	return http.HandlerFunc(backend.route)
 }
 
 type cloudAPI struct {

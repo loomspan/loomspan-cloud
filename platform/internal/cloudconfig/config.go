@@ -23,9 +23,11 @@ const (
 )
 
 type Startup struct {
-	Issuer         string
-	Postgres       Postgres
-	MissionTimeout MissionTimeoutPolicy
+	Issuer                 string
+	IssuerOrigin           string
+	SupabasePublishableKey string
+	Postgres               Postgres
+	MissionTimeout         MissionTimeoutPolicy
 }
 
 type MissionTimeoutPolicy struct {

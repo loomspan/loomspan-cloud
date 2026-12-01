@@ -245,6 +245,7 @@ func TestPackageManifestUsesExactDirectVersions(t *testing.T) {
 		t.Fatalf("package metadata does not match pinned tools: %+v", manifest)
 	}
 	expected := map[string]string{
+		"@supabase/auth-js":    "2.119.2",
 		"@axe-core/playwright": "4.12.1",
 		"@tailwindcss/vite":    "4.3.3", "react": "19.2.8", "react-aria-components": "1.19.0",
 		"react-dom": "19.2.8", "react-router": "8.3.0", "tailwindcss": "4.3.3",

@@ -62,6 +62,7 @@ func TestCreateApplicationRouteRequiresBearer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cloud.yaml")
 	if err := os.WriteFile(path, []byte(`startup:
   issuer: https://issuer.invalid/auth/v1
+  supabase-publishable-key: sb_publishable_fixture
   postgres:
     host: 127.0.0.1
     port: 5432
@@ -132,6 +133,7 @@ func TestFullCloudReadinessRecoversOnSameListener(t *testing.T) {
 	config := func(issuer, postgresHost string) string {
 		return fmt.Sprintf(`startup:
   issuer: %s
+  supabase-publishable-key: sb_publishable_fixture
   postgres:
     host: %s
     port: 5432

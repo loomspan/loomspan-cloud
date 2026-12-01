@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/webhost"
 )
 
 const (
@@ -82,7 +84,9 @@ func (backend *Backend) servingHandler() http.Handler {
 		if !ready {
 			_, pattern := backend.api.routes.Handler(request)
 			switch pattern {
-			case "POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
+			case mcpPath, "GET " + mcpMetadataPath, "GET " + protectedResourcePath,
+				"GET " + webhost.ProfilePath, "GET " + browserSessionPath,
+				"POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
 				"GET " + createApplicationPath, "GET " + applicationMembersPath, "PUT " + applicationMembersPath, "DELETE " + applicationMembersPath,
 				"GET " + applicationSkillRolesPath, "PUT " + applicationSkillRolesPath, "DELETE " + applicationSkillRolesPath,
 				"GET " + applicationSkillRoleGrantsPath, "PUT " + applicationSkillRoleGrantsPath, "DELETE " + applicationSkillRoleGrantsPath,

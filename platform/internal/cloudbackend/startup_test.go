@@ -24,6 +24,7 @@ func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { re
 
 const startupConfig = `startup:
   issuer: https://first.invalid/auth/v1
+  supabase-publishable-key: sb_publishable_fixture
   postgres:
     host: 127.0.0.1
     port: 5432

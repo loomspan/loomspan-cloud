@@ -48,7 +48,6 @@ func TestFullCloudWiresSharedProxyWithoutStandaloneRoutes(t *testing.T) {
 
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/"},
-		{http.MethodPost, "/mcp"},
 		{http.MethodPost, "/api/console/v1/bootstrap"},
 		{http.MethodPost, "/api/console/v1/pairing/exchange"},
 		{http.MethodPost, "/api/console/v1/observability/instance"},

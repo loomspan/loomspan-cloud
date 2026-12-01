@@ -21,6 +21,9 @@ import (
 
 type RuntimeState struct {
 	Startup       cloudconfig.Startup
+	publicOrigin  string
+	mcpResource   string
+	mcpMetadata   string
 	Reloadable    *cloudconfig.Reloadable
 	DB            *sql.DB
 	Verifier      *cloudauth.Verifier
@@ -113,6 +116,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		return
 	}
 	state.Verifier = cloudauth.New(state.Startup.Issuer, loop.deps.IssuerTransport)
+	state.setPublicOrigin(publicOrigin)
 	packRoot := loop.deps.PackRoot
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot

@@ -9,7 +9,7 @@ describe("Vite configuration", () => {
     expect(config.server).toBeUndefined();
   });
 
-  test("development config binds loopback and proxies only console paths", () => {
+  test("development config binds loopback and proxies the standalone and profile paths", () => {
     const config = createViteConfig({
       command: "serve",
       mode: "development",
@@ -17,7 +17,7 @@ describe("Vite configuration", () => {
     });
     expect(config.server?.host).toBe("127.0.0.1");
     expect(config.server?.strictPort).toBe(true);
-    expect(Object.keys(config.server?.proxy ?? {})).toEqual(["/api/console/"]);
+    expect(Object.keys(config.server?.proxy ?? {})).toEqual(["/api/console/", "/api/browser/profile"]);
   });
 
   test("activity streaming routes are proxied via /api/console/ prefix", () => {

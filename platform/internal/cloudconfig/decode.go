@@ -123,9 +123,10 @@ func integer(node *yaml.Node, path string) (int64, error) {
 
 const missionTimeoutDefaultKey = "mission-timeout-default"
 const missionTimeoutMaximumKey = "mission-timeout-maximum"
+const supabasePublishableKey = "supabase-publishable-key"
 
 func startupFields(node *yaml.Node) (map[string]*yaml.Node, error) {
-	return mapping(node, "startup", "issuer", "postgres", missionTimeoutDefaultKey, missionTimeoutMaximumKey)
+	return mapping(node, "startup", "issuer", "postgres", supabasePublishableKey, missionTimeoutDefaultKey, missionTimeoutMaximumKey)
 }
 
 func decodeStartup(node *yaml.Node) (Startup, error) {
@@ -139,8 +140,9 @@ func decodeStartup(node *yaml.Node) (Startup, error) {
 	}
 	address, err := url.Parse(issuer)
 	if err != nil || address.Scheme != "https" || address.Hostname() == "" ||
-		address.User != nil || strings.Contains(issuer, "#") || strings.HasSuffix(address.Host, ":") {
-		return Startup{}, errors.New("startup.issuer: expected an absolute HTTPS URL with a host and without user information or fragment")
+		address.User != nil || address.RawQuery != "" || address.ForceQuery ||
+		strings.Contains(issuer, "#") || strings.Contains(address.Host, ";") || strings.HasSuffix(address.Host, ":") {
+		return Startup{}, errors.New("startup.issuer: expected an absolute HTTPS URL with a host and without user information, query or fragment")
 	}
 	if strings.HasPrefix(address.Host, "[") || strings.Contains(address.Hostname(), ":") {
 		ip, err := netip.ParseAddr(address.Hostname())
@@ -154,12 +156,23 @@ func decodeStartup(node *yaml.Node) (Startup, error) {
 			return Startup{}, errors.New("startup.issuer: port must be between 1 and 65535")
 		}
 	}
+	publishableKey, err := requiredString(fields[supabasePublishableKey], "startup."+supabasePublishableKey)
+	suffix, publishable := strings.CutPrefix(publishableKey, "sb_publishable_")
+	if err != nil || !publishable || suffix == "" || strings.ContainsFunc(suffix, func(character rune) bool {
+		return !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+			character >= '0' && character <= '9' || character == '_' || character == '-')
+	}) {
+		return Startup{}, errors.New("startup.supabase-publishable-key: expected an sb_publishable_ key")
+	}
 	policy, err := decodeMissionTimeoutPolicy(fields)
 	if err != nil {
 		return Startup{}, err
 	}
 	database, err := decodePostgres(fields["postgres"])
-	return Startup{Issuer: issuer, Postgres: database, MissionTimeout: policy}, err
+	return Startup{
+		Issuer: issuer, IssuerOrigin: (&url.URL{Scheme: address.Scheme, Host: address.Host}).String(),
+		SupabasePublishableKey: publishableKey, Postgres: database, MissionTimeout: policy,
+	}, err
 }
 
 func decodeMissionTimeoutPolicy(fields map[string]*yaml.Node) (MissionTimeoutPolicy, error) {

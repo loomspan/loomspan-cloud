@@ -2,6 +2,7 @@ startup:
   mission-timeout-default: 60s
   mission-timeout-maximum: 120s
   issuer: https://project-ref.supabase.co/auth/v1
+  supabase-publishable-key: sb_publishable_replace-me
   postgres:
     host: db.project-ref.supabase.co
     port: 5432

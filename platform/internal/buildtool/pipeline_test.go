@@ -56,6 +56,24 @@ func TestRunPipelineExecutesRequiredOrder(t *testing.T) {
 	}
 }
 
+func TestFullCloudBuildVerifiesAssetsBeforeLinking(t *testing.T) {
+	var calls []phase
+	err := runPipeline(modeBuildCloud, pipelineContext{}, pipelineDependencies{run: func(current phase, _ pipelineContext) error {
+		calls = append(calls, current)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []phase{
+		phaseToolchains, phaseNPMCI, phaseAgentSkill, phaseAgentEval, phaseFrontendTypecheck, phaseFrontendCoverage,
+		phaseCleanAssets, phaseViteBuild, phaseGenerateManifest, phaseVerifyManifest, phaseGoTests, phaseCloudBuild,
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("Full Cloud phases = %v, want %v", calls, want)
+	}
+}
+
 func TestRunPipelineStopsAtEveryFailedPhase(t *testing.T) {
 	all := []phase{
 		phaseToolchains, phaseNPMCI, phaseAgentSkill, phaseAgentEval, phaseFrontendTypecheck, phaseFrontendCoverage,

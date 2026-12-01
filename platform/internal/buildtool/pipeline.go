@@ -27,6 +27,7 @@ const (
 	phaseVerifyManifest    phase = "verify asset manifest"
 	phaseGoTests           phase = "test Go module"
 	phaseGoBuild           phase = "build executable"
+	phaseCloudBuild        phase = "build Full Cloud executable"
 )
 
 type pipelineContext struct {
@@ -54,6 +55,8 @@ func runPipeline(mode buildMode, context pipelineContext, dependencies pipelineD
 	}
 	if mode == modeBuild || mode == modePackage {
 		phases = append(phases, phaseGoBuild)
+	} else if mode == modeBuildCloud {
+		phases = append(phases, phaseCloudBuild)
 	}
 	for _, current := range phases {
 		if err := dependencies.run(current, context); err != nil {

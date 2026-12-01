@@ -314,6 +314,7 @@ func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings 
 	path := filepath.Join(t.TempDir(), "cloud.yaml")
 	replaceConfig(t, path, fmt.Sprintf(`startup:
   issuer: %q
+  supabase-publishable-key: sb_publishable_fixture
   postgres:
     host: %q
     port: %d
