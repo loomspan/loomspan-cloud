@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
@@ -85,15 +84,6 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 	if got := status(); got.ServingStatus != "serving" {
 		t.Fatalf("confirmed observation was not serving: %+v", got)
 	}
-	ops := stateOf(t, fixture.backend).publications
-	exchange := ops.exchange
-	ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
-		outcome, reply := exchange(intent)
-		if reply.Disposition == applicationclient.PublishAmbiguous {
-			reply.ObservedAt = reply.ObservedAt.Add(-publicationDispatchHold)
-		}
-		return outcome, reply
-	}
 	packA := data("late")
 	aRevision := fixture.stage(t, packA, validEngineReport).revision(t, "completed")
 	caller, cancel := context.WithCancel(ctx)
@@ -119,7 +109,13 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 		t.Fatalf("pending receipt changed serving: %+v", got)
 	}
 	dispatchedA.reply <- reviewedPackReply{}
-	awaitFixtureReceipt(t, fixture, lost.RequestID, publicationUnconfirmed)
+	unknown := awaitFixtureReceipt(t, fixture, lost.RequestID, publicationUnknown)
+	if got := status(); got.LatestOperation == nil || got.LatestOperation.RequestID != unknown.RequestID ||
+		got.LatestOperation.Status != publicationUnknown || got.LatestOperation.Message == nil ||
+		*got.LatestOperation.Message != publicationReplyLostMessage || got.LastConfirmation == nil ||
+		!got.LastConfirmation.ConfirmedAt.Equal(*prior.ConfirmedAt) {
+		t.Fatalf("unknown outcome status = %+v", got)
+	}
 
 	packB := data("newer rejected")
 	bRevision := fixture.stage(t, packB, validEngineReport).revision(t, "completed")
@@ -128,13 +124,21 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 	fixture.next(t, "/internal/v1/publish", packB).reply <- reviewedPackReply{422, "Candidate was rejected."}
 	failed := reviewedPublicationResponse(readStageResponse(t, resultB)).receipt(t, 422, publicationFailed)
 	observed.Store(&restartObservation{lost.TargetVersion, "late-live"})
-	late := awaitFixtureReceipt(t, fixture, lost.RequestID, publicationSucceeded)
+	target, eligible := fixture.backend.PlacementTarget()
+	if !eligible {
+		t.Fatal("fixture lost its current engine")
+	}
+	snapshot, err := stateOf(t, fixture.backend).publications.refresh(ctx, target.Identity)
+	if err != nil || !observesVersion(snapshot, namespace, lost.TargetVersion) {
+		t.Fatalf("late version was not observed: %+v (%v)", snapshot, err)
+	}
+	awaitFixtureReceipt(t, fixture, lost.RequestID, publicationUnknown)
 	got := status()
 	if got.LatestOperation == nil || got.LastConfirmation == nil || got.LatestOperation.RequestID != failed.RequestID || got.LatestOperation.Message == nil ||
 		*got.LatestOperation.Message != "Candidate was rejected." ||
 		got.LastConfirmation.Operation != publicationOperationPublish ||
-		!got.LastConfirmation.ConfirmedAt.Equal(*late.ConfirmedAt) || got.ServingStatus != "serving" {
-		t.Fatalf("late confirmation changed acceptance order: %+v", got)
+		!got.LastConfirmation.ConfirmedAt.Equal(*prior.ConfirmedAt) || got.ServingStatus != "serving" {
+		t.Fatalf("late observation changed receipt status: %+v", got)
 	}
 	if found := latest(); found == nil || found.RequestID != failed.RequestID {
 		t.Fatal("latest route returned last confirmation")
@@ -142,9 +146,7 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 	assertFixtureVersion(t, fixture, prior.TargetVersion)
 	invokeCall(ctx, base, namespace, bearer, strings.NewReader(`{"skill":"echo","input":{}}`)).want(t, 200, lost.TargetVersion)
 	history := readRetainedHistory(t, fixture, "").Published
-	if len(history) != 2 || history[0].Version != late.TargetVersion || history[0].Current ||
-		history[0].PublishedBy != testissuer.OwnerEmail || !history[0].FirstConfirmedAt.Equal(*late.ConfirmedAt) ||
-		history[1].Version != prior.TargetVersion || !history[1].Current {
+	if len(history) != 1 || history[0].Version != prior.TargetVersion || !history[0].Current {
 		t.Fatalf("published provenance changed: %+v", history)
 	}
 
@@ -157,8 +159,8 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 		!got.LastConfirmation.ConfirmedAt.Equal(*restarted.ConfirmedAt) {
 		t.Fatalf("Restart confirmation absent from status: %+v", got.LastConfirmation)
 	}
-	if got := readRetainedHistory(t, fixture, "").Published; len(got) != 2 ||
-		!got[1].FirstConfirmedAt.Equal(*prior.ConfirmedAt) {
+	if got := readRetainedHistory(t, fixture, "").Published; len(got) != 1 ||
+		!got[0].FirstConfirmedAt.Equal(*prior.ConfirmedAt) {
 		t.Fatalf("Restart changed pack history: %+v", got)
 	}
 
@@ -168,7 +170,7 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 	foreignRevision := sendStage(http.DefaultClient, request).revision(t, "unavailable")
 	foreignID := seedConfirmedPublication(t, fixture.db, otherNamespace, foreignRevision.RevisionID, "foreign-version")
 	beforeProbes, beforeInvokes := probes.Load(), invokes.Load()
-	poll(late.RequestID).receipt(t, 200, publicationSucceeded)
+	poll(lost.RequestID).receipt(t, 200, publicationUnknown)
 	poll(failed.RequestID).receipt(t, 200, publicationFailed)
 	missing, foreign := poll("missing"), poll(foreignID)
 	missing.want(t, 404)

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 )
 
 type restartObservation struct {
@@ -93,8 +91,8 @@ func TestRestartPublicationIntegration(t *testing.T) {
 		}{
 			{"acknowledged", "origin", "edited", "", 204, 200, publicationSucceeded},
 			{"preparation rejection", "edited", "", "fixture: preparation rejected exactly\n", 422, 422, publicationFailed},
-			{"lost reply with generation", "edited", "later", "", 0, 200, publicationSucceeded},
-			{"lost reply with absence on sole Ready=False pod", "", "restored", "", 0, 200, publicationSucceeded},
+			{"lost reply with generation", "edited", "", "", 0, 502, publicationUnknown},
+			{"acknowledged after absence on sole Ready=False pod", "", "restored", "", 204, 200, publicationSucceeded},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				if test.prior == "" {
@@ -113,20 +111,9 @@ func TestRestartPublicationIntegration(t *testing.T) {
 				}
 				exchange.reply <- reviewedPackReply{test.engineStatus, test.diagnostic}
 				if test.next != "" {
-					awaitFixtureReceipt(t, fixture, id, publicationUnconfirmed)
+					awaitFixtureReceipt(t, fixture, id, publicationPending)
 					if len(pending) != 0 {
 						t.Fatal("Restart returned before a new generation was observed")
-					}
-					if test.engineStatus == 0 && test.prior != "" {
-						originalSession, eligible := fixture.backend.PlacementTarget()
-						if !eligible {
-							t.Fatal("expected original Console session before reconnect")
-						}
-						originalSession.session.cancel()
-						eventually(t, "the same JVM reconnected after dispatch", func() bool {
-							target, eligible := fixture.backend.PlacementTarget()
-							return eligible && target.Identity == originalSession.Identity && target.session != originalSession.session
-						})
 					}
 					observed.Store(&restartObservation{original.TargetVersion, test.next})
 				}
@@ -154,82 +141,6 @@ func TestRestartPublicationIntegration(t *testing.T) {
 			t.Fatalf("Restart missing-variable diagnostics = %+v", missing)
 		}
 	})
-	t.Run("publish then restart", func(t *testing.T) {
-		fixture, observed := startRestartFixture(t, "restart_after_publish")
-		packP := stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", "P"})
-		stageP := fixture.stage(t, packP, validEngineReport).revision(t, "completed")
-		p := publishRetainedFixturePack(t, fixture, stageP.RevisionID, packP, 204)
-		observed.Store(&restartObservation{p.TargetVersion, "origin-P"})
-		packB := stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", "B"})
-		stageB := fixture.stage(t, packB, validEngineReport).revision(t, "completed")
-		pendingB := startReviewedRequest(fixture.publish(stageB.RevisionID, ""))
-		fixture.next(t, "/internal/v1/validate", packB).reply <- reviewedPackReply{200, validEngineReport}
-		dispatchB := fixture.next(t, "/internal/v1/publish", packB)
-		dispatchB.reply <- reviewedPackReply{}
-		pendingR := startReviewedRequest(restartRequest(fixture))
-		var rID, rTarget, rRevision string
-		var rPod sql.NullString
-		eventually(t, "R is accepted while B is unconfirmed", func() bool {
-			return fixture.db.QueryRowContext(fixture.ctx, `SELECT request_id, target_version, revision_id, pod_uid
-				FROM cloud_publication_requests WHERE namespace=$1 AND operation='restart'`, fixture.namespace).
-				Scan(&rID, &rTarget, &rRevision, &rPod) == nil
-		})
-		if rTarget != p.TargetVersion || rRevision != stageP.RevisionID || rPod.Valid || len(fixture.exchanges) != 0 {
-			t.Fatal("queued Restart did not protect the earlier durable intent")
-		}
-		observed.Store(&restartObservation{dispatchB.metadata.PublicationVersion, "candidate-B"})
-		dispatchR := fixture.next(t, "/internal/v1/publish", packP)
-		if dispatchR.metadata.PublicationVersion != p.TargetVersion || assertRestartDispatch(t, fixture, p.TargetVersion, "candidate-B") != rID {
-			t.Fatal("R switched away from its accepted version or used the wrong pre-dispatch generation")
-		}
-		b := reviewedPublicationResponse(readStageResponse(t, pendingB)).receipt(t, 200, publicationSucceeded)
-		assertFixtureVersion(t, fixture, p.TargetVersion)
-		observed.Store(&restartObservation{p.TargetVersion, "restart-P"})
-		dispatchR.reply <- reviewedPackReply{204, ""}
-		r := reviewedPublicationResponse(readStageResponse(t, pendingR)).operationReceipt(t, 200, publicationSucceeded, publicationOperationRestart)
-		assertFixtureVersion(t, fixture, p.TargetVersion)
-		if r.RequestID != rID || r.RequestID == b.RequestID || r.TargetVersion != p.TargetVersion ||
-			b.TargetVersion != dispatchB.metadata.PublicationVersion || len(fixture.exchanges) != 0 {
-			t.Fatalf("mixed receipts B=%+v R=%+v", b, r)
-		}
-	})
-	t.Run("restart then publish", func(t *testing.T) {
-		fixture, observed := startRestartFixture(t, "publish_after_restart")
-		packP := stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", "P"})
-		stageP := fixture.stage(t, packP, validEngineReport).revision(t, "completed")
-		p := publishRetainedFixturePack(t, fixture, stageP.RevisionID, packP, 204)
-		observed.Store(&restartObservation{p.TargetVersion, "origin-P"})
-		packB := stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", "B"})
-		stageB := fixture.stage(t, packB, validEngineReport).revision(t, "completed")
-		pendingR := startReviewedRequest(restartRequest(fixture))
-		dispatchR := fixture.next(t, "/internal/v1/publish", packP)
-		rID := assertRestartDispatch(t, fixture, p.TargetVersion, "origin-P")
-		pendingB := startReviewedRequest(fixture.publish(stageB.RevisionID, ""))
-		var queuedB string
-		eventually(t, "B has a durable pending receipt behind the Restart", func() bool {
-			return fixture.db.QueryRowContext(fixture.ctx, `SELECT request_id FROM cloud_publication_requests
-				WHERE namespace=$1 AND revision_id=$2 AND operation='publish' AND status='pending' AND pod_uid IS NULL`,
-				fixture.namespace, stageB.RevisionID).Scan(&queuedB) == nil
-		})
-		dispatchR.reply <- reviewedPackReply{204, ""}
-		awaitFixtureReceipt(t, fixture, rID, publicationUnconfirmed)
-		if len(fixture.exchanges) != 0 {
-			t.Fatal("later Publish escaped the Restart confirmation hold")
-		}
-		observed.Store(&restartObservation{p.TargetVersion, "restart-P"})
-		fixture.next(t, "/internal/v1/validate", packB).reply <- reviewedPackReply{200, validEngineReport}
-		dispatchB := fixture.next(t, "/internal/v1/publish", packB)
-		r := reviewedPublicationResponse(readStageResponse(t, pendingR)).operationReceipt(t, 200, publicationSucceeded, publicationOperationRestart)
-		assertFixtureVersion(t, fixture, p.TargetVersion)
-		dispatchB.reply <- reviewedPackReply{409, "B rejected"}
-		b := reviewedPublicationResponse(readStageResponse(t, pendingB)).receipt(t, 409, publicationFailed)
-		assertFixtureVersion(t, fixture, p.TargetVersion)
-		latest, err := (postgresPublicationStore{db: fixture.db}).latestReceipt(fixture.ctx, fixture.namespace)
-		if err != nil || latest.RequestID != b.RequestID || b.RequestID != queuedB || b.Status != publicationFailed ||
-			r.RequestID != rID || r.TargetVersion != p.TargetVersion || len(fixture.exchanges) != 0 {
-			t.Fatalf("mixed lost acceptance order: R=%+v B=%+v latest=%+v %v", r, b, latest, err)
-		}
-	})
 	t.Run("late Publish after rejected successor serves observed version without re-publish", func(t *testing.T) {
 		var observed atomic.Pointer[restartObservation]
 		fixture := startReviewedPackFixtureWithInvoke(t, "late_publish_routing", func() string {
@@ -241,15 +152,6 @@ func TestRestartPublicationIntegration(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"result":%q,"sessionId":"fixture-session"}`, observed.Load().version)
 		})
-		ops := stateOf(t, fixture.backend).publications
-		exchange := ops.exchange
-		ops.exchange = func(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
-			outcome, reply := exchange(intent)
-			if reply.Disposition == applicationclient.PublishAmbiguous {
-				reply.ObservedAt = reply.ObservedAt.Add(-publicationDispatchHold)
-			}
-			return outcome, reply
-		}
 		pack := func(asset string) []byte {
 			return stageArchive(t, fixture.namespace, "loomspan: {}\n", stageEntry{"asset", asset})
 		}
@@ -259,14 +161,22 @@ func TestRestartPublicationIntegration(t *testing.T) {
 		observed.Store(&restartObservation{p.TargetVersion, "origin-P"})
 		stageA := fixture.stage(t, packA, validEngineReport).revision(t, "completed")
 		a := publishRetainedFixturePack(t, fixture, stageA.RevisionID, packA, 0)
-		awaitFixtureReceipt(t, fixture, a.RequestID, publicationUnconfirmed)
+		awaitFixtureReceipt(t, fixture, a.RequestID, publicationUnknown)
 		stageB := fixture.stage(t, packB, validEngineReport).revision(t, "completed")
 		pendingB := startReviewedRequest(fixture.publish(stageB.RevisionID, ""))
 		fixture.next(t, "/internal/v1/validate", packB).reply <- reviewedPackReply{200, validEngineReport}
 		fixture.next(t, "/internal/v1/publish", packB).reply <- reviewedPackReply{409, "B rejected"}
 		b := reviewedPublicationResponse(readStageResponse(t, pendingB)).receipt(t, 409, publicationFailed)
 		observed.Store(&restartObservation{a.TargetVersion, "late-A"})
-		awaitFixtureReceipt(t, fixture, a.RequestID, publicationSucceeded)
+		target, eligible := fixture.backend.PlacementTarget()
+		if !eligible {
+			t.Fatal("fixture lost its engine")
+		}
+		snapshot, err := stateOf(t, fixture.backend).publications.refresh(fixture.ctx, target.Identity)
+		if err != nil || !observesVersion(snapshot, fixture.namespace, a.TargetVersion) {
+			t.Fatalf("late A was not observed: %+v (%v)", snapshot, err)
+		}
+		awaitFixtureReceipt(t, fixture, a.RequestID, publicationUnknown)
 		assertFixtureVersion(t, fixture, p.TargetVersion)
 		latest, err := (postgresPublicationStore{db: fixture.db}).latestReceipt(fixture.ctx, fixture.namespace)
 		if err != nil || latest.RequestID != b.RequestID || latest.Status != publicationFailed {

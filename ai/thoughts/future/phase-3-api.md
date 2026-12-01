@@ -56,6 +56,8 @@ PR 2.3.5 exposes the existing Phase 1–2 shared operations through MCP. Their s
 | 2.3.5 | GET /operations-log | `get_operations_log(applicationId)` | Unpaged `entries` in append order |
 | 2.3.6 | POST /promotions | `promote_pack(sourceApplicationId, destinationApplicationId, publicationVersion)` | REST path identifies destination; JSON body is `{sourceApplicationId, publicationVersion}`. Returns ordinary destination staging result |
 
+PR 2.3.12 applies one shared Publish/Restart admission decision per application. A busy MCP tool error identifies the active request ID. A terminal unknown outcome identifies the accepted request ID and tells the caller the engine may have applied the change. Either receipt lookup exposes the same durable status as REST. The administration UI consumes these outcomes when its Publish and Restart controls ship.
+
 [Phase 1 staging and publication](phase-1-rest-api.md) · [Phase 2 lifecycle and settings](phase-2-rest-api.md) · [Promotion](go-backend-roadmap.md#publication-promotion)
 
 ## Documentation, Invoke and invocation history

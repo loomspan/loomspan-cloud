@@ -38,7 +38,7 @@ Set `loomspan.shutdown.timeout=60s` for V1. When Framework closes admission, all
 
 Once Go observes that an engine pod is terminating, it stops sending publish and validate requests to that pod. In single-engine V1, Go tells the caller that the engine is shutting down, the request was not sent, and they can retry when the engine is available.
 
-For requests already dispatched, Go handles any engine response normally. If shutdown interrupts the response, Go tells a validation caller that the result is unavailable and validation can be retried. For a publish request, Go follows the [unconfirmed publication procedure](go-backend-roadmap.md#unconfirmed-publications) and tells the caller if it could not confirm publication during shutdown.
+For requests already dispatched, Go handles any engine response normally. If shutdown interrupts the response, Go tells a validation caller that the result is unavailable and validation can be retried. For a Manager Publish or Restart, a lost reply after possible dispatch ends the request with [outcome unknown](go-backend-roadmap.md#publication-attempts).
 
 ### Administrative runtime settings
 

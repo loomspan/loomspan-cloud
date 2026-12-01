@@ -74,6 +74,10 @@ func writePublicationResult(writer http.ResponseWriter, request *http.Request, s
 		if selection.Code == "already_published" {
 			status = http.StatusOK
 		}
+		if selection.Code == "publication_in_progress" && request.ProtoMajor == 1 && request.ContentLength != 0 {
+			// Prevent net/http from draining a possibly unread body before sending the conflict.
+			writer.Header().Set("Connection", "close")
+		}
 		writeJSON(writer, status, selection)
 	case writeOperationError(writer, state.logger, err):
 	case state.publications.ctx.Err() != nil &&

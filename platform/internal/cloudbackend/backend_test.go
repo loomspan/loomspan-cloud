@@ -90,7 +90,7 @@ func TestEngineWorkerFailureLeavesDatabaseReadinessIndependent(t *testing.T) {
 			Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
 			Migrate:               func(context.Context, *sql.DB) error { return nil },
 			InitializeVariableKey: fakeVariableKey,
-			PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
+			ClassifyPublications:  func(context.Context, *sql.DB) error { return nil },
 		})
 	}()
 	endpoint := "http://" + listener.Addr().String() + ReadinessPath

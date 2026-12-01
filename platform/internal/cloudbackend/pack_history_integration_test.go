@@ -94,7 +94,7 @@ func publishRetainedFixturePack(t *testing.T, fixture reviewedPackFixture, revis
 	published := publicationSucceeded
 	httpStatus := http.StatusOK
 	if status == 0 {
-		published, httpStatus = publicationUnconfirmed, http.StatusAccepted
+		published, httpStatus = publicationUnknown, http.StatusBadGateway
 	}
 	result := receipt.receipt(t, httpStatus, published)
 	if result.TargetVersion != dispatched.metadata.PublicationVersion {
@@ -179,7 +179,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	b := sendStage(http.DefaultClient, fixture.upload(bData)).revision(t, "unavailable")
 	store := stateOf(t, fixture.backend).publications.store.(postgresPublicationStore)
 	// A pending Publish has a selector of its own, but it has no confirmed version to download.
-	pending, err := store.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: b.RevisionID})
+	pending, err := store.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: b.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,12 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 			}
 		}
 	}
-	restart, err := store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
+	if _, err := store.record(ctx, pending, publicationOutcome{
+		status: publicationFailed, failureCode: http.StatusServiceUnavailable, message: "Interrupted before dispatch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +378,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	verifyPackDownload(t, fixture, "publicationVersion", aReceipt.TargetVersion, aData)
 }
 
-func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
+func TestRetainedPackUnknownOutcomeIntegration(t *testing.T) {
 	var observedVersion atomic.Pointer[string]
 	fixture := startReviewedPackFixtureWithObservation(t, "retained_late", func() string {
 		if version := observedVersion.Load(); version != nil {
@@ -389,7 +394,6 @@ func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
 		outcome, reply := exchange(intent)
 		if reply.Disposition == applicationclient.PublishAmbiguous {
 			ambiguous.Add(1)
-			reply.ObservedAt = reply.ObservedAt.Add(-publicationDispatchHold)
 		}
 		return outcome, reply
 	}
@@ -410,50 +414,48 @@ func TestRetainedPackLateConfirmationIntegration(t *testing.T) {
 	}
 	checkPublicationLogEntries(t, publicationLogEntries(read(), pendingReceipt.RequestID), pendingReceipt, "")
 	publish.reply <- reviewedPackReply{}
-	aReceipt := reviewedPublicationResponse(readStageResponse(t, pending)).receipt(t, http.StatusAccepted, publicationUnconfirmed)
+	aReceipt := reviewedPublicationResponse(readStageResponse(t, pending)).receipt(t, http.StatusBadGateway, publicationUnknown)
 	if aReceipt.RequestID != pendingReceipt.RequestID || aReceipt.TargetVersion != pendingReceipt.TargetVersion {
 		t.Fatal("lost reply changed the pending receipt identity")
 	}
 	if ambiguous.Load() != 1 {
 		t.Fatal("A's connection drop did not produce a real ambiguous engine result")
 	}
-	eventually(t, "lost reply recorded as unconfirmed", func() bool {
+	eventually(t, "lost reply recorded as unknown", func() bool {
 		result := publicationCall(fixture.ctx, http.MethodGet, fixture.base, fixture.namespace, fixture.owner, aReceipt.RequestID)
 		var receipt publicationReceipt
 		return result.err == nil && result.status == http.StatusOK && json.Unmarshal(result.body, &receipt) == nil &&
-			receipt.Status == publicationUnconfirmed && receipt.TargetVersion == aReceipt.TargetVersion
+			receipt.Status == publicationUnknown && receipt.TargetVersion == aReceipt.TargetVersion
 	})
 	if first := readRetainedHistory(t, fixture, ""); len(first.Published) != 0 {
-		t.Fatal("an unconfirmed Publish appeared in retained versions")
+		t.Fatal("an unknown Publish appeared in retained versions")
 	}
-	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), aReceipt, "")
+	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), aReceipt, publicationUnknown)
 	b := fixture.stage(t, bData, validEngineReport).revision(t, "completed")
 	bReceipt := publishRetainedFixturePack(t, fixture, b.RevisionID, bData, http.StatusNoContent)
 	c := fixture.stage(t, cData, validEngineReport).revision(t, "completed")
 	cReceipt := publishRetainedFixturePack(t, fixture, c.RevisionID, cData, http.StatusNoContent)
 	observedVersion.Store(&aReceipt.TargetVersion)
-	var late publicationReceipt
-	eventually(t, "authenticated same-JVM snapshot confirmed A after B and C", func() bool {
-		result := publicationCall(fixture.ctx, http.MethodGet, fixture.base, fixture.namespace, fixture.owner, aReceipt.RequestID)
-		return result.err == nil && result.status == http.StatusOK && json.Unmarshal(result.body, &late) == nil &&
-			late.Status == publicationSucceeded && late.ConfirmedAt != nil
-	})
-	if late.RequestID != aReceipt.RequestID || late.TargetVersion != aReceipt.TargetVersion || !late.ConfirmedAt.After(*cReceipt.ConfirmedAt) {
-		t.Fatalf("unexpected late receipt: %+v", late)
+	target, eligible := fixture.backend.PlacementTarget()
+	if !eligible {
+		t.Fatal("fixture lost its engine before the late observation")
 	}
-	eventually(t, "late outcome appended", func() bool {
-		return len(publicationLogEntries(read(), aReceipt.RequestID)) == 2
-	})
-	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), late, publicationSucceeded)
+	snapshot, err := ops.refresh(fixture.ctx, target.Identity)
+	if err != nil || !observesVersion(snapshot, fixture.namespace, aReceipt.TargetVersion) {
+		t.Fatalf("late A was not observed: %+v (%v)", snapshot, err)
+	}
+	late := awaitFixtureReceipt(t, fixture, aReceipt.RequestID, publicationUnknown)
+	if late.TargetVersion != aReceipt.TargetVersion || late.ConfirmedAt != nil || late.Message == nil ||
+		*late.Message != publicationReplyLostMessage {
+		t.Fatalf("observation changed the terminal receipt: %+v", late)
+	}
+	checkPublicationLogEntries(t, publicationLogEntries(read(), aReceipt.RequestID), late, publicationUnknown)
 	stopPackFixturePlacement(t, fixture)
 	history := readRetainedHistory(t, fixture, "").Published
-	if len(history) != 3 || history[0].Version != late.TargetVersion || history[0].Current ||
-		history[0].PublishedBy != testissuer.OwnerEmail || !history[0].FirstConfirmedAt.Equal(*late.ConfirmedAt) ||
-		history[1].Version != cReceipt.TargetVersion || !history[1].Current ||
-		history[2].Version != bReceipt.TargetVersion || history[2].Current {
-		t.Fatalf("late publication history = %+v", history)
+	if len(history) != 2 || history[0].Version != cReceipt.TargetVersion || !history[0].Current ||
+		history[1].Version != bReceipt.TargetVersion || history[1].Current {
+		t.Fatalf("unknown outcome changed publication history: %+v", history)
 	}
-	verifyPackDownload(t, fixture, "publicationVersion", late.TargetVersion, aData)
 	verifyPackDownload(t, fixture, "publicationVersion", bReceipt.TargetVersion, bData)
 	verifyPackDownload(t, fixture, "publicationVersion", cReceipt.TargetVersion, cData)
 	bStatus := publicationCall(fixture.ctx, http.MethodGet, fixture.base, fixture.namespace, fixture.owner, bReceipt.RequestID).

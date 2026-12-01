@@ -85,7 +85,8 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
     } else if (pathname === ownedPath + "/status") {
       await route.fulfill({ json: {
         servingStatus: "serving",
-        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: "pending" },
+        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: "outcome_unknown",
+          message: "The publication may have been applied." },
         lastConfirmation: { operation: "publish", confirmedAt: "2026-11-30T00:30:00Z" }, restoreFailure: null,
       } });
     } else if (pathname === ownedPath + "/packs") {
@@ -122,6 +123,8 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
   await expect(page.getByText("Serving", { exact: true })).toBeVisible();
   await expect(page.getByText("Target version")).toBeVisible();
   await expect(page.getByText("version-B")).toBeVisible();
+  await expect(page.getByText("Outcome unknown")).toBeVisible();
+  await expect(page.getByText("The publication may have been applied.")).toBeVisible();
 
   const direct = await context.newPage();
   await direct.goto(origin + documentation);

@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,61 +212,125 @@ func TestCloudMCPPackTransferIntegration(t *testing.T) {
 	mcpExpectError(t, mcpTool(t, fixture, foreign, "download_pack", validate), "Application not found.")
 }
 
-func TestCloudMCPQueuedPublishIntegration(t *testing.T) {
-	fixture, observed := startRestartFixture(t, "mcp_queued_publish")
+func TestCloudMCPPublicationBusyIntegration(t *testing.T) {
+	var observed atomic.Pointer[restartObservation]
+	fixture := startReviewedPackFixtureWithStartup(t, "mcp_publication_busy",
+		func() string { return restartObservationRows(observed.Load()) }, nil,
+		StartupDependencies{ApplicationLogRoot: t.TempDir()}, slog.New(slog.DiscardHandler))
 	session := fixtureMCP(t, fixture, testissuer.OwnerEmail)
 	app := fixture.namespace
 	aData := stageArchive(t, app, "loomspan: {}\n", stageEntry{"asset", "A"})
 	bData := stageArchive(t, app, "loomspan: {}\n", stageEntry{"asset", "B"})
 	a := stageMCPPack(t, fixture, session, aData, validEngineReport)
 	b := stageMCPPack(t, fixture, session, bData, validEngineReport)
-	first := startMCPCall(fixture.ctx, session, "publish_pack", mcpArgs{"applicationId": app, "selectedRevisionId": a.RevisionID, "currentStagedRevisionId": b.RevisionID})
+	firstCtx, cancelFirst := context.WithCancel(fixture.ctx)
+	defer cancelFirst()
+	first := startReviewedRequest(fixture.request(firstCtx, app, "/publish",
+		fmt.Sprintf(`{"selectedRevisionId":%q,"currentStagedRevisionId":%q}`, a.RevisionID, b.RevisionID)))
 	fixture.next(t, "/internal/v1/validate", aData).reply <- reviewedPackReply{200, validEngineReport}
-	aDispatch := fixture.next(t, "/internal/v1/publish", aData)
-	aDispatch.reply <- reviewedPackReply{}
-	second := startMCPCall(fixture.ctx, session, "publish_pack", mcpArgs{"applicationId": app, "selectedRevisionId": b.RevisionID})
-	var requestID, targetVersion string
-	var pod sql.NullString
-	eventually(t, "B durably queued", func() bool {
-		return fixture.db.QueryRowContext(fixture.ctx, `SELECT request_id, target_version, pod_uid FROM cloud_publication_requests
-			WHERE namespace=$1 AND revision_id=$2 AND status='pending'`, app, b.RevisionID).Scan(&requestID, &targetVersion, &pod) == nil && !pod.Valid
-	})
-	hold := time.NewTimer(31 * time.Second)
-	defer hold.Stop()
-	select {
-	case <-hold.C:
-	case result := <-second:
-		t.Fatalf("queued MCP Publish returned before its predecessor cleared: %s (%v)", result.result.Structured, result.err)
-	case exchange := <-fixture.exchanges:
-		t.Fatalf("queued MCP Publish dispatched early: %s", exchange.path)
-	case <-fixture.ctx.Done():
-		t.Fatal(fixture.ctx.Err())
+	dispatch := fixture.next(t, "/internal/v1/publish", aData)
+	var requestID string
+	if err := fixture.db.QueryRowContext(fixture.ctx,
+		`SELECT request_id FROM cloud_publication_requests WHERE namespace=$1 AND status='pending'`, app).Scan(&requestID); err != nil {
+		t.Fatal(err)
 	}
-	pending := mcpDecode[publicationReceipt](t, mcpTool(t, fixture, session, "get_operation_request", mcpArgs{"applicationId": app, "requestId": requestID}))
-	if pending.Status != publicationPending || pending.TargetVersion != targetVersion {
-		t.Fatalf("B lost its original pending receipt: %+v", pending)
-	}
-	aResult := mcpDecode[publicationReceipt](t, awaitMCPCall(t, first))
-	if aResult.Status != publicationUnconfirmed || aResult.RequestID == "" || aResult.TargetVersion != aDispatch.metadata.PublicationVersion ||
-		aResult.Message == nil || !strings.Contains(*aResult.Message, "may still") {
-		t.Fatalf("first call did not keep its original ambiguous receipt: %+v", aResult)
-	}
-	observed.Store(&restartObservation{aDispatch.metadata.PublicationVersion, "generation-A"})
-	fixture.next(t, "/internal/v1/validate", bData).reply <- reviewedPackReply{200, validEngineReport}
-	bDispatch := fixture.next(t, "/internal/v1/publish", bData)
-	bDispatch.reply <- reviewedPackReply{204, ""}
-	result := mcpDecode[publicationReceipt](t, awaitMCPCall(t, second))
-	if result.Status != publicationSucceeded || result.RequestID != requestID || result.TargetVersion != targetVersion ||
-		result.ConfirmedAt == nil || bDispatch.metadata.PublicationVersion != targetVersion || len(fixture.exchanges) != 0 {
-		t.Fatalf("original B call did not return confirmed success after one dispatch: %+v", result)
-	}
-	exact := mcpDecode[publicationReceipt](t, mcpTool(t, fixture, session, "get_operation_request", mcpArgs{"applicationId": app, "requestId": requestID}))
-	if exact.RequestID != requestID || exact.Status != publicationSucceeded {
-		t.Fatalf("durable B receipt = %+v", exact)
-	}
-	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests", 2)
-}
 
+	assertBusy := func(tool string, args mcpArgs) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(fixture.ctx, 2*time.Second)
+		defer cancel()
+		result, err := session.CallResult(ctx, tool, args)
+		var busy publicationSelection
+		if err != nil || !result.IsError || json.Unmarshal(result.Structured, &busy) != nil ||
+			busy.Code != "publication_in_progress" || busy.RequestID != requestID {
+			t.Fatalf("expected immediate busy error for %s: %+v (%v)", requestID, result, err)
+		}
+	}
+	appArg := mcpArgs{"applicationId": app}
+	publishB := mcpArgs{"applicationId": app, "selectedRevisionId": b.RevisionID}
+	assertBusy("publish_pack", publishB)
+	assertBusy("restart_application", appArg)
+	cancelFirst()
+	if result := <-first; result.err == nil {
+		t.Fatalf("canceled caller returned HTTP %d", result.status)
+	}
+	assertBusy("publish_pack", publishB)
+	const lowerRole = "busy-caller@example.test"
+	membershipCall(t, fixture.ctx, fixture.base, app, fixture.owner, http.MethodPut, "/members", memberBody(lowerRole, CallerRole)).want(t, 204)
+	lower := mcpTool(t, fixture, fixtureMCP(t, fixture, lowerRole), "restart_application", appArg)
+	mcpExpectError(t, lower, "permission")
+	if bytes.Contains(lower.Structured, []byte(requestID)) || strings.Contains(lower.Text, requestID) {
+		t.Fatal("Caller learned the Manager's active request identity")
+	}
+	sqlExec(t, fixture.db, "UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", app)
+	deleting := reviewedPublicationResponse(sendStage(http.DefaultClient, restartRequest(fixture)))
+	deleting.want(t, http.StatusConflict, "Deleting")
+	if bytes.Contains(deleting.body, []byte(requestID)) {
+		t.Fatal("Deleting application exposed an active request identity")
+	}
+	sqlExec(t, fixture.db, "UPDATE cloud_applications SET lifecycle_state='Active' WHERE namespace=$1", app)
+	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests", 1)
+	if len(fixture.exchanges) != 0 {
+		t.Fatal("overlapping request reached the engine")
+	}
+	var attempts []operationLogEntry
+	for _, entry := range readOperationsLog(t, fixture.ctx, fixture.base, app, fixture.owner) {
+		if entry.Action == publicationOperationPublish || entry.Action == publicationOperationRestart {
+			attempts = append(attempts, entry)
+		}
+	}
+	if len(attempts) != 1 || attempts[0].RequestID != requestID || attempts[0].Event != "accepted" {
+		t.Fatalf("overlap added a publication log event: %+v", attempts)
+	}
+	other := fixture
+	other.namespace = createStageApplication(t, fixture.ctx, fixture.base, fixture.owner, "other")
+	otherData := stageArchive(t, other.namespace, "loomspan: {}\n", stageEntry{"asset", "independent"})
+	otherPack := stageMCPPack(t, other, session, otherData, validEngineReport)
+	publishRetainedFixturePack(t, other, otherPack.RevisionID, otherData, http.StatusNoContent)
+	dispatch.reply <- reviewedPackReply{204, ""}
+	firstReceipt := awaitFixtureReceipt(t, fixture, requestID, publicationSucceeded)
+	observed.Store(&restartObservation{firstReceipt.TargetVersion, "original"})
+
+	restart := startMCPCall(fixture.ctx, session, "restart_application", appArg)
+	restartDispatch := fixture.next(t, "/internal/v1/publish", aData)
+	restartID := assertRestartDispatch(t, fixture, firstReceipt.TargetVersion, "original")
+	assertRESTBusy := func(request *http.Request) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(fixture.ctx, 2*time.Second)
+		defer cancel()
+		response := reviewedPublicationResponse(sendStage(http.DefaultClient, request.WithContext(ctx)))
+		var busy publicationSelection
+		response.want(t, http.StatusConflict, "publication_in_progress")
+		if err := json.Unmarshal(response.body, &busy); err != nil || busy.RequestID != restartID {
+			t.Fatalf("REST overlap did not expose active Restart %q: %s (%v)", restartID, response.body, err)
+		}
+	}
+	assertRESTBusy(fixture.publish(b.RevisionID, ""))
+	assertRESTBusy(restartRequest(fixture))
+	restartDispatch.reply <- reviewedPackReply{204, ""}
+	awaitFixtureReceipt(t, fixture, restartID, publicationPending)
+	assertRESTBusy(fixture.publish(b.RevisionID, ""))
+	observed.Store(&restartObservation{firstReceipt.TargetVersion, "restarted"})
+	if result := mcpDecode[publicationReceipt](t, awaitMCPCall(t, restart)); result.Status != publicationSucceeded ||
+		result.RequestID != restartID || result.TargetVersion != firstReceipt.TargetVersion {
+		t.Fatalf("original Restart yielded %+v", result)
+	}
+	assertCount(t, fixture.db, "SELECT count(*) FROM cloud_publication_requests", 3)
+
+	unknown := publishMCPPack(t, fixture, session, publishB, bData, reviewedPackReply{})
+	var failed publicationReceipt
+	if err := json.Unmarshal(unknown.Structured, &failed); err != nil || !unknown.IsError ||
+		failed.Status != publicationUnknown || failed.RequestID == "" || failed.Message == nil || *failed.Message != publicationReplyLostMessage {
+		t.Fatalf("MCP unknown did not include its terminal receipt: %+v (%v)", unknown, err)
+	}
+	byID := mcpDecode[publicationReceipt](t, mcpTool(t, fixture, session, "get_operation_request", mcpArgs{"applicationId": app, "requestId": failed.RequestID}))
+	latest := mcpDecode[latestOperationView](t, mcpTool(t, fixture, session, "get_latest_operation", appArg)).LatestOperation
+	if byID.Status != publicationUnknown || byID.Message == nil || *byID.Message != *failed.Message ||
+		latest == nil || latest.RequestID != failed.RequestID || latest.Status != publicationUnknown {
+		t.Fatalf("MCP unknown read mismatch: by-ID %+v, latest %+v", byID, latest)
+	}
+	assertFixtureVersion(t, fixture, firstReceipt.TargetVersion)
+}
 func TestCloudMCPReviewedPublishIntegration(t *testing.T) {
 	fixture, observed := startRestartFixture(t, "mcp_reviewed_publish")
 	app := fixture.namespace

@@ -5,10 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"maps"
-	"math"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
@@ -59,115 +56,11 @@ func (controller *placementController) clearRestoreDiagnostic(namespace string, 
 	}
 }
 
-type startupReconciliation struct {
-	busy     chan struct{}
-	complete atomic.Bool
-}
-
 type publicationRecovery struct {
 	ops        *publicationOperations
 	store      postgresPublicationStore
 	observer   *engineObserver
 	controller *placementController
-	cutoff     int64
-	startup    sync.Map // namespace -> *startupReconciliation
-}
-
-func (recovery *publicationRecovery) startupComplete(namespace string) bool {
-	if recovery.cutoff == 0 {
-		return true
-	}
-	work, ok := recovery.startup.Load(namespace)
-	return ok && work.(*startupReconciliation).complete.Load()
-}
-
-func (recovery *publicationRecovery) ensureStartup(namespace string) error {
-	if recovery.startupComplete(namespace) {
-		return nil
-	}
-	value, _ := recovery.startup.LoadOrStore(namespace, &startupReconciliation{busy: make(chan struct{}, 1)})
-	work := value.(*startupReconciliation)
-	select {
-	case <-recovery.ops.ctx.Done():
-		return recovery.ops.ctx.Err()
-	case work.busy <- struct{}{}:
-		defer func() { <-work.busy }()
-	}
-	if work.complete.Load() {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
-	err := recovery.store.classifyInterrupted(ctx, namespace, recovery.cutoff)
-	cancel()
-	if err == nil {
-		err = recovery.reconcileOutstanding(namespace, recovery.cutoff)
-	}
-	if err == nil {
-		work.complete.Store(true)
-	}
-	return err
-}
-
-func (recovery *publicationRecovery) outstandingRequests(namespace string, cutoff int64) ([]recoveryRequest, error) {
-	ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
-	defer cancel()
-	return recovery.store.outstandingRequests(ctx, namespace, cutoff)
-}
-
-func (recovery *publicationRecovery) reconcileOutstanding(namespace string, cutoff int64) error {
-	requests, err := recovery.outstandingRequests(namespace, cutoff)
-	if err != nil {
-		return err
-	}
-	observations := make(map[EngineIdentity]*applicationclient.Instance)
-	for _, request := range requests {
-		identity := request.dispatch.identity
-		if _, known := observations[identity]; !known && !recovery.observer.provesExit(request.dispatch) {
-			instance, err := recovery.ops.refresh(recovery.ops.ctx, identity)
-			observations[identity] = nil
-			if err == nil {
-				observations[identity] = &instance
-			}
-		}
-		if err := recovery.reconcileRequest(request, observations[identity]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (recovery *publicationRecovery) reconcileRestoreObservation(requests []recoveryRequest, identity EngineIdentity, snapshot applicationclient.Instance) error {
-	for _, request := range requests {
-		if request.dispatch.identity == identity {
-			if err := recovery.reconcileRequest(request, &snapshot); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (recovery *publicationRecovery) reconcileRequest(request recoveryRequest, observed *applicationclient.Instance) error {
-	receipt := request.intent.receipt
-	// Progress persistence can lag past the dispatch hold. After the attempt
-	// leaves the live queue, its committed marker still requires reconciliation.
-	// A marked pending attempt still in the queue may not have sent anything.
-	if receipt.Status == publicationPending && recovery.ops.isQueued(request.intent.key.namespace, receipt.RequestID) {
-		return nil
-	}
-	if observed != nil && matchesPublicationObservation(receipt.Operation, request.intent.key.namespace, receipt.TargetVersion, request.dispatch, *observed) {
-		ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
-		defer cancel()
-		_, err := recovery.store.record(ctx, request.intent, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()})
-		return err
-	}
-	if recovery.observer.provesExit(request.dispatch) {
-		ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
-		defer cancel()
-		_, err := recovery.store.closeExitedPublication(ctx, request.intent)
-		return err
-	}
-	return nil
 }
 
 func (recovery *publicationRecovery) run() {
@@ -178,27 +71,12 @@ func (recovery *publicationRecovery) run() {
 		changed := recovery.observer.changesChannel()
 		target, eligible := recovery.observer.recoveryTarget()
 		if eligible && session != target.session {
-			namespaces, err := recovery.namespaces(math.MaxInt64, true)
+			namespaces, err := recovery.namespaces()
 			if err != nil {
 				recovery.warn(err)
 				eligible = false
 			} else {
 				session, planned = target.session, namespaces
-			}
-		}
-		if recovery.cutoff != 0 {
-			namespaces, err := recovery.namespaces(recovery.cutoff, false)
-			if err != nil {
-				recovery.warn(err)
-			}
-			for _, namespace := range namespaces {
-				if err := recovery.ensureStartup(namespace); err != nil {
-					recovery.warn(err)
-					continue
-				}
-				if err := recovery.reconcileOutstanding(namespace, recovery.cutoff); err != nil {
-					recovery.warn(err)
-				}
 			}
 		}
 		if eligible {
@@ -225,10 +103,10 @@ func (recovery *publicationRecovery) run() {
 	}
 }
 
-func (recovery *publicationRecovery) namespaces(cutoff int64, restore bool) ([]string, error) {
+func (recovery *publicationRecovery) namespaces() ([]string, error) {
 	ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
 	defer cancel()
-	return recovery.store.recoveryNamespaces(ctx, cutoff, restore)
+	return recovery.store.restoreNamespaces(ctx)
 }
 
 func (recovery *publicationRecovery) warn(err error) {
@@ -247,42 +125,25 @@ func (recovery *publicationRecovery) selection(namespace string) (restoreSelecti
 // or one actual attempt. A changed target or accepted intent leaves it eligible
 // for reevaluation without granting a second exchange in this session.
 func (recovery *publicationRecovery) restore(namespace string, target EngineTarget) (bool, error) {
-	if err := recovery.ensureStartup(namespace); err != nil {
-		return false, err
-	}
-	recovery.ops.mu.Lock()
-	queue := recovery.ops.queues[namespace]
-	busy := queue != nil && len(queue.items) != 0
-	recovery.ops.mu.Unlock()
-	if busy {
-		return false, nil
-	}
-	if err := recovery.reconcileOutstanding(namespace, math.MaxInt64); err != nil {
-		return false, err
-	}
 	selected, err := recovery.selection(namespace)
 	if errors.Is(err, sql.ErrNoRows) {
+		// The first Publish may still be pending, or it may have committed
+		// between the selection and this check. Keep it in this session's plan.
+		ctx, cancel := context.WithTimeout(recovery.ops.ctx, reportSQLTimeout)
+		defer cancel()
+		needed, err := recovery.store.hasRestoreWork(ctx, namespace)
+		if err != nil || needed {
+			return false, err
+		}
 		recovery.controller.setRestoreDiagnostic(namespace, "", "")
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	// Read dispatch markers before probing. An observation cannot confirm a
-	// same-version Restart whose pre-dispatch generation was captured later.
-	requests, err := recovery.outstandingRequests(namespace, math.MaxInt64)
-	if err != nil {
-		return false, err
-	}
 	snapshot, err := recovery.ops.refresh(recovery.ops.ctx, target.Identity)
 	if err != nil || snapshot.InstanceID != target.Identity.InstanceID {
 		return false, nil
-	}
-	// This newer observation may confirm a dispatch that was still outstanding
-	// during the first probe. Commit that outcome before claiming a restore.
-	// The claim will discard this selection if confirmation advanced current.
-	if err := recovery.reconcileRestoreObservation(requests, target.Identity, snapshot); err != nil {
-		return false, err
 	}
 	var data []byte
 	var values map[string]string
@@ -347,12 +208,7 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 	data []byte, values map[string]string, diagnostic string,
 ) (bool, error) {
 	ops := recovery.ops
-	queue := ops.acquire(namespace)
-	if queue == nil {
-		return false, nil
-	}
-	defer ops.release(namespace, queue)
-	claimed, done, err := recovery.reserve(namespace, queue, target, selected, matching, diagnostic != "")
+	claimed, done, err := recovery.reserve(namespace, target, selected, matching, diagnostic != "")
 	if !claimed {
 		return false, err
 	}
@@ -362,10 +218,7 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 	}
 	defer func() {
 		ops.mu.Lock()
-		queue.restoring = nil
-		if len(queue.items) != 0 {
-			markPublicationEligible(queue.items[0], time.Now())
-		}
+		delete(ops.restoring, namespace)
 		close(done)
 		ops.mu.Unlock()
 	}()
@@ -391,16 +244,10 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 	return true, nil
 }
 
-func (recovery *publicationRecovery) reserve(namespace string, queue *publicationQueue, target EngineTarget,
+func (recovery *publicationRecovery) reserve(namespace string, target EngineTarget,
 	selected restoreSelection, matching, failedPreparation bool,
 ) (bool, chan struct{}, error) {
 	ops := recovery.ops
-	select {
-	case <-ops.ctx.Done():
-		return false, nil, nil
-	case queue.admitting <- struct{}{}:
-	}
-	defer func() { <-queue.admitting }()
 	ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := recovery.store.db.BeginTx(ctx, nil)
@@ -408,8 +255,6 @@ func (recovery *publicationRecovery) reserve(namespace string, queue *publicatio
 		return false, nil, err
 	}
 	defer tx.Rollback()
-	// A late confirmation changes current under the application lock even
-	// when its attempt has already left the dispatch queue.
 	if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
@@ -427,16 +272,23 @@ func (recovery *publicationRecovery) reserve(namespace string, queue *publicatio
 	if !eligible || latest.session != target.session {
 		return false, nil, nil
 	}
-	ops.mu.Lock()
-	defer ops.mu.Unlock()
-	if len(queue.items) != 0 && !matching {
-		return false, nil, nil
+	if err := checkPublicationSlot(ctx, tx, namespace); err != nil {
+		var busy publicationSelection
+		if errors.As(err, &busy) {
+			return false, nil, nil
+		}
+		return false, nil, err
 	}
 	if matching || failedPreparation {
 		return true, nil, nil
 	}
+	ops.mu.Lock()
+	defer ops.mu.Unlock()
+	if ops.restoring[namespace] != nil {
+		return false, nil, nil
+	}
 	done := make(chan struct{})
-	queue.restoring = done
+	ops.restoring[namespace] = done
 	return true, done, nil
 }
 

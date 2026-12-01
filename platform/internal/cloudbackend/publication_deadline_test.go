@@ -3,7 +3,6 @@ package cloudbackend
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,8 +33,8 @@ func TestPublishOutboundDeadline(t *testing.T) {
 		{"silent Validate", 30 * time.Second, "silent", 0, "", 503, publicationFailed},
 		{"incomplete Validate", 30 * time.Second, "incomplete", 0, "", 503, publicationFailed},
 		{"Publish connection refused before sending", 0, "complete", 0, "unsent", 503, publicationFailed},
-		{"Publish loses reply at four seconds", 0, "complete", 4 * time.Second, "drop", 202, publicationUnconfirmed},
-		{"Publish silent through outbound deadline", 0, "complete", 30 * time.Second, "silent", 202, publicationUnconfirmed},
+		{"Publish loses reply at four seconds", 0, "complete", 4 * time.Second, "drop", 502, publicationUnknown},
+		{"Publish silent through outbound deadline", 0, "complete", 30 * time.Second, "silent", 502, publicationUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := isolate(t, fmt.Sprintf("pub_deadline_%d", index))
@@ -45,17 +44,11 @@ func TestPublishOutboundDeadline(t *testing.T) {
 			issuer, root := newRESTIssuer(t), t.TempDir()
 			backend, tls := New(), makeStageTLS(t)
 			var validates, installs atomic.Int32
-			var observedVersion atomic.Pointer[string]
-			dispatched := make(chan time.Time, 2)
-			refreshed := make(chan time.Time, 100)
 			peer := tls.peer(t, publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				switch r.URL.Path {
 				case "/internal/v1/validate":
-					if validates.Add(1) == 2 && tc.installMode == "drop" {
-						<-r.Context().Done()
-						return
-					}
+					validates.Add(1)
 					switch tc.validateMode {
 					case "silent":
 						<-r.Context().Done()
@@ -71,7 +64,6 @@ func TestPublishOutboundDeadline(t *testing.T) {
 					}
 				case "/internal/v1/publish":
 					installs.Add(1)
-					dispatched <- time.Now()
 					switch tc.installMode {
 					case "silent":
 						<-r.Context().Done()
@@ -90,19 +82,7 @@ func TestPublishOutboundDeadline(t *testing.T) {
 						}
 					}
 				}
-			}, func() string {
-				if installs.Load() != 0 {
-					select {
-					case refreshed <- time.Now():
-					default:
-					}
-				}
-				if version := observedVersion.Load(); version != nil {
-					return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
-						stageNamespace, *version)
-				}
-				return "[]"
-			}))
+			}, func() string { return "[]" }))
 			engine := tls.client(t, peer, backend.proxy.expectedVersion)
 			source := controlledStagePodSource()
 			setStageObserver(backend, engine, source.run)
@@ -143,9 +123,6 @@ func TestPublishOutboundDeadline(t *testing.T) {
 				t.Fatalf("durable receipt = %+v, Validate calls %d", lookedUp, validates.Load())
 			}
 			expected := tc.validateDelay + tc.installDelay
-			if tc.status == publicationUnconfirmed {
-				expected += publicationConfirmationWait
-			}
 			checkWallClock(t, "Publish", elapsed, expected)
 			if tc.installMode == "" {
 				if installs.Load() != 0 || receipt.Message == nil || *receipt.Message != "Fresh validation was unavailable. Retry Publish." {
@@ -164,43 +141,9 @@ func TestPublishOutboundDeadline(t *testing.T) {
 			if installs.Load() != 1 {
 				t.Fatalf("Publish calls = %d", installs.Load())
 			}
-			installedAt := <-dispatched
-			if tc.status == publicationUnconfirmed {
-				select {
-				case at := <-refreshed:
-					checkWallClock(t, "first original-identity refresh", at.Sub(installedAt), tc.installDelay)
-				case <-time.After(time.Second):
-					t.Fatal("unconfirmed Publish did not request an immediate refresh")
-				}
-			}
-			if tc.installMode == "drop" {
-				// Keep B pending after A's caller has timed out. The same signed
-				// GET must expose A's later confirmation despite B's acceptance.
-				queuedCtx, stopQueued := context.WithCancel(ctx)
-				queuedDone := make(chan struct{})
-				defer func() { stopQueued(); <-queuedDone }()
-				go func() {
-					defer close(queuedDone)
-					publicationCall(queuedCtx, http.MethodPost, base, namespace, bearer, staged.ID)
-				}()
-				var queuedID string
-				eventually(t, "newer Publish has been durably accepted", func() bool {
-					return staging.db.QueryRowContext(ctx, `SELECT request_id FROM cloud_publication_requests
-						WHERE namespace=$1 AND request_id<>$2 AND status='pending'`, namespace, receipt.RequestID).Scan(&queuedID) == nil
-				})
-				observedVersion.Store(&receipt.TargetVersion)
-				var confirmed publicationReceipt
-				eventually(t, "same signed GET shows the late confirmation", func() bool {
-					lookup := publicationCall(ctx, http.MethodGet, base, namespace, bearer, receipt.RequestID)
-					return lookup.err == nil && lookup.status == http.StatusOK &&
-						json.Unmarshal(lookup.body, &confirmed) == nil && confirmed.Status == publicationSucceeded
-				})
-				if confirmed.RequestID != receipt.RequestID || confirmed.TargetVersion != receipt.TargetVersion ||
-					confirmed.ConfirmedAt == nil || installs.Load() != 1 {
-					t.Fatalf("late confirmation = %+v, Publish calls %d", confirmed, installs.Load())
-				}
-				publicationCall(ctx, http.MethodGet, base, namespace, bearer, queuedID).receipt(t, 200, publicationPending)
-				assertCount(t, staging.db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id IS NOT NULL", 0)
+			if tc.status == publicationUnknown && (receipt.Message == nil || *receipt.Message != publicationReplyLostMessage ||
+				lookedUp.Message == nil || *lookedUp.Message != publicationReplyLostMessage || lookedUp.ConfirmedAt != nil) {
+				t.Fatalf("lost reply did not preserve a terminal diagnostic: POST %+v, GET %+v", receipt, lookedUp)
 			}
 		})
 	}

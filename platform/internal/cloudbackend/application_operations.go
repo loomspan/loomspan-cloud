@@ -96,6 +96,9 @@ func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller,
 	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
 		return publicationReceipt{}, err
 	}
+	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
+		return publicationReceipt{}, err
+	}
 	selection, err := read()
 	if err != nil {
 		return publicationReceipt{}, err
@@ -111,6 +114,9 @@ func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller,
 
 func (state *RuntimeState) Restart(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[struct{}]) (publicationReceipt, error) {
 	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+		return publicationReceipt{}, err
+	}
+	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
 		return publicationReceipt{}, err
 	}
 	if _, err := read(); err != nil {

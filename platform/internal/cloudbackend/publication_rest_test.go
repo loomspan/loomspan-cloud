@@ -1,15 +1,19 @@
 package cloudbackend
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
@@ -55,11 +59,11 @@ func TestPublicationRESTDuringShutdown(t *testing.T) {
 			stop()
 			<-done
 			ops.waitForShutdown()
-			var receipt publicationReceipt
-			if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil || response.Code != http.StatusAccepted ||
+			receipt, err := store.readReceipt(t.Context(), stageNamespace, accepted.receipt.RequestID)
+			if err != nil || response.Code != http.StatusServiceUnavailable ||
 				receipt.RequestID != accepted.receipt.RequestID || receipt.Operation != operation ||
 				receipt.TargetVersion != accepted.receipt.TargetVersion || receipt.Status != publicationPending {
-				t.Fatalf("shutdown response after acceptance = %d %s, parse %v", response.Code, response.Body, err)
+				t.Fatalf("shutdown response after acceptance = %d %s, stored %+v (%v)", response.Code, response.Body, receipt, err)
 			}
 		})
 	}
@@ -187,6 +191,57 @@ type publishRouteStore struct {
 	publicationStore
 	calls, reads int
 	restartErr   error
+	busy         error
+}
+
+func (store *publishRouteStore) activeRequest(context.Context, string) error { return store.busy }
+
+func TestPublicationRESTBusyBeforeReadingInput(t *testing.T) {
+	issuer, backend := newRESTIssuer(t), New()
+	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
+	state := routeRuntime(backend, issuer, app)
+	store := &publishRouteStore{busy: publicationSelection{
+		Code: "publication_in_progress", RequestID: "active-attempt", Message: "A publication attempt is already in progress.",
+	}}
+	state.publications = newPublicationOperations(t.Context(), store, nil, nil, nil, state.logger)
+	owner := issuer.bearer(t, testissuer.OwnerEmail)
+	for _, operation := range []string{publicationOperationPublish, publicationOperationRestart} {
+		response := httptest.NewRecorder()
+		backend.servingHandler().ServeHTTP(response, createRequest(http.MethodPost, createApplicationPath+"/"+stageNamespace+"/"+operation, owner, "invalid"))
+		var busy publicationSelection
+		if err := json.Unmarshal(response.Body.Bytes(), &busy); err != nil || response.Code != http.StatusConflict ||
+			busy.Code != "publication_in_progress" || busy.RequestID != "active-attempt" || store.calls != 0 {
+			t.Fatalf("busy %s returned HTTP %d: %s (%v)", operation, response.Code, response.Body, err)
+		}
+	}
+
+	// HTTP/1.1 can drain an unread body after the handler returns. Hold the
+	// body at the client until the server actually sends the busy response.
+	server := httptest.NewServer(backend.servingHandler())
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"selectedRevisionId":"selected"}`
+	if _, err := fmt.Fprintf(conn, "POST %s/%s/publish HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n",
+		createApplicationPath, stageNamespace, server.Listener.Addr(), owner, len(body)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("busy response waited for the request body: %v", err)
+	}
+	defer response.Body.Close()
+	var busy publicationSelection
+	if err := json.NewDecoder(response.Body).Decode(&busy); err != nil || response.StatusCode != http.StatusConflict ||
+		busy.Code != "publication_in_progress" || busy.RequestID != "active-attempt" {
+		t.Fatalf("busy response before the request body = %d %+v (%v)", response.StatusCode, busy, err)
+	}
 }
 
 func TestRestartREST(t *testing.T) {
@@ -259,7 +314,7 @@ func TestRestartREST(t *testing.T) {
 	}
 }
 
-func (store *publishRouteStore) acceptRestart(context.Context, string, string) (publicationIntent, error) {
+func (store *publishRouteStore) acceptRestart(context.Context, context.Context, string, string) (publicationIntent, error) {
 	store.calls++
 	if store.restartErr != nil {
 		return publicationIntent{}, store.restartErr
@@ -267,7 +322,7 @@ func (store *publishRouteStore) acceptRestart(context.Context, string, string) (
 	return publicationIntent{}, publicationSelection{Code: "not_yet_published", Message: "Publish a pack first."}
 }
 
-func (store *publishRouteStore) accept(context.Context, string, string, publishSelection) (publicationIntent, error) {
+func (store *publishRouteStore) accept(context.Context, context.Context, string, string, publishSelection) (publicationIntent, error) {
 	store.calls++
 	return publicationIntent{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
 }

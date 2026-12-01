@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -115,7 +116,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		db := stateOf(t, backend).DB
 		packs := packStore{root}
 		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-		_, err := store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
+		_, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
 		var selection publicationSelection
 		if !errors.As(err, &selection) || selection.Code != "not_yet_published" {
 			t.Fatalf("Restart before first publication = %v", err)
@@ -167,7 +168,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			{identity: originalPublicationEngine, preRestartGeneration: &generation},
 			{identity: originalPublicationEngine, preRestartAbsent: true},
 		} {
-			restart, err := store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
+			restart, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
 			if err != nil || restart.receipt.RequestID == lastID || restart.receipt.RequestID == origin ||
 				restart.receipt.TargetVersion != version || restart.key.id != revision.ID || restart.digest != digest {
 				t.Fatalf("Restart %d intent = %+v, %v", index, restart, err)
@@ -273,6 +274,26 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		    VALUES ($1,'ambiguous-legacy','legacy-v1','publish',$2,$3,$4,NULL,NULL),
 		           ($1,'recorded-legacy','legacy-v2','publish',$2,$3,$4,'phase-one-pod',$5)`,
 			stageNamespace, testissuer.OwnerEmail, revision, hex.EncodeToString(digest[:]), jvmOne)
+		priorMigrations, err := fs.ReadDir(migrationFiles, "migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, migration := range priorMigrations[4:11] {
+			data, err := migrationFiles.ReadFile("migrations/" + migration.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior[migration.Name()] = &fstest.MapFile{Data: data}
+		}
+		if err := runMigrations(ctx, db, prior); err != nil {
+			t.Fatal(err)
+		}
+		sqlExec(t, db, `INSERT INTO cloud_publication_requests
+		    (namespace, request_id, target_version, operation, actor, revision_id, digest, pod_uid, instance_id, status, original_jvm_exited_at)
+		    VALUES ($1,'legacy-pending','queued','publish',$2,$3,$4,NULL,NULL,'pending',NULL),
+		           ($1,'legacy-unconfirmed','lost-reply','publish',$2,$3,$4,'legacy-pod',$5,'unconfirmed',NULL),
+		           ($1,'legacy-exited','lost-exited','publish',$2,$3,$4,'legacy-pod',$5,'unconfirmed',clock_timestamp())`,
+			stageNamespace, testissuer.OwnerEmail, revision, hex.EncodeToString(digest[:]), jvmOne)
 		if err := migratePostgres(ctx, db); err != nil {
 			t.Fatal(err)
 		}
@@ -281,6 +302,20 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='recorded-legacy' AND pod_uid='phase-one-pod'", 1)
 		assertCount(t, db, "SELECT count(*) FROM cloud_applications WHERE current_publication_request_id='phase-one-request'", 1)
 		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
+		for _, legacyID := range []string{"legacy-unconfirmed", "legacy-exited"} {
+			legacy, err := store.readReceipt(ctx, stageNamespace, legacyID)
+			if err != nil || legacy.Status != publicationUnknown || legacy.Message == nil || legacy.ConfirmedAt != nil {
+				t.Fatalf("legacy unknown receipt migration = %+v (%v)", legacy, err)
+			}
+		}
+		sqlExec(t, db, "UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", stageNamespace)
+		if err := store.classifyInterrupted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status='pending'", 0)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status='outcome_unknown'", 3)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE request_id='legacy-pending' AND status='failed' AND failure_status=503", 1)
+		sqlExec(t, db, "UPDATE cloud_applications SET lifecycle_state='Active' WHERE namespace=$1", stageNamespace)
 		current, err := currentConfirmedPublication(ctx, db, stageNamespace)
 		if err != nil || current.Version != version || current.Digest != digest || current.RevisionID != revision {
 			t.Fatalf("upgraded current = %+v, %v", current, err)
@@ -289,7 +324,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if err != nil || receipt.Status != publicationSucceeded || receipt.ConfirmedAt == nil || !receipt.ConfirmedAt.Equal(firstConfirmation) {
 			t.Fatalf("upgraded origin = %+v, %v", receipt, err)
 		}
-		intent, err := store.acceptRestart(ctx, stageNamespace, testissuer.OwnerEmail)
+		intent, err := store.acceptRestart(ctx, ctx, stageNamespace, testissuer.OwnerEmail)
 		if err != nil || intent.settings.ExecutionTrace.Persistence != "ALWAYS" || intent.digest != digest || intent.receipt.TargetVersion != version {
 			t.Fatalf("upgraded intent = %+v, %v", intent, err)
 		}
@@ -345,7 +380,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			return !protected
 		}
 		first := stage("accepted before removal")
-		accepted, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: first.ID})
+		accepted, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: first.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -366,34 +401,42 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if !remove(second) {
 			t.Fatal("fixture did not remove the unprotected candidate")
 		}
-		_, err = store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
+		_, err = store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
 			selectedRevisionID: second.ID, currentStagedRevisionID: shared.ID,
 		})
 		var selection publicationSelection
+		if !errors.As(err, &selection) || selection.Code != "publication_in_progress" || selection.RequestID != accepted.receipt.RequestID {
+			t.Fatalf("overlap should see the active ID before selecting a missing ZIP: %v", err)
+		}
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 1)
+		if err := store.recordDispatch(ctx, accepted, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.record(ctx, accepted, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.activeRequest(ctx, stageNamespace); err != nil {
+			t.Fatalf("terminal outcome held the management slot: %v", err)
+		}
+		if remove(first) {
+			t.Fatal("retention removed the independently current staged ZIP after unknown")
+		}
+		_, err = store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
+			selectedRevisionID: second.ID, currentStagedRevisionID: shared.ID,
+		})
 		if !errors.As(err, &selection) || !strings.Contains(selection.Message, "Re-upload") {
 			t.Fatalf("selected removed pack = %v", err)
 		}
-		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 1)
-		successor, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: shared.ID})
+		successor, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: shared.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
 		newer := stage("unrelated current staging")
-		if _, err := store.record(ctx, accepted, publicationOutcome{status: publicationFailed, failureCode: 503, message: "fixture failure"}); err != nil {
+		if remove(shared) {
+			t.Fatal("pending attempt did not protect the digest shared by two revisions")
+		}
+		if err := store.recordDispatch(ctx, successor, publicationDispatch{identity: originalPublicationEngine}); err != nil {
 			t.Fatal(err)
-		}
-		if remove(first) {
-			t.Fatal("failing the first receipt released the ZIP shared by another revision's receipt")
-		}
-		identity := EngineIdentity{PodUID: "fixture", InstanceID: jvmOne}
-		if err := store.recordDispatch(ctx, successor, publicationDispatch{identity: identity}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationUnconfirmed}); err != nil {
-			t.Fatal(err)
-		}
-		if remove(first) {
-			t.Fatal("retention removed an unconfirmed request's ZIP")
 		}
 		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
 			t.Fatal(err)
@@ -403,7 +446,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		seedConfirmedPublication(t, db, stageNamespace, newer.ID, "latest")
 		if !remove(shared) {
-			t.Fatal("a historical success or terminal failure held an otherwise unprotected ZIP")
+			t.Fatal("a historical success or terminal unknown held an otherwise unprotected ZIP")
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 3)
 	})
@@ -580,7 +623,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		otherBearer := issuer.bearer(t, "nonmember@example.test")
 		publicationCall(ctx, http.MethodGet, base, namespace, otherBearer, rejected.RequestID).want(t, 404, "Application not found.")
 		publicationCall(ctx, http.MethodPost, base, namespace, otherBearer, b).want(t, 404, "Application not found.")
-		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','unconfirmed')", 0)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','outcome_unknown')", 0)
 		if currentStage(t, db, namespace) != b {
 			t.Fatal("failed Publish changed staging")
 		}
@@ -609,9 +652,9 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if installs.Load() != 3 {
 			t.Fatalf("required variable faults called Publish, total installs %d", installs.Load())
 		}
-		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','unconfirmed')", 0)
+		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','outcome_unknown')", 0)
 		missingMount := postgresPublicationStore{db: db, packs: packStore{filepath.Join(root, "unmounted")}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-		if _, err := missingMount.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
+		if _, err := missingMount.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
 			t.Fatalf("missing pack mount was not reported as storage unavailable: %v", err)
 		}
 		gate, err := db.BeginTx(ctx, nil)
@@ -671,127 +714,78 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("terminal transactions preserve first confirmation and latest acceptance", func(t *testing.T) {
-		for _, later := range []struct {
-			name    string
-			status  publicationStatus
-			restart bool
-		}{
-			{name: "no successor"},
-			{name: "pending Publish", status: publicationPending},
-			{name: "pending Restart", status: publicationPending, restart: true},
-			{name: "succeeded Publish", status: publicationSucceeded},
-			{name: "failed Publish", status: publicationFailed},
-		} {
-			t.Run(later.name, func(t *testing.T) {
-				fixture := isolate(t, "ordering")
-				db := openFixture(t, ctx, fixture)
-				defer db.Close()
-				if err := migratePostgres(ctx, db); err != nil {
-					t.Fatal(err)
-				}
-				sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
-				sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
-				packs := packStore{t.TempDir()}
-				staging, store := postgresStagingStore{db: db, packs: packs}, postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-				accept := func(label string) publicationIntent {
-					t.Helper()
-					data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
-					rev, _, err := staging.accept(ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
-					if err != nil {
-						t.Fatal(err)
-					}
-					intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: rev.ID})
-					if err != nil {
-						t.Fatal(err)
-					}
-					return intent
-				}
-				identity := EngineIdentity{"original", jvmOne}
-				observed := time.Now().UTC().Truncate(time.Microsecond)
-				mark := func(intent publicationIntent) {
-					t.Helper()
-					if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: identity}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				record := func(intent publicationIntent, status publicationStatus, at time.Time) publicationReceipt {
-					t.Helper()
-					result, err := store.record(ctx, intent, publicationOutcome{
-						status: status, confirmedAt: at, failureCode: 409, message: "rejected B",
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-					return result
-				}
-				p := accept("P")
-				mark(p)
-				record(p, publicationSucceeded, observed)
-				a := accept("A")
-				mark(a)
-				record(a, publicationUnconfirmed, time.Time{})
-				wantedPointer := a.receipt.TargetVersion
-				var b publicationIntent
-				if later.status != "" {
-					if later.restart {
-						var err error
-						b, err = store.acceptRestart(ctx, stageNamespace, testissuer.OwnerEmail)
-						if err != nil {
-							t.Fatal(err)
-						}
-					} else {
-						b = accept("B")
-					}
-					wantedPointer = p.receipt.TargetVersion
-					if later.status != publicationPending {
-						mark(b)
-						record(b, later.status, observed.Add(time.Second))
-					}
-					if later.status == publicationSucceeded {
-						wantedPointer = b.receipt.TargetVersion
-					}
-				}
-				late := observed.Add(2 * time.Second)
-				saved := record(a, publicationSucceeded, late)
-				record(a, publicationUnconfirmed, time.Time{})
-				retry := record(a, publicationSucceeded, late.Add(time.Second))
-				if saved.ConfirmedAt == nil || !saved.ConfirmedAt.Equal(late) ||
-					retry.Status != publicationSucceeded || !retry.ConfirmedAt.Equal(late) {
-					t.Fatalf("first confirmation was lost: %+v / %+v", saved, retry)
-				}
-				if err := db.Close(); err != nil {
-					t.Fatal(err)
-				}
-				reopened := openFixture(t, ctx, fixture)
-				defer reopened.Close()
-				store.db = reopened
-				c, err := currentConfirmedPublication(ctx, reopened, stageNamespace)
-				if err != nil || c.Version != wantedPointer {
-					t.Fatalf("current = %+v, %v, want %q", c, err, wantedPointer)
-				}
-				if _, err := store.readReceipt(ctx, "u1-other", a.receipt.RequestID); !errors.Is(err, sql.ErrNoRows) {
-					t.Fatalf("cross-namespace receipt lookup = %v", err)
-				}
-				if got, err := store.readReceipt(ctx, stageNamespace, a.receipt.RequestID); err != nil ||
-					got.Status != publicationSucceeded || got.ConfirmedAt == nil || !got.ConfirmedAt.Equal(late) {
-					t.Fatalf("reopened receipt for A = %+v, %v", got, err)
-				}
-				if last, err := store.lastConfirmation(ctx, stageNamespace); err != nil ||
-					last.Operation != publicationOperationPublish || !last.ConfirmedAt.Equal(late) {
-					t.Fatalf("reopened last confirmation = %+v, %v", last, err)
-				}
-				if later.status != "" {
-					if latest, err := store.latestReceipt(ctx, stageNamespace); err != nil ||
-						latest.RequestID != b.receipt.RequestID || latest.Status != later.status {
-						t.Fatalf("reopened latest receipt = %+v, %v", latest, err)
-					}
-				}
-			})
+	t.Run("terminal outcomes are immutable and successful Publish advances current atomically", func(t *testing.T) {
+		fixture := isolate(t, "terminal")
+		db := openFixture(t, ctx, fixture)
+		defer db.Close()
+		if err := migratePostgres(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		sqlExec(t, db, "INSERT INTO cloud_owners (email) VALUES ($1)", testissuer.OwnerEmail)
+		sqlExec(t, db, "INSERT INTO cloud_applications (namespace, owner_id, slug) VALUES ($1,1,'sales')", stageNamespace)
+		packs := packStore{t.TempDir()}
+		staging, store := postgresStagingStore{db: db, packs: packs}, postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
+		accept := func(label string) publicationIntent {
+			t.Helper()
+			data := stageArchive(t, stageNamespace, "loomspan: {}\n", stageEntry{"asset", label})
+			revision, _, err := staging.accept(ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+				t.Fatal(err)
+			}
+			return intent
+		}
+		record := func(intent publicationIntent, outcome publicationOutcome) publicationReceipt {
+			t.Helper()
+			receipt, err := store.record(ctx, intent, outcome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return receipt
+		}
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		a := accept("A")
+		// A trigger that rejects the application update also rolls back the receipt.
+		sqlExec(t, db, "ALTER TABLE cloud_applications ADD CONSTRAINT fixture_no_current CHECK (current_publication_request_id IS NULL)")
+		success := publicationOutcome{status: publicationSucceeded, confirmedAt: at}
+		if _, err := store.record(ctx, a, success); err == nil {
+			t.Fatal("receipt committed independently of the current pointer")
+		}
+		if receipt, err := store.readReceipt(ctx, stageNamespace, a.receipt.RequestID); err != nil || receipt.Status != publicationPending {
+			t.Fatalf("failed current-pointer transaction left %+v (%v)", receipt, err)
+		}
+		sqlExec(t, db, "ALTER TABLE cloud_applications DROP CONSTRAINT fixture_no_current")
+		if saved := record(a, success); saved.ConfirmedAt == nil || !saved.ConfirmedAt.Equal(at) {
+			t.Fatalf("success lost its original confirmation time: %+v", saved)
+		}
+		b := accept("B")
+		unknown := publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}
+		record(b, unknown)
+		if retry := record(b, success); retry.Status != publicationUnknown || retry.ConfirmedAt != nil ||
+			retry.Message == nil || *retry.Message != publicationReplyLostMessage {
+			t.Fatalf("late evidence changed B: %+v", retry)
+		}
+		if retry := record(a, unknown); retry.Status != publicationSucceeded || retry.ConfirmedAt == nil || !retry.ConfirmedAt.Equal(at) {
+			t.Fatalf("repeated persistence changed A: %+v", retry)
+		}
+		current, err := currentConfirmedPublication(ctx, db, stageNamespace)
+		if err != nil || current.Version != a.receipt.TargetVersion {
+			t.Fatalf("unexpected durable current %+v (%v)", current, err)
+		}
+		if last, err := store.lastConfirmation(ctx, stageNamespace); err != nil || !last.ConfirmedAt.Equal(at) {
+			t.Fatalf("unexpected last confirmation %+v (%v)", last, err)
+		}
+		if latest, err := store.latestReceipt(ctx, stageNamespace); err != nil || latest.RequestID != b.receipt.RequestID || latest.Status != publicationUnknown {
+			t.Fatalf("unexpected latest receipt %+v (%v)", latest, err)
 		}
 	})
 }
-
 func TestPublishPlacement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
@@ -807,7 +801,6 @@ func TestPublishPlacement(t *testing.T) {
 	var holdValidate atomic.Pointer[validationGate]
 	publishEntered := make(chan string, 2)
 	dropPublish := make(chan struct{})
-	matchingSnapshot := make(chan time.Time, 1)
 	peer := tls.peer(t, publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/internal/v1/validate":
@@ -851,12 +844,6 @@ func TestPublishPlacement(t *testing.T) {
 		version := currentVersion.Load()
 		if version == nil {
 			return "[]"
-		}
-		if *version != "serving-version" {
-			select {
-			case matchingSnapshot <- time.Now():
-			default:
-			}
 		}
 		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, stageNamespace, *version)
 	}))
@@ -979,52 +966,15 @@ func TestPublishPlacement(t *testing.T) {
 	source.update(t, publicationPod("original", true), publicationPod("replacement", false))
 	waitShutdown(true, 2)
 	close(dropPublish)
-	var requestID string
-	eventually(t, "durable unconfirmed Publish before a matching snapshot", func() bool {
-		return db.QueryRowContext(ctx, "SELECT request_id FROM cloud_publication_requests WHERE target_version=$1 AND status='unconfirmed'",
-			version).Scan(&requestID) == nil
-	})
-	publicationCall(ctx, http.MethodGet, base, namespace, bearer, requestID).receipt(t, 200, publicationUnconfirmed)
-	second := make(chan publishHTTPResult, 1)
-	go func() { second <- publish() }()
-	var pendingID string
-	eventually(t, "durable pending successor behind the unconfirmed Publish", func() bool {
-		return db.QueryRowContext(ctx, "SELECT request_id FROM cloud_publication_requests WHERE status='pending'").
-			Scan(&pendingID) == nil
-	})
-	publicationCall(ctx, http.MethodGet, base, namespace, bearer, pendingID).receipt(t, 200, publicationPending)
-	gate, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
+	lost := (<-inFlight).receipt(t, http.StatusBadGateway, publicationUnknown)
+	requestID := lost.RequestID
+	if lost.TargetVersion != version || lost.Message == nil || *lost.Message != publicationReplyLostMessage {
+		t.Fatalf("lost original reply yielded %+v", lost)
 	}
-	defer gate.Rollback()
-	if err := lockPublicationApplication(ctx, gate, namespace); err != nil {
-		t.Fatal(err)
-	}
-	currentVersion.Store(&version)
-	var observed time.Time
-	select {
-	case observed = <-matchingSnapshot:
-	case <-ctx.Done():
-		t.Fatal("original refresh did not observe the version during Pod overlap")
-	}
-	select {
-	case early := <-inFlight:
-		t.Fatalf("Publish returned before success committed: %d %s", early.status, early.body)
-	case <-time.After(reportSQLTimeout + 200*time.Millisecond):
-	}
-	released := time.Now()
-	if err := gate.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	confirmed := (<-inFlight).receipt(t, 200, publicationSucceeded)
-	if confirmed.RequestID != requestID || confirmed.TargetVersion != version || installs.Load() != 1 || validates.Load() != 4 ||
-		confirmed.ConfirmedAt.Before(observed.Truncate(time.Microsecond)) || confirmed.ConfirmedAt.After(released) {
-		t.Fatalf("overlap confirmation = %+v, Publish calls %d, Validate calls %d", confirmed, installs.Load(), validates.Load())
-	}
-	queued := (<-second).receipt(t, 503, publicationFailed)
-	if queued.RequestID != pendingID || installs.Load() != 1 || validates.Load() != 4 {
-		t.Fatalf("queued request did not preserve its ID and recheck placement: %+v", queued)
+	publicationCall(ctx, http.MethodGet, base, namespace, bearer, requestID).receipt(t, http.StatusOK, publicationUnknown)
+	fresh := assertFailed(publish(), "shutting down", "No Publish request was sent.")
+	if fresh.RequestID == requestID || installs.Load() != 1 || validates.Load() != 4 {
+		t.Fatalf("fresh request did not independently check placement: %+v", fresh)
 	}
 	var pod, jvm string
 	if err := witness.QueryRowContext(ctx, `SELECT pod_uid, instance_id FROM cloud_publication_requests

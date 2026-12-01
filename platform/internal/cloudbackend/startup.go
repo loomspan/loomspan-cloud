@@ -63,8 +63,8 @@ type StartupDependencies struct {
 	VariableKeyFile string
 	// InitializeVariableKey supplies a startup double when fixtures do not use SQL.
 	InitializeVariableKey func(context.Context, *sql.DB, string) (cipher.AEAD, error)
-	// PublicationCutoff supplies a startup double when fixtures do not use SQL.
-	PublicationCutoff func(context.Context, *sql.DB) (int64, error)
+	// ClassifyPublications supplies a startup double when fixtures do not use SQL.
+	ClassifyPublications func(context.Context, *sql.DB) error
 	// Wait controls background work timing in tests. It returns false on cancellation.
 	Wait func(context.Context, time.Duration) bool
 }
@@ -147,17 +147,15 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout, log: state.operationsLog}
 	state.publications = newPublicationOperations(ctx, store,
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
-	cutoff, ok := loop.waitForPublicationCutoff(ctx, store)
-	if !ok {
+	if !loop.closeInterruptedPublications(ctx, store) {
 		db.Close()
 		return
 	}
 	recovery := &publicationRecovery{ops: state.publications, store: store, observer: &loop.controller.proxy.observer,
-		controller: loop.controller, cutoff: cutoff}
-	state.publications.recovery = recovery
+		controller: loop.controller}
 	state.logger = loop.logger
-	current.Store(state)
 	state.publications.workers.Go(recovery.run)
+	current.Store(state)
 	for loop.deps.Wait(ctx, configPollInterval) {
 		reloadable, err := cloudconfig.ReadReloadable(loop.path)
 		if err != nil {
@@ -171,24 +169,24 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	}
 }
 
-func (loop startupLoop) waitForPublicationCutoff(ctx context.Context, store postgresPublicationStore) (int64, bool) {
-	read := store.publicationCutoff
-	if fixture := loop.deps.PublicationCutoff; fixture != nil {
-		read = func(ctx context.Context) (int64, error) { return fixture(ctx, store.db) }
+func (loop startupLoop) closeInterruptedPublications(ctx context.Context, store postgresPublicationStore) bool {
+	classify := store.classifyInterrupted
+	if fixture := loop.deps.ClassifyPublications; fixture != nil {
+		classify = func(ctx context.Context) error { return fixture(ctx, store.db) }
 	}
 	for ctx.Err() == nil {
 		attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
-		cutoff, err := read(attempt)
+		err := classify(attempt)
 		cancel()
 		if err == nil {
-			return cutoff, ctx.Err() == nil
+			return ctx.Err() == nil
 		}
 		loop.logger.Warn("Cloud startup waiting for publication storage", "reason", databaseReason(err))
 		if !loop.deps.Wait(ctx, configPollInterval) {
 			break
 		}
 	}
-	return 0, false
+	return false
 }
 
 func (loop startupLoop) waitForVariableKey(ctx context.Context, db *sql.DB) (cipher.AEAD, bool) {

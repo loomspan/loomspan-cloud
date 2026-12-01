@@ -16,9 +16,7 @@ import (
 )
 
 const (
-	publicationQueueWait        = 90 * time.Second
 	publicationConfirmationWait = 30 * time.Second
-	publicationDispatchHold     = 60 * time.Second
 	publicationRetryInterval    = time.Second
 )
 
@@ -30,34 +28,11 @@ type publicationOperations struct {
 	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
 	exchange   func(publicationIntent) (publicationOutcome, applicationclient.PublishResult)
 	logger     *slog.Logger
-	recovery   *publicationRecovery
 
-	mu      sync.Mutex
-	queues  map[string]*publicationQueue
-	closed  bool
-	workers sync.WaitGroup
-}
-
-type publicationQueue struct {
-	admitting chan struct{}
-	users     int
-	items     []*publicationAttempt
-	holdUntil time.Time
-	restoring chan struct{}
-}
-
-type publicationAttempt struct {
-	intent         publicationIntent
-	enqueuedAt     time.Time
-	eligibleAt     time.Time // protected by publicationOperations.mu
-	eligible       chan struct{}
-	confirming     chan struct{}
-	confirmationAt time.Time
-	snapshotMatch  chan struct{}
-	snapshotAt     time.Time
-	done           chan struct{}
-	result         publicationReceipt
-	resultAt       time.Time
+	mu        sync.Mutex
+	restoring map[string]chan struct{}
+	closed    bool
+	workers   sync.WaitGroup
 }
 
 func newPublicationOperations(ctx context.Context, store publicationStore,
@@ -67,301 +42,74 @@ func newPublicationOperations(ctx context.Context, store publicationStore,
 ) *publicationOperations {
 	ops := &publicationOperations{
 		ctx: ctx, store: store, readValues: readValues, placement: placement, refresh: refresh, logger: logger,
-		queues: make(map[string]*publicationQueue),
+		restoring: make(map[string]chan struct{}),
 	}
 	ops.exchange = ops.dispatchPublish
 	return ops
 }
 
-func (ops *publicationOperations) acquire(namespace string) *publicationQueue {
-	ops.mu.Lock()
-	defer ops.mu.Unlock()
-	if ops.closed || ops.ctx.Err() != nil {
-		return nil
-	}
-	queue := ops.queues[namespace]
-	if queue == nil {
-		queue = &publicationQueue{admitting: make(chan struct{}, 1)}
-		ops.queues[namespace] = queue
-	}
-	queue.users++
-	ops.workers.Add(1)
-	return queue
-}
-
-func (ops *publicationOperations) release(namespace string, queue *publicationQueue) {
-	ops.mu.Lock()
-	defer ops.mu.Unlock()
-	queue.users--
-	ops.dropEmptyQueue(namespace, queue)
-	ops.workers.Done()
-}
-
-func (ops *publicationOperations) dropEmptyQueue(namespace string, queue *publicationQueue) {
-	if queue.users == 0 && len(queue.items) == 0 {
-		delete(ops.queues, namespace)
-	}
-}
-
-func (ops *publicationOperations) isQueued(namespace, requestID string) bool {
-	ops.mu.Lock()
-	defer ops.mu.Unlock()
-	queue := ops.queues[namespace]
-	return queue != nil && slices.ContainsFunc(queue.items, func(attempt *publicationAttempt) bool {
-		return attempt.intent.receipt.RequestID == requestID
+func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
+	return ops.runAttempt(ctx, namespace, func(admission context.Context) (publicationIntent, error) {
+		return ops.store.accept(admission, ops.ctx, namespace, actor, selection)
 	})
 }
 
-func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
-	return ops.submitAndAwait(ctx, namespace, actor, publicationOperationPublish, selection)
-}
-
 func (ops *publicationOperations) restart(ctx context.Context, namespace, actor string) (publicationReceipt, error) {
-	return ops.submitAndAwait(ctx, namespace, actor, publicationOperationRestart, publishSelection{})
+	return ops.runAttempt(ctx, namespace, func(admission context.Context) (publicationIntent, error) {
+		return ops.store.acceptRestart(admission, ops.ctx, namespace, actor)
+	})
 }
 
-func (ops *publicationOperations) submitAndAwait(ctx context.Context, namespace, actor, operation string, selection publishSelection) (publicationReceipt, error) {
-	queue, attempt, err := ops.submit(ctx, namespace, actor, operation, selection)
+func (ops *publicationOperations) runAttempt(ctx context.Context, namespace string, accept func(context.Context) (publicationIntent, error)) (publicationReceipt, error) {
+	ops.mu.Lock()
+	if ops.closed || ops.ctx.Err() != nil {
+		ops.mu.Unlock()
+		return publicationReceipt{}, errPublicationUnavailable
+	}
+	ops.workers.Add(1)
+	ops.mu.Unlock()
+	defer ops.workers.Done()
+	if err := ctx.Err(); err != nil {
+		return publicationReceipt{}, err
+	}
+
+	admission, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(ops.ctx, cancel)
+	// The caller can cancel the transaction until acceptance. The store
+	// resolves a lost commit response against the longer backend lifetime.
+	intent, err := accept(admission)
+	stop()
+	cancel()
 	if err != nil {
 		return publicationReceipt{}, err
 	}
-	receipt, err := ops.await(ctx, queue, attempt)
-	if err == nil || ops.ctx.Err() == nil {
-		return receipt, err
-	}
-	// Server shutdown cancels the HTTP handler as well as the worker. The
-	// committed acceptance still supplies an addressable receipt.
-	select {
-	case <-attempt.done:
-		return attempt.result, nil
-	default:
-	}
-	select {
-	case <-attempt.confirming:
-		return attempt.intent.receipt.asUnconfirmed(), nil
-	default:
-		return attempt.intent.receipt, nil
-	}
-}
-
-func (ops *publicationOperations) submit(ctx context.Context, namespace, actor, operation string, selection publishSelection) (*publicationQueue, *publicationAttempt, error) {
-	queue := ops.acquire(namespace)
-	if queue == nil {
-		return nil, nil, errPublicationUnavailable
-	}
-	defer ops.release(namespace, queue)
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	case <-ops.ctx.Done():
-		return nil, nil, ops.ctx.Err()
-	case queue.admitting <- struct{}{}:
-		defer func() { <-queue.admitting }()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	// Process lifetime owns admission once it begins. Register a committed
-	// intent while still holding the namespace's acceptance gate.
-	var intent publicationIntent
-	var err error
-	if operation == publicationOperationRestart {
-		intent, err = ops.store.acceptRestart(ops.ctx, namespace, actor)
-	} else {
-		intent, err = ops.store.accept(ops.ctx, namespace, actor, selection)
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	attempt := &publicationAttempt{
-		intent: intent, eligible: make(chan struct{}), confirming: make(chan struct{}),
-		snapshotMatch: make(chan struct{}), done: make(chan struct{}),
-	}
 	ops.mu.Lock()
-	attempt.enqueuedAt = time.Now()
-	queue.items = append(queue.items, attempt)
-	if len(queue.items) == 1 {
-		if queue.restoring == nil && (ops.recovery == nil || ops.recovery.startupComplete(namespace)) {
-			markPublicationEligible(attempt, attempt.enqueuedAt)
-		}
-		ops.workers.Go(func() { ops.run(namespace, queue) })
-	}
+	restoring := ops.restoring[namespace]
 	ops.mu.Unlock()
-	return queue, attempt, nil
-}
-
-func markPublicationEligible(attempt *publicationAttempt, at time.Time) {
-	if attempt.eligibleAt.IsZero() {
-		attempt.eligibleAt = at
-		close(attempt.eligible)
-	}
-}
-
-func (ops *publicationOperations) await(ctx context.Context, queue *publicationQueue, attempt *publicationAttempt) (publicationReceipt, error) {
-	deadline := attempt.enqueuedAt.Add(publicationQueueWait)
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return publicationReceipt{}, ctx.Err()
-	case <-ops.ctx.Done():
-		return publicationReceipt{}, ops.ctx.Err()
-	case <-attempt.eligible:
-	case <-timer.C:
-	}
-	ops.mu.Lock()
-	// The next item may have become eligible before the queue worker
-	// processes a completed predecessor or a scheduled hold expiry.
-	if len(queue.items) > 1 && queue.items[1] == attempt {
-		release := publicationRelease(queue.items[0], queue.holdUntil)
-		if !release.IsZero() && !time.Now().Before(release) {
-			markPublicationEligible(attempt, laterTime(release, attempt.enqueuedAt))
-		}
-	}
-	eligibleAt := attempt.eligibleAt
-	ops.mu.Unlock()
-	if eligibleAt.IsZero() || eligibleAt.After(deadline) {
-		return attempt.intent.receipt, nil
-	}
-	timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return publicationReceipt{}, ctx.Err()
-	case <-ops.ctx.Done():
-		return publicationReceipt{}, ops.ctx.Err()
-	case <-attempt.done:
-	case <-attempt.confirming:
-		return ops.awaitConfirmation(ctx, attempt)
-	}
-	select {
-	case <-attempt.confirming:
-		return ops.awaitConfirmation(ctx, attempt)
-	default:
-		return attempt.result, nil
-	}
-}
-
-func publicationRelease(predecessor *publicationAttempt, holdUntil time.Time) time.Time {
-	if holdUntil.IsZero() {
+	if restoring != nil {
 		select {
-		case <-predecessor.done:
-			return predecessor.resultAt
-		default:
-			return time.Time{}
+		case <-restoring:
+		case <-ops.ctx.Done():
+			return publicationReceipt{}, ops.ctx.Err()
 		}
 	}
-	select {
-	case <-predecessor.snapshotMatch:
-		if predecessor.snapshotAt.Before(holdUntil) {
-			return predecessor.snapshotAt
-		}
-	default:
+	if err := ops.ctx.Err(); err != nil {
+		return publicationReceipt{}, err
 	}
-	return holdUntil
-}
-
-func laterTime(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}
-
-func (ops *publicationOperations) awaitConfirmation(ctx context.Context, attempt *publicationAttempt) (publicationReceipt, error) {
-	deadline := attempt.confirmationAt.Add(publicationConfirmationWait)
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return publicationReceipt{}, ctx.Err()
-	case <-ops.ctx.Done():
-		return publicationReceipt{}, ops.ctx.Err()
-	case <-attempt.done:
-		if !attempt.resultAt.After(deadline) {
-			return attempt.result, nil
-		}
-	case <-timer.C:
-		select {
-		case <-attempt.done:
-			if !attempt.resultAt.After(deadline) {
-				return attempt.result, nil
-			}
-		default:
-		}
-	}
-	// The caller's wait ends here even if the database is slow. The
-	// process-owned workers continue recording progress and confirmation.
-	return attempt.intent.receipt.asUnconfirmed(), nil
-}
-
-func (ops *publicationOperations) run(namespace string, queue *publicationQueue) {
-	if ops.recovery != nil {
-		for ops.ctx.Err() == nil {
-			if err := ops.recovery.ensureStartup(namespace); err == nil {
-				break
-			}
-			if !waitFor(ops.ctx, publicationRetryInterval) {
-				break
-			}
-		}
-	}
-	for {
-		ops.mu.Lock()
-		if len(queue.items) == 0 || ops.ctx.Err() != nil {
-			queue.items = nil
-			ops.dropEmptyQueue(namespace, queue)
-			ops.mu.Unlock()
-			return
-		}
-		attempt := queue.items[0]
-		restoring := queue.restoring
-		if restoring != nil {
-			ops.mu.Unlock()
-			select {
-			case <-restoring:
-			case <-ops.ctx.Done():
-			}
-			continue
-		}
-		markPublicationEligible(attempt, time.Now())
-		ops.mu.Unlock()
-
-		releasedAt := ops.execute(queue, attempt)
-		ops.mu.Lock()
-		queue.items[0] = nil
-		queue.items = queue.items[1:]
-		queue.holdUntil = time.Time{}
-		if len(queue.items) != 0 {
-			next := queue.items[0]
-			markPublicationEligible(next, laterTime(releasedAt, next.enqueuedAt))
-		} else {
-			// Clear this worker's ownership before any new enqueue can
-			// start a worker for the same (temporarily empty) queue.
-			ops.dropEmptyQueue(namespace, queue)
-			ops.mu.Unlock()
-			return
-		}
-		ops.mu.Unlock()
-	}
-}
-
-func (ops *publicationOperations) execute(queue *publicationQueue, attempt *publicationAttempt) time.Time {
-	outcome, exchange := ops.exchange(attempt.intent)
+	outcome, exchange := ops.exchange(intent)
 	switch exchange.Disposition {
 	case applicationclient.PublishAmbiguous:
-		return ops.hold(queue, attempt, outcome.dispatch, exchange.ObservedAt)
+		outcome = publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}
 	case applicationclient.PublishAcknowledged:
-		if attempt.intent.receipt.Operation == publicationOperationRestart {
-			return ops.hold(queue, attempt, outcome.dispatch, exchange.ObservedAt)
+		if intent.receipt.Operation == publicationOperationRestart {
+			outcome = ops.confirmRestart(intent, outcome.dispatch, exchange.ObservedAt)
+		} else {
+			// Placement refresh observes serving state independently of the receipt.
+			ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.dispatch.identity) })
 		}
-		// Routing observes a new snapshot independently of receipt delivery.
-		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, outcome.dispatch.identity) })
 	}
-	ops.finish(attempt, outcome)
-	return publicationRelease(attempt, time.Time{})
+	return ops.persist(intent, outcome)
 }
-
 func (ops *publicationOperations) dispatchPublish(intent publicationIntent) (publicationOutcome, applicationclient.PublishResult) {
 	restart := intent.receipt.Operation == publicationOperationRestart
 	fail := func(code int, message string) (publicationOutcome, applicationclient.PublishResult) {
@@ -514,41 +262,13 @@ func writeMissingVariables(message *strings.Builder, occurrences []publicationpa
 	}
 }
 
-func (ops *publicationOperations) hold(queue *publicationQueue, attempt *publicationAttempt, dispatch publicationDispatch, start time.Time) time.Time {
-	end := start.Add(publicationDispatchHold)
-	ops.mu.Lock()
-	queue.holdUntil = end
-	attempt.confirmationAt = start
-	close(attempt.confirming)
-	ops.mu.Unlock()
-
-	ops.workers.Go(func() { ops.confirm(attempt, dispatch) })
-	ops.workers.Go(func() {
-		ops.persist(attempt, publicationOutcome{status: publicationUnconfirmed})
-	})
-	timer := time.NewTimer(time.Until(end))
-	defer timer.Stop()
-	select {
-	case <-ops.ctx.Done():
-		return time.Now()
-	case <-attempt.snapshotMatch:
-	case <-timer.C:
-	}
-	return publicationRelease(attempt, end)
-}
-
-func matchesPublicationObservation(operation, namespace, version string, dispatch publicationDispatch, instance applicationclient.Instance) bool {
+func matchesRestartObservation(namespace, version string, dispatch publicationDispatch, instance applicationclient.Instance) bool {
 	if dispatch.identity.PodUID == "" || dispatch.identity.InstanceID == "" || instance.InstanceID != dispatch.identity.InstanceID {
 		return false
 	}
 	return slices.ContainsFunc(instance.Namespaces, func(row applicationclient.NamespacePublication) bool {
-		if row.Namespace != namespace || row.PublicationVersion == nil || *row.PublicationVersion != version {
-			return false
-		}
-		if operation == publicationOperationPublish {
-			return true
-		}
-		if operation != publicationOperationRestart || strings.TrimSpace(row.GenerationID) == "" {
+		if row.Namespace != namespace || row.PublicationVersion == nil || *row.PublicationVersion != version ||
+			strings.TrimSpace(row.GenerationID) == "" {
 			return false
 		}
 		prior := dispatch.preRestartGeneration
@@ -559,57 +279,39 @@ func matchesPublicationObservation(operation, namespace, version string, dispatc
 	})
 }
 
-func (ops *publicationOperations) confirm(attempt *publicationAttempt, dispatch publicationDispatch) {
-	for ops.ctx.Err() == nil {
-		instance, err := ops.refresh(ops.ctx, dispatch.identity)
-		if err == nil && matchesPublicationObservation(attempt.intent.receipt.Operation, attempt.intent.key.namespace,
-			attempt.intent.receipt.TargetVersion, dispatch, instance) {
-			// The authenticated match releases the next dispatch. The caller
-			// still waits for the separate durable success transaction.
-			attempt.snapshotAt = time.Now()
-			close(attempt.snapshotMatch)
-			ops.finish(attempt, publicationOutcome{status: publicationSucceeded, confirmedAt: attempt.snapshotAt})
-			return
+func (ops *publicationOperations) confirmRestart(intent publicationIntent, dispatch publicationDispatch, acknowledgedAt time.Time) publicationOutcome {
+	deadline := acknowledgedAt.Add(publicationConfirmationWait)
+	ctx, cancel := context.WithDeadline(ops.ctx, deadline)
+	defer cancel()
+	for ctx.Err() == nil {
+		instance, err := ops.refresh(ctx, dispatch.identity)
+		at := time.Now()
+		if err == nil && ctx.Err() == nil && at.Before(deadline) &&
+			matchesRestartObservation(intent.key.namespace, intent.receipt.TargetVersion, dispatch, instance) {
+			return publicationOutcome{status: publicationSucceeded, confirmedAt: at}
 		}
-		if ops.recovery != nil && ops.recovery.observer.provesExit(dispatch) {
-			ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
-			receipt, err := ops.recovery.store.closeExitedPublication(ctx, attempt.intent)
-			cancel()
-			if err == nil && receipt.Status != publicationPending {
-				attempt.result, attempt.resultAt = receipt, time.Now()
-				close(attempt.done)
-				return
-			}
-		}
-		if !waitFor(ops.ctx, publicationRetryInterval) {
-			return
+		if !waitFor(ctx, publicationRetryInterval) {
+			break
 		}
 	}
+	return publicationOutcome{status: publicationUnknown, message: "Restart was acknowledged, but the new generation could not be confirmed before the deadline."}
 }
 
-func (ops *publicationOperations) finish(attempt *publicationAttempt, outcome publicationOutcome) {
-	if receipt, ok := ops.persist(attempt, outcome); ok {
-		attempt.result, attempt.resultAt = receipt, time.Now()
-		close(attempt.done)
-	}
-}
-
-func (ops *publicationOperations) persist(attempt *publicationAttempt, outcome publicationOutcome) (publicationReceipt, bool) {
+func (ops *publicationOperations) persist(intent publicationIntent, outcome publicationOutcome) (publicationReceipt, error) {
 	for ops.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
-		receipt, err := ops.store.record(ctx, attempt.intent, outcome)
+		receipt, err := ops.store.record(ctx, intent, outcome)
 		cancel()
 		if err == nil {
-			return receipt, true
+			return receipt, nil
 		}
-		ops.logger.Warn("Could not record publication progress", "reason", databaseReason(err))
+		ops.logger.Warn("Could not record publication outcome", "reason", databaseReason(err))
 		if !waitFor(ops.ctx, publicationRetryInterval) {
 			break
 		}
 	}
-	return publicationReceipt{}, false
+	return publicationReceipt{}, ops.ctx.Err()
 }
-
 func (ops *publicationOperations) waitForShutdown() {
 	ops.mu.Lock()
 	ops.closed = true

@@ -158,6 +158,13 @@ export function ApplicationManagementPage() {
   </div>;
 }
 
+const operationOutcomeLabels: Record<NonNullable<ApplicationStatus["latestOperation"]>["status"], string> = {
+  pending: "Pending",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  outcome_unknown: "Outcome unknown",
+};
+
 function StatusFacts({ status }: { status: ApplicationStatus }) {
   const { servingStatus, latestOperation, lastConfirmation, restoreFailure } = status;
   return <>
@@ -168,7 +175,7 @@ function StatusFacts({ status }: { status: ApplicationStatus }) {
       <h3>Latest operation</h3>
       <dl className="cloud-application-facts">
         <div><dt>Operation</dt><dd>{latestOperation.operation}</dd></div>
-        <div><dt>Outcome</dt><dd>{latestOperation.status}</dd></div>
+        <div><dt>Outcome</dt><dd>{operationOutcomeLabels[latestOperation.status]}</dd></div>
         <div><dt>Target version</dt><dd>{latestOperation.targetVersion}</dd></div>
         <div><dt>Request ID</dt><dd>{latestOperation.requestId}</dd></div>
       </dl>

@@ -128,7 +128,7 @@ func cloudPublicationResult(receipt publicationReceipt, err error) (any, error) 
 		return nil, mcpadapter.CloudToolError{Message: selection.Message, Data: selection}
 	case err != nil:
 		return nil, err
-	case receipt.Status == publicationFailed:
+	case receipt.Status == publicationFailed || receipt.Status == publicationUnknown:
 		message := "The publication failed."
 		if receipt.Message != nil {
 			message = *receipt.Message

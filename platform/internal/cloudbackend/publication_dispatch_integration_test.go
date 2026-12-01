@@ -49,7 +49,7 @@ func TestPublicationDispatchPersistence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			intent, err := store.accept(ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
+			intent, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,6 +74,9 @@ func TestPublicationDispatchPersistence(t *testing.T) {
 			if boundary == "after" && (!pod.Valid || !jvm.Valid || pod.String != originalPublicationEngine.PodUID ||
 				jvm.String != originalPublicationEngine.InstanceID) {
 				t.Fatalf("post-write interruption lost original engine evidence: %v/%v", pod, jvm)
+			}
+			if err := store.classifyInterrupted(ctx); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

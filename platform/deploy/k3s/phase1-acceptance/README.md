@@ -83,14 +83,13 @@ pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engi
 
 The output identifies the original receipt, latest acceptance, durable
 current version and authenticated serving version at each interruption.
-It distinguishes a committed dispatch marker from a queued request, checks
-receipt outcomes after Go returns, and demonstrates restored invocation after
-confirmed and missed JVM exits. The confirmed cases cover candidate Publish
-and same-version Restart separately. It also replaces the JVM after an older
-request confirms late and verifies that the newer failed request stays latest
-while the replacement serves the durable version. The normal walkthrough
-checks that the original publication serves on the replacement engine with
-its retained trace intact.
+The mode checks that a Go interruption before the dispatch marker records a
+failure, a marked interruption records `outcome_unknown`, and overlapping
+Publish and Restart calls report the active receipt ID. It also interrupts Java
+after it installs a candidate and before it returns a reply. The replacement JVM
+restores the last durably confirmed version and the candidate's receipt stays
+`outcome_unknown`. The normal walkthrough checks that the original publication
+serves on the replacement engine with its retained trace intact.
 
 ## Fixture topology and evidence
 

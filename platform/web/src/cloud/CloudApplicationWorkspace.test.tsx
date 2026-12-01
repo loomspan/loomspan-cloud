@@ -146,6 +146,7 @@ test.each([
 test("uses Manager admission for direct routes and responds to engine loss, downgrade and removal", async () => {
   let role: "Manager" | "Caller" | null = "Manager";
   let serving = "serving";
+  let operationStatus = "pending";
   const { router, requests } = mount("/applications/shared/management", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: role ? [app("shared", role)] : [] });
     if (url === appPath("shared", "/status")) {
@@ -153,7 +154,8 @@ test("uses Manager admission for direct routes and responds to engine loss, down
       if (role === "Caller") return Response.json({ message: "Manager access is required." }, { status: 403 });
       return Response.json({
         ...currentStatus(serving),
-        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: "pending" },
+        latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: operationStatus,
+          message: operationStatus === "outcome_unknown" ? "The publication may have been applied." : undefined },
         lastConfirmation: { operation: "publish", confirmedAt },
       });
     }
@@ -163,14 +165,21 @@ test("uses Manager admission for direct routes and responds to engine loss, down
   expect(await screen.findByText("Serving")).toBeVisible();
   expect(screen.getByText("version-B")).toBeVisible();
   expect(screen.getByText("Target version")).toBeVisible();
-  expect(screen.getByText("pending")).toBeVisible();
+  expect(screen.getByText("Pending")).toBeVisible();
   expect(screen.getByText(confirmedAt)).toBeVisible();
   expect(screen.queryByText(/active version/i)).not.toBeInTheDocument();
   serving = "temporarily_unavailable";
+  operationStatus = "outcome_unknown";
   fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
   await screen.findByText("Temporarily unavailable");
+  expect(screen.getByText("Outcome unknown")).toBeVisible();
+  expect(screen.getByText("The publication may have been applied.")).toBeVisible();
+  expect(screen.getByText(confirmedAt)).toBeVisible();
   expect(screen.getByText("request-B")).toBeVisible();
   expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  operationStatus = "failed";
+  fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
+  expect(await screen.findByText("Failed")).toBeVisible();
   role = "Caller";
   fireEvent.click(screen.getByRole("button", { name: "Refresh application" }));
   await screen.findByText("Manager access is required.");

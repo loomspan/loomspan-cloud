@@ -333,7 +333,7 @@ func TestCreateApplicationIssuerRecovery(t *testing.T) {
 		Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return sql.Open("pgx", "") },
 		Migrate:               func(context.Context, *sql.DB) error { return nil },
 		InitializeVariableKey: fakeVariableKey,
-		PublicationCutoff:     func(context.Context, *sql.DB) (int64, error) { return 0, nil },
+		ClassifyPublications:  func(context.Context, *sql.DB) error { return nil },
 		IssuerTransport:       issuer.server.Client().Transport,
 		Wait:                  func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false },
 	}, slog.New(slog.DiscardHandler), issuer.url)

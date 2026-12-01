@@ -14,7 +14,7 @@ export type ApplicationStatus = {
     operation: string;
     requestId: string;
     targetVersion: string;
-    status: string;
+    status: "pending" | "succeeded" | "failed" | "outcome_unknown";
     message?: string;
   } | null;
   lastConfirmation: { operation: string; confirmedAt: string } | null;

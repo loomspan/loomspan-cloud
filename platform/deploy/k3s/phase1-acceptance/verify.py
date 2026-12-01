@@ -953,7 +953,8 @@ def lifecycle_reviewed_publish(fixture, app):
     emit("lifecycleLostCaller", originalReceipt=request, latest=request, current=version, served=version,
          instanceId=active[0], selectedRevision=a, retainedStagedRevision=b)
 
-    fixture.stage = "same-JVM Restart after its Java reply is lost"
+    fixture.stage = "terminal unknown after a same-JVM Restart loses its Java reply"
+    last_confirmed = app.status()["lastConfirmation"]
     call_count = fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish")
     gated = fixture.publication_gate("publish", "after")
     with ThreadPoolExecutor(max_workers=1) as calls:
@@ -967,18 +968,20 @@ def lifecycle_reviewed_publish(fixture, app):
 
             replacement = wait_until(advanced, "same-version generation change before Java reply")
             response = future.result(timeout=45)
-            restarted = expect(response, 200, operation="restart", status="succeeded", targetVersion=version)
+            unknown = expect(response, 502, operation="restart", status="outcome_unknown", targetVersion=version)
+            assert unknown["message"] and "confirmedAt" not in unknown
         finally:
             fixture.release_publication_gate("publish")
-    # The gate stayed closed until Go's exchange deadline and observation delivered the public receipt.
+    # The gate stayed closed until Go's engine exchange deadline.
     assert response.elapsed >= 29.5 and replacement[0] == active[0], response
     assert fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish") == call_count + 1
-    assert expect(app.request("/requests/" + restarted["requestId"]), 200) == restarted
-    expect(app.request("/latest-operation"), 200, latestOperation=restarted)
+    assert expect(app.request("/requests/" + unknown["requestId"]), 200) == unknown
+    expect(app.request("/latest-operation"), 200, latestOperation=unknown)
+    assert app.status()["lastConfirmation"] == last_confirmed
     assert app.durable_version() == version
-    emit("lifecycleLostJavaReply", originalReceipt=restarted["requestId"], latest=restarted["requestId"],
+    emit("lifecycleLostJavaReply", originalReceipt=unknown["requestId"], latest=unknown["requestId"],
          current=version, served=version, instanceId=replacement[0], elapsedSeconds=round(response.elapsed, 3))
-    return reviewed, reviewed_pack, newer, newer_pack, receipt, restarted
+    return reviewed, reviewed_pack, newer, newer_pack, receipt, unknown
 
 
 def lifecycle_worked_values(fixture, apps):
@@ -1063,7 +1066,7 @@ def lifecycle_worked_values(fixture, apps):
 
 def lifecycle_offline_history(fixture, app, peer, reviewed_evidence, timeout_restart, worked_restart, worked_revision):
     fixture.stage = "offline authenticated pack and operations history"
-    reviewed, reviewed_pack, newer, newer_pack, publish, restart = reviewed_evidence
+    reviewed, reviewed_pack, newer, newer_pack, publish, unknown_restart = reviewed_evidence
     for selector, key, data in [
         ("publicationVersion", publish["targetVersion"], reviewed_pack),
         ("stagedRevisionId", newer["stagedRevisionId"], newer_pack),
@@ -1096,7 +1099,7 @@ def lifecycle_offline_history(fixture, app, peer, reviewed_evidence, timeout_res
     base_fields = {"actor", "at", "action"}
     assert [entry["action"] for entry in entries if entry["action"].startswith("requests_")] == [
         "requests_disabled", "requests_enabled"]
-    for receipt in (timeout_restart, publish, restart, worked_restart):
+    for receipt in (timeout_restart, publish, unknown_restart, worked_restart):
         matching = [entry for entry in entries if entry.get("requestId") == receipt["requestId"]]
         assert [entry["event"] for entry in matching] == ["accepted", "outcome"], matching
         for entry in matching:
@@ -1104,7 +1107,7 @@ def lifecycle_offline_history(fixture, app, peer, reviewed_evidence, timeout_res
             assert entry["action"] == receipt["operation"] and entry["targetVersion"] == receipt["targetVersion"]
             if entry["event"] == "outcome":
                 fields.add("status")
-                assert entry["status"] == "succeeded"
+                assert entry["status"] == receipt["status"]
             assert set(entry) == fields, entry
     pushes = [entry for entry in entries if entry["action"] == "push"]
     assert all(set(entry) == base_fields | {"stagedRevisionId"} for entry in pushes)
@@ -1169,8 +1172,6 @@ def publication_recovery(fixture):
     namespace = expect(client.request(ENTRY, {"slug": "sales"}), 201)["namespace"]
     assert re.fullmatch(r"u[0-9]+-sales", namespace)
     prefix = f"{ENTRY}/{namespace}"
-    engine = "deploy/execution-engine"
-    cloud = "deploy/loomspan-cloud"
 
     def stage(release):
         data = pack(namespace, release)
@@ -1206,7 +1207,7 @@ def publication_recovery(fixture):
         where = "" if request is None else f" AND p.request_id='{request}'"
         return json.loads(fixture.sql(f"""SELECT json_build_object('id',p.request_id,'operation',p.operation,
           'order',p.acceptance_order,'target',p.target_version,'status',p.status,'failure',p.failure_status,
-          'pod',p.pod_uid,'jvm',p.instance_id,'container',p.engine_container_id,'exited',p.original_jvm_exited_at,
+          'pod',p.pod_uid,'jvm',p.instance_id,'container',p.engine_container_id,
           'current',origin.target_version)::text
           FROM cloud_publication_requests p JOIN cloud_applications a ON a.namespace=p.namespace
           LEFT JOIN cloud_publication_requests origin ON origin.namespace=a.namespace AND origin.request_id=a.current_publication_request_id
@@ -1304,7 +1305,7 @@ def publication_recovery(fixture):
         emit("recoveryBoundary", point="beforeMarker", request=before["id"], target=before["target"],
              latest=latest["id"], current=latest["current"], served=prior)
 
-        fixture.stage = "Go interruption after dispatch evidence before Java applies"
+        fixture.stage = "Busy request and Go interruption after the dispatch marker"
         revision = stage("marked")
         calls = engine_publishes()
         gate_wait = gate("publish", "before")
@@ -1312,142 +1313,47 @@ def publication_recovery(fixture):
         gate_wait()
         marked = after(before["order"], dispatched=True)
         assert marked["pod"] and marked["container"] and marked["status"] == "pending"
+        expect(post_restart(), 409, code="publication_in_progress", requestId=marked["id"])
+        expect(publish(revision), 409, code="publication_in_progress", requestId=marked["id"])
+        assert row()["id"] == marked["id"] and engine_publishes() == calls + 1
         active_version(prior)
-        start = time.monotonic()
         crash_go()
         interrupted(future)
-        receipt(marked["id"], "unconfirmed", operation="publish", targetVersion=marked["target"])
-        newer = expect(publish(stage("newer")), 200, status="succeeded")
-        assert time.monotonic() - start < 60
-        assert engine_publishes() == calls + 2
-        assert row(marked["id"])["exited"] is None and row()["id"] == newer["requestId"]
-        release("publish")
-        late = receipt(marked["id"], "succeeded")
-        run_echo("marked")
-        current = newer["targetVersion"]
-        assert row()["current"] == current and active_version(marked["target"]) and engine_publishes() == calls + 2
+        unknown = receipt(marked["id"], "outcome_unknown", operation="publish", targetVersion=marked["target"])
+        release("publish", decision="reject")
+        active_version(prior)
+        assert receipt(marked["id"], "outcome_unknown") == unknown
+        current_receipt = expect(publish(stage("current")), 200, status="succeeded")
+        current = current_receipt["targetVersion"]
+        assert row()["current"] == current and engine_publishes() == calls + 2
+        run_echo("current")
         emit("recoveryBoundary", point="afterMarker", request=marked["id"], target=marked["target"],
-             latest=newer["requestId"], current=current, served=late["targetVersion"])
+             latest=current_receipt["requestId"], current=current, served=current)
 
-        fixture.stage = "Go interruption after Java applies while a successor is queued"
-        revision = stage("applied")
+        fixture.stage = "Lost engine reply after Java applies and replacement restores durable current"
+        revision = stage("possibly-applied")
         gate_wait = gate("publish", "after")
         future = executor.submit(publish, revision)
         gate_wait()
-        applied = after(row(newer["requestId"])["order"], dispatched=True)
-        assert applied["status"] == "pending" and active_version(applied["target"])
-        queued_revision = stage("queued")
-        queued_future = executor.submit(publish, queued_revision)
-        queued = after(applied["order"], dispatched=False)
-        crash_go()
-        release("publish")
-        interrupted(future)
-        interrupted(queued_future)
-        receipt(applied["id"], "succeeded")
-        receipt(queued["id"], "failed", operation="publish", targetVersion=queued["target"],
-                message="Interrupted before dispatch")
-        assert row(queued["id"])["failure"] == 503 and row()["current"] == current
-        active_version(current)
-        run_echo("newer")
-        emit("recoveryBoundary", point="afterApplyWithQueuedSuccessor", request=applied["id"],
-             target=applied["target"], latest=queued["id"], current=current, served=current)
-
-        fixture.stage = "Go restarts during the confirmation hold and a newer candidate fails"
-        late_revision = stage("late")
-        calls = engine_publishes()
-        gate_wait = gate("publish", "before")
-        future = executor.submit(publish, late_revision)
-        gate_wait()
-        delayed = after(queued["order"], dispatched=True)
-        wait_until(lambda: row(delayed["id"])["status"] == "unconfirmed", "durable original confirmation hold")
-        held = time.monotonic()
-        crash_go(replace_pod=True)
-        interrupted(future)
-        receipt(delayed["id"], "unconfirmed", operation="publish", targetVersion=delayed["target"])
-        rejected = expect(publish(stage("{$var: missing}")), 422, status="failed")
-        assert time.monotonic() - held < 60 and row()["current"] == current
-        release("publish")
-        receipt(delayed["id"], "succeeded")
-        run_echo("late")
-        assert row()["id"] == rejected["requestId"] and row()["current"] == current and engine_publishes() == calls + 1
-        emit("recoveryBoundary", point="oldHoldNewerFailure", request=delayed["id"], target=delayed["target"],
-             latest=rejected["requestId"], latestStatus="failed", current=current, served=delayed["target"])
-
-        fixture.stage = "JVM replacement preserves later failure and restores durable current"
-        old_jvm, _ = active_version(delayed["target"])
-        fixture.stop_workload(ENGINE, "execution-engine")
-        fixture.kube("-n", ENGINE, "scale", engine, "--replicas=1")
-        fixture.kube("-n", ENGINE, "rollout", "status", engine, "--timeout=120s")
+        applied = after(row(current_receipt["requestId"])["order"], dispatched=True)
+        assert applied["status"] == "pending"
+        original_jvm, _ = active_version(applied["target"])
+        expect(post_restart(), 409, code="publication_in_progress", requestId=applied["id"])
+        assert row()["id"] == applied["id"] and row()["current"] == current
+        kill_main(ENGINE, fixture.pod(ENGINE, "execution-engine"))
+        result = expect(future.result(timeout=40), 502, requestId=applied["id"], operation="publish",
+                        targetVersion=applied["target"], status="outcome_unknown")
+        assert result["message"]
         replacement_jvm, _ = active_version(current)
-        assert replacement_jvm != old_jvm
-        run_echo("newer")
-        receipt(delayed["id"], "succeeded", targetVersion=delayed["target"])
-        receipt(rejected["requestId"], "failed", targetVersion=rejected["targetVersion"])
-        assert row()["id"] == rejected["requestId"] and row()["current"] == current and engine_publishes() == 1
-        emit("recoveryBoundary", point="replacementAfterNewerFailure", request=delayed["id"], target=delayed["target"],
-             latest=rejected["requestId"], latestStatus="failed", current=current, served=current, replacementJvm=replacement_jvm)
-
-        for operation in ("publish", "restart"):
-            fixture.stage = f"original JVM exits before {operation} is confirmed"
-            previous = row()["order"]
-            revision = stage("original-exit") if operation == "publish" else None
-            gate_wait = gate("publish", "before")
-            if operation == "publish":
-                future = executor.submit(publish, revision)
-            else:
-                future = executor.submit(post_restart)
-            gate_wait()
-            original = after(previous, dispatched=True)
-            assert original["operation"] == operation and original["container"]
-            assert (original["target"] == current) is (operation == "restart")
-            engine_before = fixture.pod(ENGINE, "execution-engine")
-            assert engine_before["metadata"]["uid"] == original["pod"]
-            kill_main(ENGINE, engine_before)
-
-            def replacement():
-                pod = fixture.pod(ENGINE, "execution-engine")
-                status = pod["status"]["containerStatuses"][0]
-                return (pod["metadata"]["uid"] == original["pod"] and status["ready"] and
-                        status.get("lastState", {}).get("terminated", {}).get("containerID") == original["container"])
-
-            wait_until(replacement, "exact original Java container termination")
-            expect(future.result(timeout=45), 202, requestId=original["id"], operation=operation,
-                   targetVersion=original["target"], status="unconfirmed")
-            message = "The original JVM exited before publication could be confirmed."
-            receipt(original["id"], "unconfirmed", message=message)
-            jvm, _ = active_version(current)
-            assert jvm != original["jvm"] and row(original["id"])["exited"]
-            run_echo("newer")
-            assert engine_publishes() == 1
-            crash_go()
-            receipt(original["id"], "unconfirmed", message=message)
-            assert row(original["id"])["exited"] and row()["current"] == current
-            emit("recoveryBoundary", point="originalContainerExit", operation=operation,
-                 request=original["id"], target=original["target"], latest=row()["id"],
-                 current=current, served=current, originalPod=original["pod"], replacementJvm=jvm)
-
-        fixture.stage = "Go misses all original JVM exit evidence"
-        revision = stage("missed-exit")
-        gate_wait = gate("publish", "before")
-        future = executor.submit(publish, revision)
-        gate_wait()
-        missed = after(original["order"], dispatched=True)
-        kill_main(MANAGEMENT, fixture.pod(MANAGEMENT, "loomspan-cloud"))
-        fixture.stop_workload(MANAGEMENT, "loomspan-cloud")
-        fixture.stop_workload(ENGINE, "execution-engine")
-        fixture.kube("-n", ENGINE, "scale", engine, "--replicas=1")
-        fixture.kube("-n", ENGINE, "rollout", "status", engine, "--timeout=120s")
-        fixture.kube("-n", MANAGEMENT, "scale", cloud, "--replicas=1")
-        fixture.kube("-n", MANAGEMENT, "rollout", "status", cloud, "--timeout=120s")
-        interrupted(future)
-        receipt(missed["id"], "unconfirmed", message="Installation is unconfirmed and may still complete.")
-        assert fixture.pod(ENGINE, "execution-engine")["metadata"]["uid"] != missed["pod"]
-        assert row(missed["id"])["exited"] is None and row()["current"] == current
-        active_version(current)
-        run_echo("newer")
-        assert engine_publishes() == 1
-        emit("recoveryBoundary", point="missedExit", request=missed["id"], target=missed["target"],
-             latest=row()["id"], current=current, served=current)
+        assert replacement_jvm != original_jvm
+        run_echo("current")
+        assert receipt(applied["id"], "outcome_unknown") == result
+        assert row()["id"] == applied["id"] and row()["current"] == current and engine_publishes() == 1
+        crash_go(replace_pod=True)
+        assert receipt(applied["id"], "outcome_unknown") == result
+        assert row()["current"] == current and engine_publishes() == 1
+        emit("recoveryBoundary", point="replacementAfterLostReply", request=applied["id"],
+             target=applied["target"], latest=applied["id"], current=current, served=current, replacementJvm=replacement_jvm)
 
 
 def walkthrough(fixture):

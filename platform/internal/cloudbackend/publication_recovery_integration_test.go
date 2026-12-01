@@ -25,153 +25,77 @@ import (
 )
 
 func TestPublicationRecoveryProcess(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "publication_recovery")
-	root, logRoot, issuer := t.TempDir(), t.TempDir(), newRESTIssuer(t)
-	logger := slog.New(slog.DiscardHandler)
-	start := func(t *testing.T, backend *Backend) (string, func()) {
-		t.Helper()
-		return serveOperationsLogFixture(t, ctx, backend, fixture, root, logRoot, issuer, logger)
-	}
-	base, stop := start(t, New())
-	bearer := issuer.bearer(t, testissuer.OwnerEmail)
-	namespace := createStageApplication(t, ctx, base, bearer, "sales")
-	packs := packStore{root}
-	db := openFixture(t, ctx, fixture)
-	defer db.Close()
-	stop()
-	log := &operationsLog{root: logRoot, logger: logger}
-	staging := postgresStagingStore{db: db, packs: packs, log: log}
-	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(), log: log}
-	data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "queued"})
-	digest := sha256.Sum256(data)
-	revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, digest, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intent, err := store.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Run("queued_original_receipt", func(t *testing.T) {
-		child := exec.CommandContext(ctx, executable, "-test.run=^TestPublicationDispatchPersistence$")
-		child.Env = append(os.Environ(), "LOOMSPAN_TEST_PGDB="+fixture.Database,
-			publicationDispatchFixture+"=before", "LOOMSPAN_TEST_PUBLICATION_REQUEST="+intent.receipt.RequestID)
-		interruptDispatchChild(t, ctx, child)
-		base, stop := start(t, New())
-		var response publishHTTPResult
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			response = publicationCall(ctx, http.MethodGet, base, namespace, bearer, intent.receipt.RequestID)
-			if time.Now().After(deadline) || !waitFor(ctx, 15*time.Millisecond) || string(response.body) == "" {
-				break
+	for _, boundary := range []string{"before", "after"} {
+		t.Run(boundary, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "publication_recovery")
+			root, logRoot, issuer := t.TempDir(), t.TempDir(), newRESTIssuer(t)
+			logger := slog.New(slog.DiscardHandler)
+			start := func() (string, func()) {
+				return serveOperationsLogFixture(t, ctx, New(), fixture, root, logRoot, issuer, logger)
 			}
-			found, err := store.readReceipt(ctx, namespace, intent.receipt.RequestID)
-			if err == nil && found.Status == publicationFailed {
-				response = publicationCall(ctx, http.MethodGet, base, namespace, bearer, intent.receipt.RequestID)
-				break
+			base, stop := start()
+			bearer := issuer.bearer(t, testissuer.OwnerEmail)
+			namespace := createStageApplication(t, ctx, base, bearer, "sales")
+			stop()
+			db := openFixture(t, ctx, fixture)
+			defer db.Close()
+			log := &operationsLog{root: logRoot, logger: logger}
+			packs := packStore{root}
+			staging := postgresStagingStore{db: db, packs: packs, log: log}
+			store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(), log: log}
+			stage := func(label string) string {
+				t.Helper()
+				data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label})
+				revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return revision.ID
 			}
-		}
-		receipt := response.receipt(t, http.StatusOK, publicationFailed)
-		if receipt.RequestID != intent.receipt.RequestID || receipt.TargetVersion != intent.receipt.TargetVersion ||
-			receipt.Message == nil || *receipt.Message != "Interrupted before dispatch" {
-			t.Fatalf("recovered receipt = %s", response.body)
-		}
-		durable, err := store.readReceipt(ctx, namespace, receipt.RequestID)
-		if err != nil || durable.failureStatus != http.StatusServiceUnavailable {
-			t.Fatalf("durable failure = %+v, %v", durable, err)
-		}
-		eventually(t, "interrupted outcome appended", func() bool {
-			entries, err := log.read(namespace)
-			return err == nil && len(publicationLogEntries(entries, receipt.RequestID)) == 2
-		})
-		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), receipt.RequestID), receipt, publicationFailed)
-		stop()
-		reopened := New()
-		reopenedBase, _ := start(t, reopened)
-		if err := stateOf(t, reopened).publications.recovery.ensureStartup(namespace); err != nil {
-			t.Fatal(err)
-		}
-		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, reopenedBase, namespace, bearer), receipt.RequestID), receipt, publicationFailed)
-	})
+			seedConfirmedPublication(t, db, namespace, stage("A"), "confirmed-A")
+			candidate := stage("B")
+			intent, err := store.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidate})
+			if err != nil {
+				t.Fatal(err)
+			}
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := exec.CommandContext(ctx, executable, "-test.run=^TestPublicationDispatchPersistence$")
+			child.Env = append(os.Environ(), "LOOMSPAN_TEST_PGDB="+fixture.Database,
+				publicationDispatchFixture+"="+boundary, "LOOMSPAN_TEST_PUBLICATION_REQUEST="+intent.receipt.RequestID)
+			interruptDispatchChild(t, ctx, child)
 
-	t.Run("marked_request_reopens_and_exact_exit_releases_hold", func(t *testing.T) {
-		// The first restarted backend is stopped by this subtest's cleanup.
-		accepted, err := store.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		child := exec.CommandContext(ctx, executable, "-test.run=^TestPublicationDispatchPersistence$")
-		child.Env = append(os.Environ(), "LOOMSPAN_TEST_PGDB="+fixture.Database,
-			publicationDispatchFixture+"=after", "LOOMSPAN_TEST_PUBLICATION_REQUEST="+accepted.receipt.RequestID)
-		interruptDispatchChild(t, ctx, child)
-
-		superseded := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "superseding"})
-		if _, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(superseded), superseded); err != nil {
-			t.Fatal(err)
-		}
-		recovery := New()
-		base, stop := start(t, recovery)
-		eventually(t, "old marked receipt becomes unconfirmed", func() bool {
-			receipt, err := store.readReceipt(ctx, namespace, accepted.receipt.RequestID)
-			return err == nil && receipt.Status == publicationUnconfirmed
+			base, stop = start()
+			status, message := publicationFailed, "Interrupted before dispatch"
+			if boundary == "after" {
+				status, message = publicationUnknown, "Cloud stopped after possible dispatch."
+			}
+			response := publicationCall(ctx, http.MethodGet, base, namespace, bearer, intent.receipt.RequestID)
+			response.want(t, http.StatusOK, message)
+			receipt := response.receipt(t, http.StatusOK, status)
+			if receipt.RequestID != intent.receipt.RequestID || receipt.TargetVersion != intent.receipt.TargetVersion || receipt.ConfirmedAt != nil {
+				t.Fatalf("startup did not classify the original receipt before readiness: %+v", receipt)
+			}
+			current, err := currentConfirmedPublication(ctx, db, namespace)
+			if err != nil || current.Version != "confirmed-A" {
+				t.Fatalf("startup modified durable current: %+v (%v)", current, err)
+			}
+			checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), receipt.RequestID), receipt, status)
+			fresh := publicationCall(ctx, http.MethodPost, base, namespace, bearer, candidate).receipt(t, http.StatusServiceUnavailable, publicationFailed)
+			if fresh.RequestID == receipt.RequestID {
+				t.Fatal("startup stranded or replayed the interrupted receipt")
+			}
+			stop()
+			base, _ = start()
+			publicationCall(ctx, http.MethodGet, base, namespace, bearer, receipt.RequestID).want(t, http.StatusOK, message)
+			checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), receipt.RequestID), receipt, status)
 		})
-		lookup := publicationCall(ctx, http.MethodGet, base, namespace, bearer, accepted.receipt.RequestID)
-		lookup.want(t, http.StatusOK, unconfirmedMessage)
-		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), accepted.receipt.RequestID), accepted.receipt, "")
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
-			t.Fatal(err)
-		}
-		if protected, err := packDigestProtected(ctx, tx, namespace, digest); err != nil || !protected {
-			t.Fatalf("marked original ZIP protection = %v, %v", protected, err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		observer := &recovery.proxy.observer
-		observer.mu.Lock()
-		observer.recordInstance(originalPublicationEngine.PodUID, jvmTwo)
-		observer.signalLocked()
-		observer.mu.Unlock()
-		eventually(t, "same-Pod different JVM closes original receipt", func() bool {
-			receipt, err := store.readReceipt(ctx, namespace, accepted.receipt.RequestID)
-			return err == nil && receipt.originalExited
-		})
-		tx, err = db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
-			t.Fatal(err)
-		}
-		if protected, err := packDigestProtected(ctx, tx, namespace, digest); err != nil || protected {
-			t.Fatalf("exited original ZIP protection = %v, %v", protected, err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		if receipt, err := store.record(ctx, accepted, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil ||
-			receipt.Status != publicationUnconfirmed || !receipt.originalExited {
-			t.Fatalf("late matching evidence reopened an exited request: %+v, %v", receipt, err)
-		}
-		stop()
-		base, _ = start(t, New())
-		publicationCall(ctx, http.MethodGet, base, namespace, bearer, accepted.receipt.RequestID).want(t, 200, originalJVMExitMessage)
-		checkPublicationLogEntries(t, publicationLogEntries(readOperationsLog(t, ctx, base, namespace, bearer), accepted.receipt.RequestID), accepted.receipt, "")
-	})
+	}
 }
-
 func TestPublicationRecoveryRestore(t *testing.T) {
 	for _, matched := range []bool{true, false} {
 		t.Run(fmt.Sprintf("lost_reply_with_matching_observation_%v", matched), func(t *testing.T) {
@@ -215,7 +139,7 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}
 			store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(),
 				log: &operationsLog{root: logRoot, logger: logger}}
-			candidate, err := store.accept(ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidateRevision.ID})
+			candidate, err := store.accept(ctx, ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidateRevision.ID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,14 +149,14 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			if err := store.recordDispatch(ctx, candidate, original); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.record(ctx, candidate, publicationOutcome{status: publicationUnconfirmed}); err != nil {
+			if _, err := store.record(ctx, candidate, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
 				t.Fatal(err)
 			}
 			firstHistory := reviewedPackFixture{base: base, ctx: ctx, namespace: first, owner: bearer}
 			historyBefore := readRetainedHistory(t, firstHistory, "").Published
 			logsBefore := readOperationsLog(t, ctx, base, first, bearer)
 			secondLogsBefore := readOperationsLog(t, ctx, base, second, bearer)
-			checkPublicationLogEntries(t, publicationLogEntries(logsBefore, candidate.receipt.RequestID), candidate.receipt, "")
+			checkPublicationLogEntries(t, publicationLogEntries(logsBefore, candidate.receipt.RequestID), candidate.receipt, publicationUnknown)
 			confirmationBefore, err := store.lastConfirmation(ctx, first)
 			if err != nil {
 				t.Fatal(err)
@@ -319,8 +243,8 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 				t.Fatalf("lost restore diagnostic = %v", diagnostic)
 			}
 			closed := publicationCall(ctx, http.MethodGet, base, first, bearer, candidate.receipt.RequestID).
-				receipt(t, 200, publicationUnconfirmed)
-			if closed.Message == nil || *closed.Message != originalJVMExitMessage || closed.TargetVersion != candidate.receipt.TargetVersion {
+				receipt(t, 200, publicationUnknown)
+			if closed.Message == nil || *closed.Message != publicationReplyLostMessage || closed.TargetVersion != candidate.receipt.TargetVersion {
 				t.Fatalf("replacement changed the original Publish receipt: %+v", closed)
 			}
 			latest, latestErr := store.latestReceipt(ctx, first)
@@ -349,10 +273,86 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}
 			if !slices.Equal(readOperationsLog(t, ctx, base, first, bearer), logsBefore) ||
 				!slices.Equal(readOperationsLog(t, ctx, base, second, bearer), secondLogsBefore) {
-				t.Fatal("unknown original outcome or direct restore added publication history")
+				t.Fatal("replacement or direct restore added publication history")
 			}
 		})
 	}
+}
+
+func TestPublicationRecoveryIncludesFirstPendingPublish(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restore_first_publish")
+	root, issuer, tls := t.TempDir(), newRESTIssuer(t), makeStageTLS(t)
+	bearer := issuer.bearer(t, testissuer.OwnerEmail)
+	backend := New()
+	var served atomic.Pointer[string]
+	restored := make(chan publicationWireInputs, 4)
+	peer := tls.peer(t, publicationObservationPeer(backend, jvmTwo, func(w http.ResponseWriter, req *http.Request) {
+		var input publicationWireInputs
+		if req.URL.Path != "/internal/v1/publish" || req.ParseMultipartForm(2<<20) != nil ||
+			json.Unmarshal([]byte(req.FormValue("metadata")), &input.metadata) != nil {
+			t.Error("expected a restore Publish")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rows := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"restored","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+			input.metadata.Namespace, input.metadata.PublicationVersion)
+		served.Store(&rows)
+		restored <- input
+		w.WriteHeader(http.StatusNoContent)
+	}, func() string {
+		if rows := served.Load(); rows != nil {
+			return *rows
+		}
+		return "[]"
+	}))
+	source := make(publicationPodSource)
+	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), source.run)
+	base, _ := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+	db := stateOf(t, backend).DB
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
+	store := postgresPublicationStore{db: db, packs: packStore{root}}
+	stage := func(slug string) (string, string) {
+		namespace := createStageApplication(t, ctx, base, bearer, slug)
+		data := stageArchive(t, namespace, "loomspan: {}\n")
+		revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return namespace, revision.ID
+	}
+	first, revision := stage("first")
+	intent, err := store.accept(ctx, ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.recordDispatch(ctx, intent, publicationDispatch{identity: originalPublicationEngine}); err != nil {
+		t.Fatal(err)
+	}
+	sentinel, sentinelRevision := stage("sentinel")
+	seedConfirmedPublication(t, db, sentinel, sentinelRevision, "sentinel-version")
+	source.update(t, publicationPod("replacement", false))
+
+	assertRestored := func(namespace, version string) {
+		t.Helper()
+		select {
+		case input := <-restored:
+			if input.metadata.Namespace != namespace || input.metadata.PublicationVersion != version {
+				t.Fatalf("restore sent %s/%s, want %s/%s", input.metadata.Namespace, input.metadata.PublicationVersion, namespace, version)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("replacement did not restore %s/%s", namespace, version)
+		}
+	}
+	// The sentinel comes after the first application in the replacement's plan.
+	// Its write proves that plan ran while the first receipt was still pending.
+	assertRestored(sentinel, "sentinel-version")
+	if _, err := store.record(ctx, intent, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	assertRestored(first, intent.receipt.TargetVersion)
+	assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 2)
 }
 
 func TestPublicationRecoveryRechecksConcurrentAcceptance(t *testing.T) {
@@ -466,195 +466,143 @@ func TestPublicationRecoveryRechecksConcurrentAcceptance(t *testing.T) {
 	}
 }
 
-func TestPublicationRecoveryReconcilesFreshRestoreObservation(t *testing.T) {
-	for _, status := range []publicationStatus{publicationPending, publicationUnconfirmed} {
-		t.Run(string(status), func(t *testing.T) {
-			testPublicationRecoveryFreshRestoreObservation(t, status, false)
-		})
-	}
-	t.Run("pending_with_original_exit", func(t *testing.T) {
-		testPublicationRecoveryFreshRestoreObservation(t, publicationPending, true)
-	})
-}
-
-func testPublicationRecoveryFreshRestoreObservation(t *testing.T, initialStatus publicationStatus, originalExited bool) {
-	t.Helper()
-	ctx := t.Context()
-	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restore_observe")
-	root, issuer := t.TempDir(), newRESTIssuer(t)
+func TestPublicationRecoveryRestoresCurrentAfterLostReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restore_current")
+	backend, issuer, tls := New(), newRESTIssuer(t), makeStageTLS(t)
 	bearer := issuer.bearer(t, testissuer.OwnerEmail)
-	base, stop := stageSQLBackend(t, ctx, New(), fixture, root, issuer)
-	namespace := createStageApplication(t, ctx, base, bearer, "sales")
-	stop()
-	db := openFixture(t, ctx, fixture)
-	defer db.Close()
-	staging := postgresStagingStore{db: db, packs: packStore{root}}
-	store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-	stage := func(asset string) string {
+	root := t.TempDir()
+	var originalVersion, replacementVersion atomic.Pointer[string]
+	var originalWrites, replacementWrites, replacementValidations atomic.Int32
+	restoreEntered, finishRestore := make(chan struct{}), make(chan struct{})
+	serveEngine := func(jvm string, observed *atomic.Pointer[string], internal http.HandlerFunc) *applicationclient.Client {
 		t.Helper()
-		data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", asset})
+		handler := publicationObservationPeer(backend, jvm, internal, func() string {
+			version := observed.Load()
+			if version == nil {
+				return "[]"
+			}
+			return restartObservationRows(&restartObservation{*version, "generation-" + *version})
+		})
+		peer := tls.peer(t, func(w http.ResponseWriter, req *http.Request) {
+			// Keep the original's activity handshake pending so restore can
+			// start only after the replacement session has connected.
+			if jvm == jvmOne && req.URL.Path == "/_loomspan/observability/v1/activity" {
+				<-req.Context().Done()
+				return
+			}
+			handler(w, req)
+		})
+		return tls.client(t, peer, backend.proxy.expectedVersion)
+	}
+	parseVersion := func(req *http.Request) string {
+		if err := req.ParseMultipartForm(2 << 20); err != nil {
+			t.Error(err)
+			return ""
+		}
+		var wire publicationWireInputs
+		if err := json.Unmarshal([]byte(req.FormValue("metadata")), &wire.metadata); err != nil {
+			t.Error(err)
+			return ""
+		}
+		return wire.metadata.PublicationVersion
+	}
+	original := serveEngine(jvmOne, &originalVersion, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/internal/v1/validate" {
+			_, _ = fmt.Fprint(w, validEngineReport)
+			return
+		}
+		version := parseVersion(req)
+		originalVersion.Store(&version)
+		if originalWrites.Add(1) == 1 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	})
+	replacement := serveEngine(jvmTwo, &replacementVersion, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/internal/v1/validate" {
+			replacementValidations.Add(1)
+			_, _ = fmt.Fprint(w, validEngineReport)
+			return
+		}
+		if replacementWrites.Add(1) == 1 {
+			version := parseVersion(req)
+			close(restoreEntered)
+			if waitSignal(req.Context(), finishRestore) {
+				replacementVersion.Store(&version)
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
+		}
+		http.Error(w, "fresh attempt rejected", http.StatusConflict)
+	})
+	source := make(publicationPodSource)
+	setStageObserver(backend, original, source.run)
+	backend.proxy.observer.newClient = func(pod EnginePod) (*applicationclient.Client, applicationclient.Credential, error) {
+		if pod.UID == "replacement" {
+			return replacement, consoleKey(stageKey), nil
+		}
+		return original, consoleKey(stageKey), nil
+	}
+	base, _ := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+	namespace := createStageApplication(t, ctx, base, bearer, "sales")
+	db := stateOf(t, backend).DB
+	staging := postgresStagingStore{db: db, packs: packStore{root}}
+	stage := func(label string) string {
+		t.Helper()
+		data := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", label})
 		revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return revision.ID
 	}
-	seedConfirmedPublication(t, db, namespace, stage("prior"), "prior")
-	candidate, err := store.accept(ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: stage("candidate")})
-	if err != nil {
-		t.Fatal(err)
+	publish := func(id string) publishHTTPResult {
+		return publicationCall(ctx, http.MethodPost, base, namespace, bearer, id)
 	}
-	pod := publicationPod("restore", false)
-	identity := EngineIdentity{PodUID: pod.UID, InstanceID: jvmOne}
-	dispatchIdentity := identity
-	if originalExited {
-		dispatchIdentity.InstanceID = jvmTwo
+	originalPod := publicationPod("original", false)
+	source.update(t, originalPod)
+	waitStagePlacement(t, backend)
+	a := publish(stage("A")).receipt(t, http.StatusOK, publicationSucceeded)
+	b := publish(stage("B")).receipt(t, http.StatusBadGateway, publicationUnknown)
+	target, _ := backend.PlacementTarget()
+	observed, err := stateOf(t, backend).publications.refresh(ctx, target.Identity)
+	if err != nil || !observesVersion(observed, namespace, b.TargetVersion) {
+		t.Fatalf("original engine did not install B before dropping the reply: %+v (%v)", observed, err)
 	}
-	if err := store.recordDispatch(ctx, candidate, publicationDispatch{identity: dispatchIdentity}); err != nil {
-		t.Fatal(err)
+	replacementPod := publicationPod("replacement", false)
+	replacementPod.Ready = true
+	source.update(t, replacementPod)
+	awaitSignal(t, restoreEntered)
+	cRev := stage("C")
+	cResult := make(chan publishHTTPResult, 1)
+	go func() { cResult <- publish(cRev) }()
+	var pendingID string
+	eventually(t, "sole Manager is durably admitted during already claimed restore", func() bool {
+		return db.QueryRowContext(ctx, `SELECT request_id FROM cloud_publication_requests
+			WHERE namespace=$1 AND status='pending' AND revision_id=$2 AND pod_uid IS NULL`, namespace, cRev).Scan(&pendingID) == nil
+	})
+	publish(cRev).want(t, http.StatusConflict, "publication_in_progress", pendingID)
+	if replacementValidations.Load() != 0 || replacementWrites.Load() != 1 {
+		t.Fatal("admitted Manager reached the engine before the restore completed")
 	}
-	if initialStatus == publicationUnconfirmed {
-		if _, err := store.record(ctx, candidate, publicationOutcome{status: publicationUnconfirmed}); err != nil {
-			t.Fatal(err)
-		}
+	close(finishRestore)
+	c := (<-cResult).receipt(t, http.StatusConflict, publicationFailed)
+	current, err := backend.CurrentConfirmedPublication(ctx, namespace)
+	after := publicationCall(ctx, http.MethodGet, base, namespace, bearer, b.RequestID).receipt(t, http.StatusOK, publicationUnknown)
+	if err != nil || current.Version != a.TargetVersion || replacementVersion.Load() == nil || *replacementVersion.Load() != a.TargetVersion ||
+		after.TargetVersion != b.TargetVersion || after.Message == nil || *after.Message != publicationReplyLostMessage ||
+		c.RequestID != pendingID || originalWrites.Load() != 2 || replacementWrites.Load() != 2 || replacementValidations.Load() != 1 {
+		t.Fatalf("restore, unknown B or fresh C diverged: current=%+v (%v), B=%+v, C=%+v", current, err, after, c)
 	}
-
-	backend, tls := New(), makeStageTLS(t)
-	var restores atomic.Int32
-	peer := tls.peer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		restores.Add(1)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	targetClient := tls.client(t, peer, backend.proxy.expectedVersion)
-	session := &engineSession{ctx: ctx, client: targetClient, streamConnected: true,
-		snapshot: applicationclient.Instance{InstanceID: jvmOne}}
-	observer := &backend.proxy.observer
-	observer.synchronized = true
-	observer.pods = map[string]EnginePod{pod.UID: pod}
-	observer.worker = &engineWorker{pod: pod, session: session}
-	observer.recordInstance(pod.UID, jvmOne)
-	var probes int
-	refresh := func(_ context.Context, requested EngineIdentity) (applicationclient.Instance, error) {
-		if requested != identity {
-			t.Fatalf("recovery refreshed unexpected identity: %+v", requested)
-		}
-		probes++
-		version := "prior"
-		if !originalExited && (initialStatus == publicationPending || probes > 1) {
-			version = candidate.receipt.TargetVersion
-		}
-		return applicationclient.Instance{InstanceID: requested.InstanceID, Namespaces: applicationclient.NamespacePublications{
-			{Namespace: namespace, PublicationVersion: &version},
-		}}, nil
-	}
-	recovery := publicationRecovery{ops: newPublicationOperations(ctx, store, nil, nil, refresh, slog.Default()),
-		store: store, observer: observer, controller: backend.placement}
-	if initialStatus == publicationPending {
-		// The durable marker can precede the actual send. The live dispatch
-		// owns this receipt until its queue entry leaves.
-		recovery.ops.queues[namespace] = &publicationQueue{items: []*publicationAttempt{{intent: candidate}}}
-		request := recoveryRequest{intent: candidate, dispatch: publicationDispatch{identity: dispatchIdentity}}
-		if err := recovery.reconcileRequest(request, &applicationclient.Instance{
-			InstanceID: identity.InstanceID, Namespaces: applicationclient.NamespacePublications{
-				{Namespace: namespace, PublicationVersion: &candidate.receipt.TargetVersion},
-			},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		got, err := store.readReceipt(ctx, namespace, candidate.receipt.RequestID)
-		if err != nil || got.Status != publicationPending {
-			t.Fatalf("recovery changed the live pending dispatch: %+v, %v", got, err)
-		}
-		delete(recovery.ops.queues, namespace)
-	}
-	target, eligible := observer.recoveryTarget()
-	if !eligible {
-		t.Fatal("fixture engine is ineligible")
-	}
-	if _, err := recovery.restore(namespace, target); err != nil {
-		t.Fatal(err)
-	}
-	got, err := store.readReceipt(ctx, namespace, candidate.receipt.RequestID)
-	expectedStatus, expectedCurrent := publicationSucceeded, candidate.receipt.TargetVersion
-	if originalExited {
-		expectedStatus, expectedCurrent = publicationUnconfirmed, "prior"
-	}
-	if err != nil || got.Status != expectedStatus || got.originalExited != originalExited || restores.Load() != 0 {
-		t.Fatalf("newest fresh snapshot must confirm before any restore: status %q, restores %d, query error %v",
-			got.Status, restores.Load(), err)
-	}
-	current, err := currentConfirmedPublication(ctx, db, namespace)
-	if err != nil || current.Version != expectedCurrent {
-		t.Fatalf("current = %+v, %v", current, err)
-	}
-	if settled, err := recovery.restore(namespace, target); err != nil || !settled || restores.Load() != 0 {
-		t.Fatalf("matching recovery after confirmation = %v, restores %d, error %v", settled, restores.Load(), err)
-	}
-}
-
-func TestPublicationRecoverySnapshotCannotConfirmLaterRestart(t *testing.T) {
-	ctx := t.Context()
-	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restore_later_restart")
-	root, issuer := t.TempDir(), newRESTIssuer(t)
-	base, stop := stageSQLBackend(t, ctx, New(), fixture, root, issuer)
-	namespace := createStageApplication(t, ctx, base, issuer.bearer(t, testissuer.OwnerEmail), "sales")
-	stop()
-	db := openFixture(t, ctx, fixture)
-	defer db.Close()
-	staging := postgresStagingStore{db: db, packs: packStore{root}}
-	store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-	data := stageArchive(t, namespace, "loomspan: {}\n")
-	revision, _, err := staging.accept(ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedConfirmedPublication(t, db, namespace, revision.ID, "prior")
-
-	pod := publicationPod("restore", false)
-	identity := EngineIdentity{PodUID: pod.UID, InstanceID: jvmOne}
-	version := "prior"
-	snapshot := applicationclient.Instance{InstanceID: jvmOne, Namespaces: applicationclient.NamespacePublications{
-		{Namespace: namespace, PublicationVersion: &version, GenerationID: "earlier"},
-	}}
-	controller := New().placement
-	observer := &controller.proxy.observer
-	session := &engineSession{ctx: ctx, streamConnected: true, snapshot: snapshot}
-	observer.synchronized = true
-	observer.pods = map[string]EnginePod{pod.UID: pod}
-	observer.worker = &engineWorker{pod: pod, session: session}
-	var restart publicationIntent
-	refresh := func(_ context.Context, requested EngineIdentity) (applicationclient.Instance, error) {
-		if requested != identity || restart.receipt.RequestID != "" {
-			t.Fatalf("unexpected additional probe for %+v", requested)
-		}
-		// Another Manager dispatch starts after the comparison sample was
-		// taken. Its own pre-dispatch probe observes the newer generation.
-		restart, err = store.acceptRestart(ctx, namespace, testissuer.OwnerEmail)
-		if err != nil {
-			t.Fatal(err)
-		}
-		generation := "later"
-		if err := store.recordDispatch(ctx, restart, publicationDispatch{identity: identity, preRestartGeneration: &generation}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.record(ctx, restart, publicationOutcome{status: publicationUnconfirmed}); err != nil {
-			t.Fatal(err)
-		}
-		return snapshot, nil
-	}
-	recovery := publicationRecovery{ops: newPublicationOperations(ctx, store, nil, nil, refresh, slog.Default()),
-		store: store, observer: observer, controller: controller}
-	target, eligible := observer.recoveryTarget()
-	if !eligible {
-		t.Fatal("fixture engine is ineligible")
-	}
-	if settled, err := recovery.restore(namespace, target); settled || err != nil {
-		t.Fatalf("recovery with later acceptance = %v, %v", settled, err)
-	}
-	receipt, err := store.readReceipt(ctx, namespace, restart.receipt.RequestID)
-	if err != nil || receipt.Status != publicationUnconfirmed {
-		t.Fatalf("snapshot predating Restart confirmed its receipt: %+v, %v", receipt, err)
-	}
+	assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 3)
 }
 
 func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
@@ -678,7 +626,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	}
 	seedConfirmedPublication(t, db, namespace, stage("prior"), "prior")
 	revision := stage("later")
-	later, err := store.accept(t.Context(), namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
+	later, err := store.accept(t.Context(), t.Context(), namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
 	if err != nil {
 		t.Fatal(err)
 	}
