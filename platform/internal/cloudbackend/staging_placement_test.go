@@ -89,7 +89,7 @@ func TestStagePlacement(t *testing.T) {
 		return client, consoleKey(stageKey), nil
 	}
 	issuer := newRESTIssuer(t)
-	state := routeRuntime(backend, issuer, immutableStageApplication{Application{Namespace: stageNamespace, State: ApplicationActive}})
+	state := routeRuntime(backend, issuer, immutableStageApplication{app: Application{Namespace: stageNamespace, State: ApplicationActive}})
 	state.staging = newStagingOperations(t.Context(), makeMemoryStagingStore(), cloudconfig.DefaultMissionTimeoutPolicy(), emptyFixtureVariableNames, backend.publicationTarget, state.logger)
 	t.Cleanup(state.staging.waitForShutdown)
 	server := httptest.NewServer(backend.servingHandler())

@@ -148,8 +148,8 @@ func TestPostgresApplicationMembershipIntegration(t *testing.T) {
 
 type membershipAccessFailure struct{ applicationStore }
 
-func (membershipAccessFailure) findAccessible(context.Context, string, string) (Application, ApplicationRole, error) {
-	return Application{}, "", errors.New("fixture access failure")
+func (membershipAccessFailure) findAccessible(context.Context, string, string, bool) (applicationAccess, error) {
+	return applicationAccess{}, errors.New("fixture access failure")
 }
 
 func TestApplicationMembershipSettingsParity(t *testing.T) {

@@ -113,27 +113,31 @@ func (operations *ApplicationOperations) editMember(ctx context.Context, caller 
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	previous, changed, err := operations.store.changeMember(ctx, namespace, email, next)
+	change, err := operations.store.changeMember(ctx, namespace, email, next)
 	var invalid invalidApplicationInput
 	switch {
 	case errors.As(err, &invalid), errors.Is(err, errApplicationDeleting), errors.Is(err, ErrApplicationNotFound):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: %w", errMembershipUnavailable, err)
-	case !changed:
+	case !change.changed:
 		return nil
 	}
 	action := "member_role_changed"
 	switch {
-	case previous == nil:
+	case change.previous == nil:
 		action = "member_added"
 	case next == nil:
 		action = "member_removed"
 	}
+	at := time.Now().UTC()
 	operations.log.append(namespace, operationLogEntry{
-		Actor: caller.Email(), At: time.Now().UTC(), Action: action,
-		Email: email, PreviousRole: previous, NewRole: next,
+		Actor: caller.Email(), At: at, Action: action,
+		Email: email, PreviousRole: change.previous, NewRole: next,
 	})
+	for _, name := range change.revokedRoles {
+		operations.logSkillRoleGrant(namespace, caller.Email(), at, "skill_role_revoked", skillRoleGrant{Email: email, Name: name})
+	}
 	return nil
 }
 
@@ -181,45 +185,57 @@ func (store postgresApplicationStore) listMembers(ctx context.Context, namespace
 	return members, rows.Err()
 }
 
-func (store postgresApplicationStore) changeMember(ctx context.Context, namespace, email string, next *ApplicationRole) (*ApplicationRole, bool, error) {
+type membershipChange struct {
+	previous     *ApplicationRole
+	changed      bool
+	revokedRoles []string
+}
+
+func (store postgresApplicationStore) changeMember(ctx context.Context, namespace, email string, next *ApplicationRole) (membershipChange, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return membershipChange{}, err
 	}
 	defer tx.Rollback()
 	app, err := lockApplication(ctx, tx, namespace)
 	if err != nil {
-		return nil, false, err
+		return membershipChange{}, err
 	}
 	var ownerEmail string
 	if err := tx.QueryRowContext(ctx, "SELECT email FROM cloud_owners WHERE id = $1", app.OwnerID).Scan(&ownerEmail); err != nil {
-		return nil, false, err
+		return membershipChange{}, err
 	}
 	if email == ownerEmail {
-		return nil, false, errOwnerImmutable
+		return membershipChange{}, errOwnerImmutable
 	}
 	var old ApplicationRole
-	var previous *ApplicationRole
+	var change membershipChange
 	switch err := tx.QueryRowContext(ctx, "SELECT role FROM cloud_application_memberships WHERE namespace = $1 AND email = $2", namespace, email).Scan(&old); {
 	case err == nil:
-		previous = &old
+		change.previous = &old
 	case !errors.Is(err, sql.ErrNoRows):
-		return nil, false, err
+		return membershipChange{}, err
 	}
 	switch {
-	case next == nil && previous == nil, next != nil && previous != nil && *next == *previous:
-		return previous, false, nil
+	case next == nil && change.previous == nil, next != nil && change.previous != nil && *next == *change.previous:
+		return change, nil
 	case next == nil:
+		change.revokedRoles, err = readSkillRoleStrings(tx.QueryContext(ctx,
+			"DELETE FROM cloud_application_skill_role_grants WHERE namespace = $1 AND email = $2 RETURNING name", namespace, email))
+		if err != nil {
+			return membershipChange{}, err
+		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM cloud_application_memberships WHERE namespace = $1 AND email = $2", namespace, email)
 	default:
 		_, err = tx.ExecContext(ctx, `INSERT INTO cloud_application_memberships (namespace, email, role) VALUES ($1, $2, $3)
 			ON CONFLICT (namespace, email) DO UPDATE SET role = EXCLUDED.role`, namespace, email, *next)
 	}
 	if err != nil {
-		return nil, false, err
+		return membershipChange{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, false, err
+		return membershipChange{}, err
 	}
-	return previous, true, nil
+	change.changed = true
+	return change, nil
 }

@@ -53,7 +53,7 @@ func (backend *Backend) setApplicationVariable(writer http.ResponseWriter, reque
 			Value *string `json:"value"`
 		}
 		if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &body) != nil ||
-			body.Name == nil || body.Value == nil || !validVariableJSONEscapes(data) {
+			body.Name == nil || body.Value == nil || !validJSONUnicodeEscapes(data) {
 			return variableEdit{}, invalidApplicationInput("Send one JSON object with name and value strings.")
 		}
 		return variableEdit{name: *body.Name, value: *body.Value}, nil
@@ -63,7 +63,7 @@ func (backend *Backend) setApplicationVariable(writer http.ResponseWriter, reque
 
 // encoding/json replaces unpaired surrogate escapes with U+FFFD.
 // Check the validated JSON before using the decoded strings.
-func validVariableJSONEscapes(data []byte) bool {
+func validJSONUnicodeEscapes(data []byte) bool {
 	for index := 0; index < len(data); index++ {
 		if data[index] != '\\' {
 			continue

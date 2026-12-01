@@ -22,6 +22,7 @@ import (
 )
 
 type applicationSpy struct {
+	unimplementedSkillRoleStore
 	creates, lookups, discoveries int
 	email, slug                   string
 	app                           Application
@@ -37,19 +38,19 @@ func (store *applicationSpy) create(_ context.Context, email, slug string) (Appl
 	return store.app, store.existing, store.createErr
 }
 
-func (store *applicationSpy) findAccessible(_ context.Context, email, namespace string) (Application, ApplicationRole, error) {
+func (store *applicationSpy) findAccessible(_ context.Context, email, namespace string, _ bool) (applicationAccess, error) {
 	store.lookups++
 	if store.lookupErr != nil {
-		return Application{}, "", store.lookupErr
+		return applicationAccess{}, store.lookupErr
 	}
 	role := store.roles[email]
 	if email == testissuer.OwnerEmail {
 		role = OwnerRole
 	}
 	if role == "" || namespace != store.app.Namespace {
-		return Application{}, "", sql.ErrNoRows
+		return applicationAccess{}, sql.ErrNoRows
 	}
-	return store.app, role, nil
+	return applicationAccess{app: store.app, role: role}, nil
 }
 
 func (store *applicationSpy) discover(context.Context, string) ([]applicationDiscovery, error) {
@@ -61,8 +62,28 @@ func (*applicationSpy) listMembers(context.Context, string) ([]applicationMember
 	return nil, errors.New("unexpected member listing")
 }
 
-func (*applicationSpy) changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error) {
-	return nil, false, errors.New("unexpected member edit")
+func (*applicationSpy) changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error) {
+	return membershipChange{}, errors.New("unexpected member edit")
+}
+
+type unimplementedSkillRoleStore struct{}
+
+var errUnexpectedSkillRoleOperation = errors.New("unexpected skill role store operation")
+
+func (unimplementedSkillRoleStore) listSkillRoles(context.Context, string) ([]string, error) {
+	return nil, errUnexpectedSkillRoleOperation
+}
+
+func (unimplementedSkillRoleStore) listSkillRoleGrants(context.Context, string, string) ([]string, error) {
+	return nil, errUnexpectedSkillRoleOperation
+}
+
+func (unimplementedSkillRoleStore) changeSkillRole(context.Context, string, string, bool) (skillRoleChange, error) {
+	return skillRoleChange{}, errUnexpectedSkillRoleOperation
+}
+
+func (unimplementedSkillRoleStore) changeSkillRoleGrant(context.Context, string, skillRoleGrant, bool) (bool, error) {
+	return false, errUnexpectedSkillRoleOperation
 }
 
 type restIssuer struct {

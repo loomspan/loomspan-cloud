@@ -62,7 +62,7 @@ func TestStageOutboundDeadline(t *testing.T) {
 			})
 			issuer := newRESTIssuer(t)
 			backend := New()
-			state := routeRuntime(backend, issuer, immutableStageApplication{Application{Namespace: stageNamespace, State: ApplicationActive}})
+			state := routeRuntime(backend, issuer, immutableStageApplication{app: Application{Namespace: stageNamespace, State: ApplicationActive}})
 			engine := tls.client(t, address, backend.proxy.expectedVersion)
 			state.staging = newStagingOperations(t.Context(), stageWaitStore{makeMemoryStagingStore()}, cloudconfig.DefaultMissionTimeoutPolicy(), emptyFixtureVariableNames,
 				func() (EngineTarget, bool, bool) { return EngineTarget{Client: engine}, true, false }, state.logger)

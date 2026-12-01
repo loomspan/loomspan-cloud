@@ -36,17 +36,20 @@ const stageKey = "test-engine-console-key-0123456789"
 const validEngineReport = `{"valid":true,"issues":[],"skills":[{"namespace":"u1-sales","localName":"echo","kind":"EXECUTOR"}]}`
 const invalidEngineReport = `{"valid":false,"issues":[{"severity":"ERROR","sourceName":"loomspan/skills/file.yaml","message":"Unknown executor","fieldPath":"executor"}],"skills":[]}`
 
-type immutableStageApplication struct{ app Application }
+type immutableStageApplication struct {
+	unimplementedSkillRoleStore
+	app Application
+}
 
 func (store immutableStageApplication) create(context.Context, string, string) (Application, bool, error) {
 	return Application{}, false, sql.ErrNoRows
 }
 
-func (store immutableStageApplication) findAccessible(_ context.Context, email, namespace string) (Application, ApplicationRole, error) {
+func (store immutableStageApplication) findAccessible(_ context.Context, email, namespace string, _ bool) (applicationAccess, error) {
 	if email != testissuer.OwnerEmail || namespace != store.app.Namespace {
-		return Application{}, "", sql.ErrNoRows
+		return applicationAccess{}, sql.ErrNoRows
 	}
-	return store.app, OwnerRole, nil
+	return applicationAccess{app: store.app, role: OwnerRole}, nil
 }
 
 func (immutableStageApplication) discover(context.Context, string) ([]applicationDiscovery, error) {
@@ -57,8 +60,8 @@ func (immutableStageApplication) listMembers(context.Context, string) ([]applica
 	return nil, sql.ErrNoRows
 }
 
-func (immutableStageApplication) changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error) {
-	return nil, false, sql.ErrNoRows
+func (immutableStageApplication) changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error) {
+	return membershipChange{}, sql.ErrNoRows
 }
 
 type stageEntry struct{ name, content string }

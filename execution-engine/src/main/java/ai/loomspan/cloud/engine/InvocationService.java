@@ -30,7 +30,7 @@ final class InvocationService {
     Result invoke(String namespace, String skill, Map<String, Object> input, Caller caller, boolean includeView) {
         var principal = new InvocationPrincipal(caller.issuer(), caller.subject());
         var authorities = caller.roles().stream()
-                .map(role -> new SimpleGrantedAuthority(role.startsWith("ROLE_") ? role : "ROLE_" + role))
+                .map(role -> new SimpleGrantedAuthority("ROLE_" + role))
                 .toList();
         var prior = security.getContext();
         var callerContext = security.createEmptyContext();

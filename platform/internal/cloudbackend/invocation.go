@@ -30,10 +30,11 @@ const errInvalidInvocation = invalidApplicationInput("Send one JSON object with 
 func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
 	read operationInput[invocationInput],
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
-	app, rejection, err := admitInvocation(ctx, state.Applications, caller, namespace)
+	access, rejection, err := admitInvocation(ctx, state.Applications, caller, namespace)
 	if err != nil || rejection != nil {
 		return applicationclient.InvokeResult{}, rejection, err
 	}
+	trustedCaller := applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: access.skillRoles}
 	input, err := read()
 	if err != nil {
 		return applicationclient.InvokeResult{}, nil, err
@@ -43,24 +44,24 @@ func (backend *Backend) Invoke(ctx context.Context, state *RuntimeState, caller 
 		len(object) == 0 || object[0] != '{' || !utf8.Valid(object) || !json.Valid(object) {
 		return applicationclient.InvokeResult{}, nil, errInvalidInvocation
 	}
-	return backend.dispatchInvocation(ctx, state, app, caller, input)
+	return backend.dispatchInvocation(ctx, state, access.app, trustedCaller, input)
 }
 
-func admitInvocation(ctx context.Context, operations *ApplicationOperations, caller cloudauth.Caller, namespace string) (Application, *invocationRejection, error) {
-	app, err := operations.RequireApplication(ctx, caller, namespace, CallerPermission)
+func admitInvocation(ctx context.Context, operations *ApplicationOperations, caller cloudauth.Caller, namespace string) (applicationAccess, *invocationRejection, error) {
+	access, err := operations.requireAccess(ctx, caller, namespace, CallerPermission, true)
 	switch {
 	case err != nil:
-		return Application{}, nil, err
-	case app.State == ApplicationDeleting:
-		return Application{}, &invocationRejection{http.StatusConflict, string(ApplicationDeleting), "Application is deleting."}, nil
-	case !app.RequestsEnabled:
-		return Application{}, &invocationRejection{http.StatusServiceUnavailable, "requests_disabled", "Requests are disabled for this application."}, nil
+		return applicationAccess{}, nil, err
+	case access.app.State == ApplicationDeleting:
+		return applicationAccess{}, &invocationRejection{http.StatusConflict, string(ApplicationDeleting), "Application is deleting."}, nil
+	case !access.app.RequestsEnabled:
+		return applicationAccess{}, &invocationRejection{http.StatusServiceUnavailable, "requests_disabled", "Requests are disabled for this application."}, nil
 	default:
-		return app, nil, nil
+		return access, nil, nil
 	}
 }
 
-func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeState, app Application, caller cloudauth.Caller,
+func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeState, app Application, caller applicationclient.InvokeCaller,
 	input invocationInput,
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
 	query, cancel := context.WithTimeout(ctx, reportSQLTimeout)
@@ -80,7 +81,7 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 		Namespace: app.Namespace,
 		Skill:     input.Skill,
 		Input:     input.Input,
-		Caller:    applicationclient.InvokeCaller{Issuer: "loomspan-cloud", Subject: caller.Email(), Roles: []string{}},
+		Caller:    caller,
 	}, state.Startup.MissionTimeout.EngineInvokeBudget())
 	return result, nil, nil
 }

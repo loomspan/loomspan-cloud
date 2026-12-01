@@ -108,7 +108,7 @@ func TestStageAdmission(t *testing.T) {
 	issuer.handler.Store(nil)
 	denied(stageNamespace, signREST(t, restKey(t), issuer.claims(testissuer.OwnerEmail)), 503)
 	issuer.publish(t, issuer.key)
-	state.Applications = &ApplicationOperations{store: immutableStageApplication{app.app}}
+	state.Applications = &ApplicationOperations{store: immutableStageApplication{app: app.app}}
 
 	listener := httptest.NewServer(backend.servingHandler())
 	t.Cleanup(listener.Close)

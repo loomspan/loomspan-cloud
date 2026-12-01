@@ -79,14 +79,15 @@ func TestPostgresMigrationIntegration(t *testing.T) {
 		assertCount(t, db, "SELECT count(*) FROM goose_db_version WHERE version_id IN (1, 2) AND is_applied", 2)
 		assertCount(t, db, "SELECT count(*) FROM pg_tables WHERE tablename IN ('cloud_owners','cloud_applications')", 2)
 		assertCount(t, db, "SELECT count(*) FROM pg_tables WHERE tablename = 'cloud_application_memberships'", 1)
+		assertCount(t, db, "SELECT count(*) FROM pg_tables WHERE tablename IN ('cloud_application_skill_roles','cloud_application_skill_role_grants')", 2)
 	})
 	t.Run("locked baseline, offline recovery and restart", func(t *testing.T) {
 		fixture := isolate(t, "baseline")
 		contents, err := fs.ReadDir(migrationFiles, "migrations")
-		if err != nil || len(contents) != 9 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
+		if err != nil || len(contents) != 10 || contents[0].Name() != "00001_backend_baseline.sql" || contents[1].Name() != "00002_owner_applications.sql" || contents[2].Name() != "00003_staged_revisions.sql" || contents[3].Name() != "00004_publication_requests.sql" ||
 			contents[4].Name() != "00005_publication_operation_identity.sql" || contents[5].Name() != "00006_application_variables.sql" ||
 			contents[6].Name() != "00007_mission_timeout.sql" || contents[7].Name() != "00008_publication_recovery.sql" ||
-			contents[8].Name() != "00009_application_memberships.sql" {
+			contents[8].Name() != "00009_application_memberships.sql" || contents[9].Name() != "00010_application_skill_roles.sql" {
 			t.Fatal("production migration inventory is incorrect")
 		}
 		gate := loopback(t)

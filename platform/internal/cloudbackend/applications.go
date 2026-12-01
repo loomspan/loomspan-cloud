@@ -3,6 +3,7 @@ package cloudbackend
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -73,12 +74,22 @@ type slugError string
 
 func (err slugError) Error() string { return string(err) }
 
+type applicationAccess struct {
+	app        Application
+	role       ApplicationRole
+	skillRoles []string
+}
+
 type applicationStore interface {
 	create(context.Context, string, string) (Application, bool, error)
-	findAccessible(context.Context, string, string) (Application, ApplicationRole, error)
+	findAccessible(context.Context, string, string, bool) (applicationAccess, error)
 	discover(context.Context, string) ([]applicationDiscovery, error)
 	listMembers(context.Context, string) ([]applicationMember, error)
-	changeMember(context.Context, string, string, *ApplicationRole) (*ApplicationRole, bool, error)
+	changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error)
+	listSkillRoles(context.Context, string) ([]string, error)
+	listSkillRoleGrants(context.Context, string, string) ([]string, error)
+	changeSkillRole(context.Context, string, string, bool) (skillRoleChange, error)
+	changeSkillRoleGrant(context.Context, string, skillRoleGrant, bool) (bool, error)
 }
 
 // ApplicationOperations is the shared application authorization boundary.
@@ -102,26 +113,31 @@ func (operations *ApplicationOperations) CreateApplication(ctx context.Context, 
 // RequireApplication reads current permission and returns the application
 // snapshot, including lifecycle state, only to an authorized caller.
 func (operations *ApplicationOperations) RequireApplication(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission) (Application, error) {
+	access, err := operations.requireAccess(ctx, caller, namespace, permission, false)
+	return access.app, err
+}
+
+func (operations *ApplicationOperations) requireAccess(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission, includeSkillRoles bool) (applicationAccess, error) {
 	if caller.Email() == "" {
-		return Application{}, cloudauth.ErrInvalidCredential
+		return applicationAccess{}, cloudauth.ErrInvalidCredential
 	}
 	if permission < CallerPermission || permission > OwnerPermission {
-		return Application{}, fmt.Errorf("unsupported application permission %d", permission)
+		return applicationAccess{}, fmt.Errorf("unsupported application permission %d", permission)
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	app, role, err := operations.store.findAccessible(ctx, caller.Email(), namespace)
+	access, err := operations.store.findAccessible(ctx, caller.Email(), namespace, includeSkillRoles)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return Application{}, ErrApplicationNotFound
+		return applicationAccess{}, ErrApplicationNotFound
 	case err != nil:
-		return Application{}, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
-	case role.permission() == 0:
-		return Application{}, fmt.Errorf("%w: invalid application role", ErrApplicationAccess)
-	case role.permission() < permission:
-		return Application{}, ErrApplicationForbidden
+		return applicationAccess{}, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+	case access.role.permission() == 0:
+		return applicationAccess{}, fmt.Errorf("%w: invalid application role", ErrApplicationAccess)
+	case access.role.permission() < permission:
+		return applicationAccess{}, ErrApplicationForbidden
 	default:
-		return app, nil
+		return access, nil
 	}
 }
 
@@ -135,11 +151,29 @@ const accessibleApplicationRole = "CASE WHEN o.email = $2 THEN 'Owner' ELSE m.ro
 const accessibleApplicationJoin = ` FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id
 	LEFT JOIN cloud_application_memberships AS m ON m.namespace = a.namespace AND m.email = $2 `
 
-func (store postgresApplicationStore) findAccessible(ctx context.Context, email, namespace string) (Application, ApplicationRole, error) {
-	var role ApplicationRole
-	app, err := scanApplicationWithRole(store.db.QueryRowContext(ctx, "SELECT "+applicationColumns+", "+accessibleApplicationRole+
-		accessibleApplicationJoin+"WHERE a.namespace = $1 AND (o.email = $2 OR m.email IS NOT NULL)", namespace, email), &role)
-	return app, role, err
+const accessibleApplicationFilter = "WHERE a.namespace = $1 AND (o.email = $2 OR m.email IS NOT NULL)"
+
+func (store postgresApplicationStore) findAccessible(ctx context.Context, email, namespace string, includeSkillRoles bool) (applicationAccess, error) {
+	var access applicationAccess
+	columns := applicationColumns + ", " + accessibleApplicationRole
+	destinations := []any{&access.role}
+	var grants []byte
+	if includeSkillRoles {
+		columns += ", " + skillRoleGrantsJSON
+		destinations = append(destinations, &grants)
+	}
+	app, err := scanApplication(store.db.QueryRowContext(ctx, "SELECT "+columns+
+		accessibleApplicationJoin+accessibleApplicationFilter, namespace, email), destinations...)
+	if err != nil {
+		return applicationAccess{}, err
+	}
+	access.app = app
+	if includeSkillRoles {
+		if err := json.Unmarshal(grants, &access.skillRoles); err != nil {
+			return applicationAccess{}, fmt.Errorf("decode application skill roles: %w", err)
+		}
+	}
+	return access, nil
 }
 
 func findApplication(ctx context.Context, query stagingQuery, namespace string) (Application, error) {
@@ -202,17 +236,10 @@ func getOrCreateOwner(ctx context.Context, tx *sql.Tx, email string) (int64, err
 	return id, err
 }
 
-func scanApplication(row *sql.Row) (Application, error) {
-	return scanApplicationWithRole(row, nil)
-}
-
-func scanApplicationWithRole(row *sql.Row, role *ApplicationRole) (Application, error) {
+func scanApplication(row *sql.Row, extra ...any) (Application, error) {
 	var app Application
 	fields := []any{&app.Namespace, &app.OwnerID, &app.Slug, &app.CreatedAt, &app.State,
 		&app.RequestsEnabled, &app.CurrentPublicationRequestID, &app.CurrentStagedRevision, &app.ExecutionViewsEnabled, &app.TracePersistence,
 		&app.MissionTimeoutOverride}
-	if role != nil {
-		fields = append(fields, role)
-	}
-	return app, row.Scan(fields...)
+	return app, row.Scan(append(fields, extra...)...)
 }

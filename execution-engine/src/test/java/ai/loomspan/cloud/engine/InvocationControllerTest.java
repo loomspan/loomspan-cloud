@@ -60,7 +60,9 @@ class InvocationControllerTest {
     void validatesCallerAndPreservesDiagnosticsFromRealInvocations() throws Exception {
         try (var engine = new InvocationTestEngine(tls)) {
             engine.publish("roles", "loomspan: {}", Map.of(
-                    "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf("restricted") + "rbac_roles: [reviewer]\n"), "60s");
+                    "loomspan/skills/echo-release.yaml", InvocationTestEngine.leaf("restricted") + "rbac_roles: [reviewer]\n",
+                    "loomspan/skills/prefixed-release.yaml", InvocationTestEngine.leaf("prefixed")
+                            .replace("name: echo-release", "name: prefixed-release") + "rbac_roles: [ROLE_reviewer]\n"), "60s");
             for (String invalidCaller : List.of("null", "{}", "{\"issuer\":\"\",\"subject\":\"user\",\"roles\":[]}",
                     "{\"issuer\":\"cloud\",\"subject\":\" \",\"roles\":[]}",
                     "{\"issuer\":\"cloud\",\"subject\":\"user\",\"roles\":null}",
@@ -77,16 +79,21 @@ class InvocationControllerTest {
             assertThat(engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", CALLER, false)).statusCode())
                     .isEqualTo(403);
             assertThat(engine.context.getBean(MilestoneExecutor.class).invocations()).isZero();
-            for (String role : List.of("reviewer", "ROLE_reviewer")) {
-                var caller = CALLER.replace("[]", "[\"" + role + "\"]");
-                var response = engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", caller, true));
-                assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-                var body = JSON.readTree(response.body());
-                assertThat(body.get("result").stringValue()).isEqualTo("restricted/ping");
-                assertThat(body.path("sessionId").stringValue()).isEqualTo(body.at("/executionView/sessionId").stringValue()).isNotBlank();
-                assertThat(body.at("/executionView/events").size()).isPositive();
-            }
+            var prefixedCaller = CALLER.replace("[]", "[\"ROLE_reviewer\"]");
+            assertThat(engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", prefixedCaller, false)).statusCode())
+                    .isEqualTo(403);
+            var prefixed = engine.invoke(invocation("prefixed-release", "{\"text\":\"ping\"}", prefixedCaller, false));
+            assertThat(prefixed.statusCode()).as(prefixed.body()).isEqualTo(200);
+            assertThat(JSON.readTree(prefixed.body()).get("result").stringValue()).isEqualTo("prefixed/ping");
             var caller = CALLER.replace("[]", "[\"reviewer\"]");
+            assertThat(engine.invoke(invocation("prefixed-release", "{\"text\":\"ping\"}", caller, false)).statusCode())
+                    .isEqualTo(403);
+            var response = engine.invoke(invocation(SKILL, "{\"text\":\"ping\"}", caller, true));
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            var body = JSON.readTree(response.body());
+            assertThat(body.get("result").stringValue()).isEqualTo("restricted/ping");
+            assertThat(body.path("sessionId").stringValue()).isEqualTo(body.at("/executionView/sessionId").stringValue()).isNotBlank();
+            assertThat(body.at("/executionView/events").size()).isPositive();
             var failure = engine.invoke(invocation(SKILL, "{\"text\":\"fail\"}", caller, true));
             assertThat(failure.statusCode()).isEqualTo(500);
             var failed = JSON.readTree(failure.body());
@@ -174,7 +181,7 @@ class InvocationControllerTest {
             var auth = strategy.getContext().getAuthentication();
             assertThat(auth.getPrincipal()).isEqualTo(new InvocationService.InvocationPrincipal(caller.issuer(), caller.subject()));
             assertThat(auth.getAuthorities()).extracting(org.springframework.security.core.GrantedAuthority::getAuthority)
-                    .containsExactlyInAnyOrder("ROLE_reader", "ROLE_owner");
+                    .containsExactlyInAnyOrder("ROLE_reader", "ROLE_ROLE_owner");
         }, view, new SkillException("fixture failure", null, null, "failure-session"));
         var service = new InvocationService(template, new StaticListableBeanFactory(Map.of("strategy", strategy))
                 .getBeanProvider(SecurityContextHolderStrategy.class));
