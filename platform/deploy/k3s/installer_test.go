@@ -521,10 +521,19 @@ func TestInstallerMissionTimeoutRollout(t *testing.T) {
 							dryRun = i
 						} else {
 							ingress = i
-							route := child(obj, "spec")["routes"].([]any)[1].(map[string]any)
-							budgets := child(route, "respondingTimeouts")
-							if budgets["readTimeout"] != tc.public || budgets["writeTimeout"] != tc.public {
-								t.Fatalf("unexpected installed budgets: %v", budgets)
+							for matcher, budget := range map[string]string{
+								"Host(`cloud.fixture.invalid`) && Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)": tc.public,
+								"Host(`cloud.fixture.invalid`) && Method(`POST`) && Path(`/mcp`)":                                            "210s",
+							} {
+								routes := child(obj, "spec")["routes"].([]any)
+								index := slices.IndexFunc(routes, func(value any) bool { return value.(map[string]any)["match"] == matcher })
+								if index < 0 {
+									t.Fatalf("missing installed ingress route: %s", matcher)
+								}
+								budgets := child(routes[index].(map[string]any), "respondingTimeouts")
+								if budgets["readTimeout"] != budget || budgets["writeTimeout"] != budget {
+									t.Fatalf("unexpected installed budgets for %s: %v", matcher, budgets)
+								}
 							}
 						}
 					case "Deployment":
@@ -663,8 +672,8 @@ func assertIngressManifest(t *testing.T, obj document) {
 		t.Fatal("unexpected HTTPS entrypoint or certificate")
 	}
 	routes := spec["routes"].([]any)
-	if len(routes) != 3 {
-		t.Fatal("expected exactly three routes")
+	if len(routes) != 4 {
+		t.Fatal("expected exactly four routes")
 	}
 	for i, want := range []struct {
 		readBudget  any
@@ -673,6 +682,7 @@ func assertIngressManifest(t *testing.T, obj document) {
 		priority    float64
 	}{
 		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/(publish|restart)$`)", 300},
+		{"210s", "210s", "Method(`POST`) && Path(`/mcp`)", 250},
 		{"150s", "150s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
 		{nil, "0s", "!Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))", 100},
 	} {

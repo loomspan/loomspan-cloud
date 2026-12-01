@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -59,10 +60,27 @@ func (session *Session) Tools(ctx context.Context) ([]Tool, error) {
 }
 
 func (session *Session) Call(ctx context.Context, name string, arguments map[string]any) (json.RawMessage, bool, error) {
+	result, err := session.CallResult(ctx, name, arguments)
+	return result.Structured, result.IsError, err
+}
+
+type ToolResult struct {
+	Structured json.RawMessage
+	Text       string
+	IsError    bool
+}
+
+func (session *Session) CallResult(ctx context.Context, name string, arguments any) (ToolResult, error) {
 	result, err := session.client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: arguments})
 	if err != nil {
-		return nil, false, err
+		return ToolResult{}, err
 	}
 	structured, err := json.Marshal(result.StructuredContent)
-	return structured, result.IsError, err
+	var lines []string
+	for _, content := range result.Content {
+		if text, ok := content.(*mcp.TextContent); ok {
+			lines = append(lines, text.Text)
+		}
+	}
+	return ToolResult{structured, strings.Join(lines, "\n"), result.IsError}, err
 }

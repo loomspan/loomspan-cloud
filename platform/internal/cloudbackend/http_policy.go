@@ -15,6 +15,9 @@ func (backend *Backend) responseBudget(request *http.Request) time.Duration {
 	if request.Method != http.MethodPost {
 		return 0
 	}
+	if request.URL.Path == mcpPath {
+		return publishBudget
+	}
 	path, found := strings.CutPrefix(request.URL.Path, "/api/cloud/v1/applications/")
 	if !found {
 		return 0

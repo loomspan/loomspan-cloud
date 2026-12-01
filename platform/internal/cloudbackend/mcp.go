@@ -13,7 +13,7 @@ const (
 	mcpPath               = "/mcp"
 	protectedResourcePath = "/.well-known/oauth-protected-resource"
 	mcpMetadataPath       = protectedResourcePath + mcpPath
-	fullCloudMCPBodyLimit = 1 << 20
+	fullCloudMCPBodyLimit = 2 << 20
 )
 
 func (state *RuntimeState) setPublicOrigin(origin string) {
@@ -49,15 +49,10 @@ type applicationDiscoveryResult struct {
 }
 
 func (backend *Backend) newFullCloudMCP() http.Handler {
-	streamable := mcpadapter.NewCloudDiscoveryServer(fullCloudMCPBodyLimit, func(ctx context.Context) (applicationDiscoveryResult, error) {
-		request := ctx.Value(cloudMCPContextKey{}).(cloudMCPAdmission)
-		apps, err := request.state.Applications.ListApplications(ctx, request.caller)
-		if err != nil {
-			request.state.logger.Warn("Cloud application discovery failed", "reason", databaseReason(err))
-			return applicationDiscoveryResult{}, errors.New("Could not list the applications. Retry the request.")
-		}
-		return applicationDiscoveryResult{apps}, nil
-	})
+	server := mcpadapter.NewCloudServer()
+	backend.addApplicationMCPTools(server)
+	addPackMCPTools(server)
+	streamable := server.Handler(fullCloudMCPBodyLimit)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")
 		state := backend.runtime.Load()
@@ -86,5 +81,19 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 			ctx := context.WithValue(request.Context(), cloudMCPContextKey{}, cloudMCPAdmission{state, caller})
 			streamable.ServeHTTP(writer, request.WithContext(ctx))
 		}
+	})
+}
+
+// addCloudTool binds the operation to the caller verified by the HTTP endpoint.
+func addCloudTool[Input any](server *mcpadapter.CloudServer, tool mcpadapter.CloudTool,
+	run func(context.Context, cloudMCPAdmission, Input) (any, error),
+) {
+	mcpadapter.AddCloudTool(server, tool, func(ctx context.Context, input Input) (any, error) {
+		admission := ctx.Value(cloudMCPContextKey{}).(cloudMCPAdmission)
+		result, err := run(ctx, admission, input)
+		if err != nil {
+			return nil, cloudMCPError(admission.state, tool.Name, err)
+		}
+		return result, nil
 	})
 }

@@ -119,15 +119,24 @@ func TestCloudMCPAuthentication(t *testing.T) {
 	if got := cloudPostMCP(backend, fresh).Code; got != http.StatusUnauthorized {
 		t.Fatalf("issuer key set without the kid returned %d", got)
 	}
+	response = cloudPostMCP(backend, good)
+	if cache := response.Result().Header.Get("Cache-Control"); response.Code != http.StatusOK || cache != "no-store" {
+		t.Fatalf("authenticated MCP response status = %d, cache policy = %q", response.Code, cache)
+	}
 
 	httpServer := httptest.NewServer(backend.servingHandler())
 	t.Cleanup(httpServer.Close)
 	session := cloudMCPSession(t, httpServer.URL, good)
 	tools, err := session.Tools(t.Context())
-	if err != nil || len(tools) != 1 || tools[0].Name != "list_applications" {
+	if err != nil {
 		t.Fatal("Full Cloud MCP discovery tools unavailable")
 	}
-	schema := tools[0].InputSchema
+	var schema json.RawMessage
+	for _, tool := range tools {
+		if tool.Name == "list_applications" {
+			schema = tool.InputSchema
+		}
+	}
 	if string(schema) != `{"additionalProperties":false,"type":"object"}` {
 		t.Fatalf("unexpected application discovery schema: %s", schema)
 	}

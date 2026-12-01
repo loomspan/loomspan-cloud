@@ -40,6 +40,11 @@ The build exports the locked source, builds its pinned JSLT and starter in an is
 
 ## Cloud sign-in and companion OAuth
 
+The Full Cloud `POST /mcp` route allows 210 seconds for reading and writing
+each call. Preserve that budget through upstream proxies for Publish and
+Restart. Admit the 2 MiB HTTP request envelope so a standard base64-encoded
+1,000,000-byte ZIP and its JSON framing can reach the shared staging operation.
+
 Set `startup.issuer` to the exact HTTPS JWT issuer, typically
 `https://<project-or-issuer-host>/auth/v1`. Set
 `startup.supabase-publishable-key` to the issuer project's `sb_publishable_`

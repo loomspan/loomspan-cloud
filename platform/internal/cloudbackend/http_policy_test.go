@@ -27,6 +27,9 @@ func TestHTTPResponseBudgets(t *testing.T) {
 	}{
 		{"POST", prefix + "u42-sales/publish", 210 * time.Second},
 		{"POST", prefix + "u42-sales/restart", 210 * time.Second},
+		{"POST", "/mcp", 210 * time.Second},
+		{"GET", "/mcp", 0},
+		{"POST", "/mcp/", 0},
 		{"GET", prefix + "u42-sales/restart", 0},
 		{"POST", prefix + "u42-sales/restart/", 0},
 		{"POST", prefix + "u42-sales/x/restart", 0},
@@ -67,16 +70,18 @@ func TestHTTPResponseBudgets(t *testing.T) {
 			}
 		})
 	}
-	req := httptest.NewRequest("POST", prefix+"u42-sales/invoke", nil)
-	deadline := time.Now().Add(time.Second)
-	ctx, cancel := context.WithDeadline(req.Context(), deadline)
-	defer cancel()
-	backend.applyHTTPPolicy(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
-		got, ok := request.Context().Deadline()
-		if !ok || !got.Equal(deadline) {
-			t.Fatalf("earlier deadline changed: %v", got)
-		}
-	})).ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+	for _, path := range []string{prefix + "u42-sales/invoke", "/mcp"} {
+		req := httptest.NewRequest("POST", path, nil)
+		deadline := time.Now().Add(time.Second)
+		ctx, cancel := context.WithDeadline(req.Context(), deadline)
+		backend.applyHTTPPolicy(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+			got, ok := request.Context().Deadline()
+			if !ok || !got.Equal(deadline) {
+				t.Fatalf("earlier deadline for %s changed: %v", path, got)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+		cancel()
+	}
 }
 
 func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
