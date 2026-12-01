@@ -96,6 +96,7 @@ func (backend *Backend) servingHandler() http.Handler {
 				"POST " + restartApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
 				"GET " + applicationStatusPath, "GET " + latestOperationPath, "PUT " + requestsSettingsPath,
+				"GET " + applicationDocumentationPath,
 				"GET " + packHistoryPath, "GET " + packDownloadPath, "GET " + operationsLogPath,
 				"GET " + applicationVariablesPath, "PUT " + applicationVariablesPath, "DELETE " + applicationVariablesPath:
 			default:

@@ -128,6 +128,9 @@ func (address Address) Unencrypted() bool         { return address.scheme == "ht
 func (address Address) Equal(other Address) bool  { return address.display == other.display }
 func (address Address) InstanceEndpoint() string  { return address.observabilityRoot + "/instance" }
 func (address Address) SkillsEndpoint() string    { return address.observabilityRoot + "/skills" }
+func (address Address) NamespaceCatalogEndpoint(namespace string) string {
+	return address.observabilityRoot + "/namespaces/" + url.PathEscape(namespace) + "/catalog"
+}
 func (address Address) SkillEndpoint(registeredName string) string {
 	return address.observabilityRoot + "/skills/" + url.PathEscape(registeredName)
 }
@@ -166,6 +169,9 @@ func (address Address) endpointFamily(endpoint string) string {
 	}
 	if strings.HasPrefix(path, address.SkillsEndpoint()+"/") {
 		return "skills.get"
+	}
+	if strings.HasPrefix(path, address.observabilityRoot+"/namespaces/") && strings.HasSuffix(path, "/catalog") {
+		return "namespace.catalog"
 	}
 	if strings.HasPrefix(path, address.ActiveExecutionsEndpoint()+"/") {
 		return "executions.get"
