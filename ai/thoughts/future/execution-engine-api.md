@@ -92,6 +92,8 @@ For example, the following `request` part accompanies two binary parts named `in
 
 Java uses the skill's declared input shape to construct missing object or array parents and supplies each upload as a repeatable resource at its mapped position before invoking Framework. For a file-only skill, send `"input": {}` and map the upload to the skill's file argument. Omit `files` when there are no uploads. Reject missing or ambiguous part mappings, duplicate destinations, overwrites of supplied values (including explicit nulls), and mappings that leave gaps in an array.
 
+For multipart input, the Cloud Java wrapper uses the declared shape it observes during file mapping, then calls the ordinary `SkillTemplate.invoke` API with the namespace, skill and prepared input. V1 accepts a publication between mapping and Framework admission, including a change to the declared input shape. Framework handles the prepared input against the generation active at admission. Cloud returns the ordinary invocation outcome, including any input validation failure. The request carries no generation ID, and a concurrent publication does not trigger a generation check, remapping or retry.
+
 ## Validate and publish responses
 
 Use the name Publish in both the Go client and the Framework for `POST /internal/v1/publish`. When Cloud publishes a staged revision, it calls Validate before Publish. Restart and restore call Publish directly. Go uses one fixed V1 deadline of 30 seconds per outbound Validate or engine Publish HTTP call. Each call starts a fresh timer before connecting and uses that budget through ZIP upload, response headers and response body. Both transports allow the full remaining budget for response headers.

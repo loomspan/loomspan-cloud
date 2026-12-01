@@ -2,6 +2,8 @@
 
 **Proposed boundary for review.** A companion can take a user from sign-in through a real invocation using the operations established in [Phase 2](go-backend-phase-2-publication-lifecycle.md). A second user and an integration can invoke the same application with their own identities and permissions.
 
+[Phase 3 REST and MCP wire contract](../future/phase-3-api.md) defines the operation names, arguments and access-change log fields used by the implementation tickets.
+
 ## What belongs here
 
 The V1 token audiences are settled for hosted and self-hosted installations. Browser and REST use `authenticated`. MCP uses the canonical public MCP endpoint URL derived by the installer. Phase 3 tickets implement the [authentication contract and audience acceptance cases](../future/roadmap.md#authentication-acceptance-criteria). Revisit this decision only if a requirement changes or a conflicting contract is identified.
@@ -28,6 +30,8 @@ Implement the shared Cloud authorization boundary with membership support and ap
 As part of the membership work, trace each existing user-facing Cloud operation from its entry points through service and storage calls. Move Cloud role decisions made by handlers or downstream helpers into the shared operation. Start with the [REST publication permission check](../../../platform/internal/cloudbackend/publication_rest.go), the owner-filtered [status lookup](../../../platform/internal/cloudbackend/application_status.go), and the [staging row lock](../../../platform/internal/cloudbackend/staging.go) also used by publication, settings, and variable writes. Keep owner and membership lookups used by the common authorization check, and retain ownership requirements on operations whose contract requires Owner access.
 
 Phase 4 reuses the shared authorization check when opening diagnostic subscriptions and at each scheduled recheck.
+
+For multipart Invoke, the Cloud Java wrapper prepares files using the shape it observes and calls `SkillTemplate.invoke` by namespace and skill. Phase 3 accepts a publish that changes the shape before Framework admits the call. Cloud returns the ordinary outcome from the admitting generation. Planning and verification use this [multipart invocation contract](../future/execution-engine-api.md#invoke-requests) without requiring generation agreement between preparation and admission.
 
 ## Completion evidence
 

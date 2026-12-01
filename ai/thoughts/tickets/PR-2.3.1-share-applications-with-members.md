@@ -24,6 +24,8 @@ An owner can grant Manager or Caller access to an email address before its first
 
 ## Context
 
+[Phase 3 REST and MCP wire contract](../future/phase-3-api.md)
+
 Build on the completed [Phase 2 lifecycle](PR-2.2.12-verify-phase-two-lifecycle.md). [Role and admission rules](../future/go-backend-roadmap.md#application-permissions) · [Access history](../future/go-backend-roadmap.md#application-operations-log) · [Existing REST operations](../future/phase-2-rest-api.md) · [Phase 3 scope and completion evidence](../phases/go-backend-phase-3-access-and-companions.md)
 
 ## Execution profile

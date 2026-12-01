@@ -21,6 +21,8 @@ Owners can prepare skill access for a member before sign-in. Framework receives 
 
 ## Context
 
+[Phase 3 REST and MCP wire contract](../future/phase-3-api.md)
+
 Depends on [share applications with members](PR-2.3.1-share-applications-with-members.md). [Permissions and role lifecycle](../future/go-backend-roadmap.md#application-permissions) · [Invocation identity](../future/execution-engine-api.md#invocation-identity-and-roles) · [Phase 3 scope and completion evidence](../phases/go-backend-phase-3-access-and-companions.md)
 
 ## Execution profile
