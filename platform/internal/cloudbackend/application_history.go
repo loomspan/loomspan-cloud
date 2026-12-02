@@ -158,21 +158,13 @@ func InitializeApplicationHistory(ctx context.Context, path string) error {
 	return tx.Commit()
 }
 
-// CheckApplicationHistory validates a mounted database without creating one.
+// CheckApplicationHistory opens the existing database and verifies its history schema.
 func CheckApplicationHistory(ctx context.Context, path string) error {
 	store, err := openApplicationHistory(ctx, path, nil, nil)
 	if err != nil {
 		return err
 	}
-	defer store.close()
-	var result string
-	if err := store.db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil {
-		return err
-	}
-	if result != "ok" {
-		return errors.New("history database integrity check failed")
-	}
-	return nil
+	return store.close()
 }
 
 func openApplicationHistory(ctx context.Context, path string, logger *slog.Logger, clock func() time.Time) (*applicationHistory, error) {

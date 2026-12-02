@@ -118,11 +118,15 @@ test.each(["invocations", "operations"] as const)("searches %s and refreshes onl
     await advance(5_000);
     expect(readCount(requests, pageOne)).toBe(1);
     fireEvent.click(auto);
+    const details = () => screen.getByText("Details").closest("details");
+    fireEvent.click(screen.getByText("Details"));
+    expect(details()).toHaveAttribute("open");
     response = "new";
     await advance(4_999);
     expect(screen.getByText("first-record")).toBeVisible();
     await advance(1);
     expect(screen.getByText("new-record")).toBeVisible();
+    expect(details()).not.toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await advance(0);
     expect(screen.getByText("older-record")).toBeVisible();
@@ -140,8 +144,10 @@ test.each(["invocations", "operations"] as const)("searches %s and refreshes onl
     visibility.mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
     response = "unavailable";
+    fireEvent.click(screen.getByText("Details"));
     await advance(5_000);
     expect(screen.getByRole("alert")).toHaveTextContent("Auto-refresh failed. History temporarily unavailable.");
+    expect(details()).toHaveAttribute("open");
     expect(screen.getByText("new-record")).toBeVisible();
     response = "denied";
     await advance(5_000);

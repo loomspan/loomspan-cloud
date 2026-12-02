@@ -135,6 +135,7 @@ function HistoryResults({ path, index, poll, previous, next, onDenial }: {
 }) {
   const { request, reloadDiscovery } = useCloudApplication();
   const [page, setPage] = useState<HistoryPage>();
+  const [pageVersion, setPageVersion] = useState(0);
   const [problem, setProblem] = useState<{ message: string; refresh: boolean }>();
   const [retry, setRetry] = useState(0);
   const [pending, setPending] = useState<AbortController | null>(null);
@@ -181,6 +182,7 @@ function HistoryResults({ path, index, poll, previous, next, onDenial }: {
       const result = await applicationJSON<HistoryPage>(request, path, { signal });
       if (signal.aborted) return;
       setPage(result);
+      setPageVersion((version) => version + 1);
       setProblem(undefined);
     } catch (error) {
       if (signal.aborted) return;
@@ -206,7 +208,7 @@ function HistoryResults({ path, index, poll, previous, next, onDenial }: {
     </div>}
     {page && <>
       {!page.entries.length && <p>No matching history entries.</p>}
-      <ol className="cloud-history-entries">
+      <ol key={pageVersion} className="cloud-history-entries">
         {page.entries.map((entry, i) => <li key={i}>
           <strong>{"skill" in entry ? entry.skill : entry.action}</strong>
           {" · "}<time dateTime={entry.at}>{entry.at}</time>
