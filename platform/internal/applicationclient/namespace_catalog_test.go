@@ -60,7 +60,7 @@ func TestClientReadsNamespaceCatalogFixture(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			catalog, stored, err := client.NamespaceCatalog(t.Context(), testCredential(key), "fixture")
+			catalog, err := client.NamespaceCatalog(t.Context(), testCredential(key), "fixture")
 			if !test.valid {
 				var failure *Failure
 				if !errors.As(err, &failure) || failure.Kind != FailureProtocol {
@@ -68,7 +68,7 @@ func TestClientReadsNamespaceCatalogFixture(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !bytes.Equal(stored, fixture) || catalog.Namespace != "fixture" ||
+			if err != nil || catalog.Namespace != "fixture" ||
 				catalog.InstanceID != namespaceCatalogFixtureInstance || catalog.GenerationID != "generation-fixture" ||
 				catalog.PublicationVersion != nil || len(catalog.Entries) != 2 {
 				t.Fatalf("unexpected catalog: %+v, %v", catalog, err)
@@ -124,7 +124,7 @@ func TestNamespaceCatalogEmptyVersusAbsent(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			catalog, _, err := client.NamespaceCatalog(t.Context(), testCredential(strings.Repeat("k", 32)), "fixture")
+			catalog, err := client.NamespaceCatalog(t.Context(), testCredential(strings.Repeat("k", 32)), "fixture")
 			if state.status == 200 {
 				if err != nil || catalog.Entries == nil || len(catalog.Entries) != 0 || catalog.PublicationVersion == nil ||
 					*catalog.PublicationVersion != "P1" {

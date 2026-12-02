@@ -206,6 +206,12 @@ func TestInstallerApplicationVariableKey(t *testing.T) {
 	job := child(child(child(installed.Objects[jobRef], "spec"), "template"), "spec")
 	bootstrap := job["containers"].([]any)[0].(map[string]any)
 	command := bootstrap["command"].([]any)[2].(string)
+	if claim := child(job["volumes"].([]any)[0].(map[string]any), "persistentVolumeClaim"); claim["claimName"] != "loomspan-data" {
+		t.Fatal("bootstrap must provision application directories on the shared volume")
+	}
+	if !strings.Contains(command, "for name in packs engine-traces manual-uploads application-logs; do") || strings.Contains(command, "catalogs") {
+		t.Fatal("bootstrap provisions unexpected application directories")
+	}
 	for _, marker := range []string{"test ! -L", "chmod 0700", "install -m 0400 -o 0 -g 0", "ln -T", "cmp -s", "0:0:400:44"} {
 		if !strings.Contains(command, marker) {
 			t.Fatalf("bootstrap is missing protection %s", marker)
@@ -623,7 +629,7 @@ func assertBackendManifest(t *testing.T, obj document) {
 	wantScopes := map[string]string{
 		"/var/lib/loomspan/packs": "packs", "/var/lib/loomspan/engine-traces": "engine-traces",
 		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
-		"/var/lib/loomspan/catalogs": "catalogs", "/etc/loomspan/config": "config",
+		"/etc/loomspan/config":   "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
 		"/etc/loomspan/console": "", "/etc/loomspan/variable-encryption": "",
 	}

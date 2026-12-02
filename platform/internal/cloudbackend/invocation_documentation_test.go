@@ -89,11 +89,14 @@ func TestInvocationDocumentationOpenAPI(t *testing.T) {
 	}
 	for _, published := range []bool{false, true} {
 		emptyCatalog := applicationclient.NamespaceCatalog{}
+		description := "This application has no published skills yet."
 		if published {
 			emptyCatalog.PublicationVersion = catalog.PublicationVersion
+			description = "This publication has no callable skills."
 		}
 		body, err := json.Marshal(invocationOpenAPI("sales", emptyCatalog))
 		if err != nil || !strings.Contains(string(body), `"paths":{}`) ||
+			!strings.Contains(string(body), description) ||
 			strings.Contains(string(body), `"x-loomspan-publication-version"`) != published {
 			t.Fatalf("unexpected empty document: %s, %v", body, err)
 		}

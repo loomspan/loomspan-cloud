@@ -17,7 +17,6 @@ const (
 	EngineSelector     = "app.kubernetes.io/name=execution-engine"
 	PackRoot           = "/var/lib/loomspan/packs"
 	ApplicationLogRoot = "/var/lib/loomspan/application-logs"
-	CatalogRoot        = "/var/lib/loomspan/catalogs"
 	EngineTraceRoot    = "/var/lib/loomspan/engine-traces"
 
 	defaultQuotaBytes = 100_000_000

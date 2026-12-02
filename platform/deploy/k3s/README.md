@@ -163,7 +163,7 @@ The installer issues three cert-manager Certificate resources and creates two im
 | `/var/run/loomspan/engine-transport` and `/var/run/loomspan/engine-readiness` | Engine server TLS and the dedicated local snapshot credential |
 | `/etc/loomspan/config/cloud.yaml` | Durable sole operator-edited Go YAML. Go mounts its directory read-only. |
 | `/etc/loomspan/postgres/password` | Password mounted read-only through its own Secret |
-| `/var/lib/loomspan/{packs,engine-traces,manual-uploads,application-logs,catalogs}` | Separate writable Go directories |
+| `/var/lib/loomspan/{packs,engine-traces,manual-uploads,application-logs}` | Separate writable Go directories |
 | `/etc/loomspan/variable-encryption/key` | Read-only key from the immutable management Secret `loomspan-variable-encryption-key` |
 | `http://<pod-ip>:8080/readyz` | Internal readiness. Kubelet probes it directly and public ingress omits it. |
 

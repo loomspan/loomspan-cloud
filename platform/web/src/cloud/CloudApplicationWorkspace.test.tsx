@@ -101,26 +101,29 @@ test("preserves signed-out direct link through verified sign-in and isolates con
 
 test("uses empty documents and discards old catalog bytes after unavailability or removal", async () => {
   let result: "empty" | "published" | "unavailable" | "missing" = "empty";
+  const description = "This application has no published skills yet.";
+  const unpublishedDoc = { openapi: "3.1.0", paths: {}, info: { description } };
+  const unavailable = "Invocation documentation is unavailable. Retry the request.";
   const { router, requests } = mount("/applications/shared/documentation", (url) => {
     if (url === "/api/cloud/v1/applications") {
       return Response.json({ applications: result === "missing" ? [] : [app("shared", "Caller")] });
     }
     if (url === appPath("shared", "/openapi.json")) {
       if (result === "missing") return Response.json({ message: "Application not found." }, { status: 404 });
-      if (result === "unavailable") return Response.json({ message: "Current catalog is unavailable." }, { status: 503 });
-      return Response.json(result === "empty"
-        ? { openapi: "3.1.0", paths: {}, info: { description: "This application has no publication yet." } }
-        : publishedDoc);
+      if (result === "unavailable") return Response.json({ message: unavailable }, { status: 503 });
+      return Response.json(result === "empty" ? unpublishedDoc : publishedDoc);
     }
   });
   await screen.findByText("No published skills");
-  expect(screen.getByText("This application has no publication yet.")).toBeVisible();
+  expect(screen.getByText(description)).toBeVisible();
+  expect(JSON.parse(screen.getByLabelText("OpenAPI document").textContent!)).toEqual(unpublishedDoc);
   result = "published";
   fireEvent.click(screen.getByRole("button", { name: "Refresh documentation" }));
   await screen.findByText("published-v1", { selector: "dd" });
+  expect(JSON.parse(screen.getByLabelText("OpenAPI document").textContent!)).toEqual(publishedDoc);
   result = "unavailable";
   fireEvent.click(screen.getByRole("button", { name: "Refresh documentation" }));
-  await screen.findByText("Current catalog is unavailable.");
+  await screen.findByText(unavailable);
   expect(screen.queryByLabelText("OpenAPI document")).not.toBeInTheDocument();
   expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
   result = "missing";

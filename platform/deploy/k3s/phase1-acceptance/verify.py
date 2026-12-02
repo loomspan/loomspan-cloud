@@ -355,7 +355,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
 
     def deploy_storage(self):
         dirs = [DATA_ROOT + "/" + path for path in [
-            "packs", "engine-traces", "manual-uploads", "application-logs", "catalogs", "config"]]
+            "packs", "engine-traces", "manual-uploads", "application-logs", "config"]]
         self.docker("exec", self.scope, "mkdir", "-p", *dirs)
         self.docker("exec", self.scope, "chown", "10001:10001", *dirs)
         for namespace, claim, directory in [(MANAGEMENT, "loomspan-data", DATA_ROOT), (ENGINE, "loomspan-engine-traces", dirs[1])]:

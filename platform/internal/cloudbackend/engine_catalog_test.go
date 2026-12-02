@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 )
@@ -96,11 +97,16 @@ func (peer *catalogTestPeer) handle(w http.ResponseWriter, r *http.Request) {
 		writeHandshake(w, current.instance, "9")
 		<-r.Context().Done()
 	default:
-		if r.URL.Path != "/_loomspan/observability/v1/namespaces/"+current.namespace+"/catalog" || r.URL.RawQuery != "" {
+		const namespacePrefix = "/_loomspan/observability/v1/namespaces/"
+		if !strings.HasPrefix(r.URL.Path, namespacePrefix) || !strings.HasSuffix(r.URL.Path, "/catalog") {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		peer.requests.Add(1)
+		if r.URL.Path != namespacePrefix+current.namespace+"/catalog" || r.URL.RawQuery != "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if current.gate != nil {
 			current.gate.arrived <- struct{}{}
 			if !waitSignal(r.Context(), current.gate.release) {
@@ -181,123 +187,133 @@ func waitCatalogPeer(t *testing.T, backend *Backend, instance string) {
 	})
 }
 
-func readCatalogPeer(ctx context.Context, backend *Backend, store catalogStore, namespace string) (applicationclient.NamespaceCatalog, error) {
-	observed, err := backend.observeCatalogNamespace(ctx, namespace)
-	if err != nil {
-		return applicationclient.NamespaceCatalog{}, err
-	}
-	return backend.readServingCatalog(ctx, store, namespace, observed)
-}
-
-func savedCatalogBytes(t *testing.T, store catalogStore, namespace string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(store.root, namespace+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
-}
-
-func TestEngineCatalogReuseAndGenerationChange(t *testing.T) {
+func TestEngineCatalogReadsEveryRequest(t *testing.T) {
 	peer, backend := newCatalogTestPeer(t, nil), New()
 	peer.publish("sales", jvmOne, "P1", "generation-A")
 	source := connectCatalogPeer(t, peer, backend)
-	store := catalogStore{root: t.TempDir()}
-	check := func(generation string, count int32) {
+
+	check := func(instance string, count int32) {
 		t.Helper()
-		catalog, err := readCatalogPeer(t.Context(), backend, store, "sales")
-		if err != nil || catalog.GenerationID != generation || catalog.PublicationVersion == nil ||
-			*catalog.PublicationVersion != "P1" || peer.requests.Load() != count {
-			t.Fatalf("read %+v, requests=%d, error=%v", catalog, peer.requests.Load(), err)
+		probes := peer.probes.Load()
+		catalog, err := backend.readServingCatalog(t.Context(), "sales")
+		if err != nil || catalog.InstanceID != instance || catalog.GenerationID != "generation-A" ||
+			catalog.PublicationVersion == nil || *catalog.PublicationVersion != "P1" {
+			t.Fatalf("unexpected catalog: %+v, %v", catalog, err)
+		}
+		if peer.requests.Load() != count || peer.probes.Load() != probes {
+			t.Fatalf("read %d: catalog GETs=%d, instance probes added=%d", count, peer.requests.Load(), peer.probes.Load()-probes)
 		}
 	}
-	check("generation-A", 1)
-	probes := peer.probes.Load()
-	check("generation-A", 1)
-	if peer.probes.Load() != probes+1 {
-		t.Fatal("cache hit skipped the fresh authenticated probe")
-	}
-	peer.publish("sales", jvmOne, "P1", "generation-B")
-	check("generation-B", 2)
+	check(jvmOne, 1)
+	check(jvmOne, 2)
+
 	source.update(t, false)
 	eventually(t, "catalog disconnect", func() bool {
 		_, ok := backend.proxy.observer.recoveryTarget()
 		return !ok
 	})
-	if _, err := readCatalogPeer(t.Context(), backend, store, "sales"); !errors.Is(err, ErrEngineObservationUnavailable) {
-		t.Fatalf("offline read used a saved catalog: %v", err)
+	if _, err := backend.readServingCatalog(t.Context(), "sales"); !errors.Is(err, ErrEngineObservationUnavailable) {
+		t.Fatalf("unexpected offline read result: %v", err)
+	}
+	if peer.requests.Load() != 2 {
+		t.Fatalf("offline read reached the peer: %d catalog GETs", peer.requests.Load())
 	}
 	source.update(t, true)
 	waitCatalogPeer(t, backend, jvmOne)
-	check("generation-B", 2)
+	check(jvmOne, 3)
+}
+
+func TestEngineCatalogChecksConsoleBeforeFirstPublication(t *testing.T) {
+	peer, backend := newCatalogTestPeer(t, nil), New()
+	source := connectCatalogPeer(t, peer, backend)
+	probes := peer.probes.Load()
+	if err := backend.checkDocumentationConsole(t.Context()); err != nil {
+		t.Fatalf("connected Console was unavailable: %v", err)
+	}
+	if peer.probes.Load() != probes+1 || peer.requests.Load() != 0 {
+		t.Fatal("pre-publication availability must probe Console without reading a catalog")
+	}
+
 	source.update(t, false)
 	eventually(t, "catalog disconnect", func() bool {
 		_, ok := backend.proxy.observer.recoveryTarget()
 		return !ok
 	})
-	peer.publish("sales", jvmTwo, "P1", "generation-B")
-	source.update(t, true)
-	waitCatalogPeer(t, backend, jvmTwo)
-	check("generation-B", 3)
-	if !bytes.Equal(savedCatalogBytes(t, store, "sales"), peer.state.Load().body) {
-		t.Fatal("catalog from replacement JVM was not saved")
+	if err := backend.checkDocumentationConsole(t.Context()); !errors.Is(err, ErrEngineObservationUnavailable) {
+		t.Fatalf("unexpected offline availability check: %v", err)
 	}
 }
 
-func TestEngineCatalogRejectsStaleRefresh(t *testing.T) {
-	for _, scenario := range []string{"newer read", "unobserved cutover", "session replacement"} {
-		t.Run(scenario, func(t *testing.T) {
+func TestEngineCatalogReturnsCapturedGeneration(t *testing.T) {
+	for _, scenario := range []struct {
+		name, versionB string
+	}{
+		{"Publish", "P2"},
+		{"Restart", "P1"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			peer, backend := newCatalogTestPeer(t, nil), New()
-			peer.publish("sales", jvmOne, "P1", "generation-old")
-			source := connectCatalogPeer(t, peer, backend)
-			store := catalogStore{root: t.TempDir()}
-			if _, err := readCatalogPeer(t.Context(), backend, store, "sales"); err != nil {
-				t.Fatal(err)
-			}
-			original := savedCatalogBytes(t, store, "sales")
 			peer.publish("sales", jvmOne, "P1", "generation-A")
+			connectCatalogPeer(t, peer, backend)
+			probes := peer.probes.Load()
+
 			gate := &catalogPeerGate{arrived: make(chan struct{}, 1), release: make(chan struct{})}
 			peer.wireOverride(func(state *catalogPeerState) { state.gate = gate })
-			stale := make(chan error, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			type result struct {
+				catalog applicationclient.NamespaceCatalog
+				err     error
+			}
+			resultA := make(chan result, 1)
 			go func() {
-				_, err := readCatalogPeer(t.Context(), backend, store, "sales")
-				stale <- err
+				catalog, err := backend.readServingCatalog(ctx, "sales")
+				resultA <- result{catalog, err}
 			}()
 			awaitSignal(t, gate.arrived)
-			peer.publish("sales", jvmOne, "P1", "generation-B")
-			want := original
-			switch scenario {
-			case "newer read":
-				current, err := readCatalogPeer(t.Context(), backend, store, "sales")
-				if err != nil || current.GenerationID != "generation-B" {
-					t.Fatalf("new read did not save generation B: %+v, %v", current, err)
+			peer.publish("sales", jvmOne, scenario.versionB, "generation-B")
+			peer.wireOverride(func(state *catalogPeerState) {
+				state.body = bytes.ReplaceAll(state.body, []byte(`\"value\"`), []byte(`\"replacement\"`))
+			})
+			if scenario.name == "Restart" {
+				// Advance the observer while the A response is still in flight.
+				target, connected := backend.proxy.observer.recoveryTarget()
+				if !connected {
+					t.Fatal("Console disconnected during Restart")
 				}
-				want = peer.state.Load().body
-			case "session replacement":
-				source.update(t, false)
-				eventually(t, "old session retired", func() bool {
-					_, ok := backend.proxy.observer.recoveryTarget()
-					return !ok
-				})
-				source.update(t, true)
-				waitCatalogPeer(t, backend, jvmOne)
+				instance, err := backend.RefreshEngine(ctx, target.Identity)
+				if err != nil || len(instance.Namespaces) != 1 || instance.Namespaces[0].GenerationID != "generation-B" {
+					t.Fatalf("Restart observation: %+v, %v", instance.Namespaces, err)
+				}
+				probes++
 			}
 			close(gate.release)
-			select {
-			case err := <-stale:
-				if err == nil {
-					t.Fatal("obsolete catalog refresh succeeded")
+
+			assertDocument := func(got result, generation, version, marker, otherMarker string, count int32) {
+				t.Helper()
+				if got.err != nil || got.catalog.GenerationID != generation {
+					t.Fatalf("expected %s, got %s: %v", generation, got.catalog.GenerationID, got.err)
 				}
-			case <-t.Context().Done():
-				t.Fatal(t.Context().Err())
+				document := invocationOpenAPI("sales", got.catalog)
+				body, err := json.Marshal(document)
+				if err != nil || document.PublicationVersion == nil || *document.PublicationVersion != version ||
+					!bytes.Contains(body, []byte(marker)) || bytes.Contains(body, []byte(otherMarker)) {
+					t.Fatalf("unexpected document for %s: %s, %v", generation, body, err)
+				}
+				if peer.requests.Load() != count || peer.probes.Load() != probes {
+					t.Fatalf("read %d: catalog GETs=%d, instance probes added=%d", count, peer.requests.Load(), peer.probes.Load()-probes)
+				}
 			}
-			if got := savedCatalogBytes(t, store, "sales"); !bytes.Equal(got, want) {
-				t.Fatal("obsolete refresh replaced the complete catalog bytes")
+			select {
+			case got := <-resultA:
+				assertDocument(got, "generation-A", "P1", `"value"`, `"replacement"`, 1)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
 			}
-			files, err := os.ReadDir(store.root)
-			if err != nil || len(files) != 1 || files[0].Name() != "sales.json" {
-				t.Fatalf("unexpected cache files: %v, %v", files, err)
-			}
+
+			// In the Publish case the observer still describes A.
+			catalog, err := backend.readServingCatalog(ctx, "sales")
+			assertDocument(result{catalog, err}, "generation-B", scenario.versionB, `"replacement"`, `"value"`, 2)
 		})
 	}
 }

@@ -57,9 +57,6 @@ spec:
               mountPath: /var/lib/loomspan/application-logs
               subPath: application-logs
             - name: data
-              mountPath: /var/lib/loomspan/catalogs
-              subPath: catalogs
-            - name: data
               mountPath: /etc/loomspan/config
               subPath: config
               readOnly: true

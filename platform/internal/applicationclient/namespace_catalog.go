@@ -60,26 +60,25 @@ func (clause *NamespaceCatalogAccessClause) UnmarshalJSON(body []byte) error {
 	return nil
 }
 
-func (client *Client) NamespaceCatalog(ctx context.Context, credential Credential, namespace string) (NamespaceCatalog, []byte, error) {
+func (client *Client) NamespaceCatalog(ctx context.Context, credential Credential, namespace string) (NamespaceCatalog, error) {
 	if !skillidentity.ValidNamespace(namespace) {
-		return NamespaceCatalog{}, nil, newFailure(FailureInvalidArgument, "", nil)
+		return NamespaceCatalog{}, newFailure(FailureInvalidArgument, "", nil)
 	}
 	body, instanceID, err := client.Get(ctx, client.address.NamespaceCatalogEndpoint(namespace), NamespaceCatalogMaxBytes, credential)
 	if err != nil {
-		return NamespaceCatalog{}, nil, err
+		return NamespaceCatalog{}, err
 	}
 	catalog, err := DecodeNamespaceCatalog(body, namespace)
 	if err != nil {
-		return NamespaceCatalog{}, nil, err
+		return NamespaceCatalog{}, err
 	}
 	if catalog.InstanceID != instanceID {
-		return NamespaceCatalog{}, nil, protocolReason("namespace_catalog_instance")
+		return NamespaceCatalog{}, protocolReason("namespace_catalog_instance")
 	}
-	return catalog, body, nil
+	return catalog, nil
 }
 
-// DecodeNamespaceCatalog validates the same complete wire document used by the
-// authenticated engine read and by the durable cache.
+// DecodeNamespaceCatalog validates the engine's catalog for the requested namespace.
 func DecodeNamespaceCatalog(body []byte, namespace string) (NamespaceCatalog, error) {
 	var wire struct {
 		Namespace          string

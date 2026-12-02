@@ -16,26 +16,22 @@ func (backend *Backend) InvocationDocumentation(ctx context.Context, state *Runt
 	if err != nil {
 		return openAPIDocument{}, err
 	}
-	probe, cancelProbe := context.WithTimeout(ctx, engineObservationTimeout)
-	defer cancelProbe()
-	observed, err := backend.observeCatalogNamespace(probe, app.Namespace)
-	if err != nil {
-		return openAPIDocument{}, errInvocationDocumentationUnavailable
-	}
-	query, cancelQuery := context.WithTimeout(probe, reportSQLTimeout)
+	read, cancelRead := context.WithTimeout(ctx, engineObservationTimeout)
+	defer cancelRead()
+	query, cancelQuery := context.WithTimeout(read, reportSQLTimeout)
 	_, err = currentConfirmedPublication(query, state.DB, app.Namespace)
 	cancelQuery()
 	if errors.Is(err, sql.ErrNoRows) {
-		if !backend.catalogObservationCurrent(probe, app.Namespace, observed) {
+		if err := backend.checkDocumentationConsole(read); err != nil {
 			return openAPIDocument{}, errInvocationDocumentationUnavailable
 		}
 		return invocationOpenAPI(app.Namespace, applicationclient.NamespaceCatalog{}), nil
 	}
-	if err != nil || observed.row == nil || observed.row.PublicationVersion == nil {
+	if err != nil {
 		return openAPIDocument{}, errInvocationDocumentationUnavailable
 	}
-	catalog, err := backend.readServingCatalog(probe, state.catalogs, app.Namespace, observed)
-	if err != nil {
+	catalog, err := backend.readServingCatalog(read, app.Namespace)
+	if err != nil || catalog.PublicationVersion == nil {
 		return openAPIDocument{}, errInvocationDocumentationUnavailable
 	}
 	return invocationOpenAPI(app.Namespace, catalog), nil

@@ -34,7 +34,6 @@ type RuntimeState struct {
 	variables     variableSettingsStore
 	operationsLog *operationsLog
 	invocationLog *invocationLog
-	catalogs      catalogStore
 	logger        *slog.Logger
 }
 
@@ -57,8 +56,6 @@ type StartupDependencies struct {
 	ApplicationLogRoot string
 	// invocationClock controls arrival and retention time in disposable fixtures.
 	invocationClock func() time.Time
-	// CatalogRoot overrides the deployed catalog mount for disposable fixtures.
-	CatalogRoot string
 	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
 	VariableKeyFile string
 	// InitializeVariableKey supplies a startup double when fixtures do not use SQL.
@@ -133,11 +130,6 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	}
 	state.operationsLog = &operationsLog{root: logRoot, logger: loop.logger}
 	state.invocationLog = &invocationLog{root: logRoot, logger: loop.logger, clock: loop.deps.invocationClock}
-	catalogRoot := loop.deps.CatalogRoot
-	if catalogRoot == "" {
-		catalogRoot = cloudconfig.CatalogRoot
-	}
-	state.catalogs = catalogStore{root: catalogRoot}
 	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.operationsLog}
 	state.variables = postgresVariableStore{db: db, key: key, log: state.operationsLog}
 	packs := packStore{root: packRoot}

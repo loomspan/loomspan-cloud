@@ -17,7 +17,7 @@ spec:
             - /bin/sh
             - -ec
             - |
-              for name in packs engine-traces manual-uploads application-logs catalogs; do
+              for name in packs engine-traces manual-uploads application-logs; do
                 mkdir -p "/data/$name"
                 chown 0:10001 "/data/$name"
                 chmod 2770 "/data/$name"

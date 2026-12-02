@@ -37,7 +37,7 @@ func newCatalogApplicationFixture(t *testing.T, suffix string, invoke http.Handl
 	fixture := &catalogApplicationFixture{
 		ctx: ctx, pg: postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix),
 		deps: StartupDependencies{PublicOrigin: fixtureCloudOrigin, IssuerTransport: issuer.server.Client().Transport,
-			CatalogRoot: t.TempDir(), PackRoot: t.TempDir(), ApplicationLogRoot: t.TempDir()},
+			PackRoot: t.TempDir(), ApplicationLogRoot: t.TempDir()},
 		peer: newCatalogTestPeer(t, invoke), issuer: issuer, owner: issuer.bearer(t, testissuer.OwnerEmail),
 	}
 	fixture.launch(t)
@@ -104,11 +104,14 @@ func (f *catalogApplicationFixture) mcp(t *testing.T, email string) *mcptest.Ses
 
 func (f *catalogApplicationFixture) readMCP(t *testing.T, session *mcptest.Session, namespace string, wantError bool) []byte {
 	t.Helper()
-	document, toolError, err := session.Call(f.ctx, "get_invocation_documentation", map[string]any{"applicationId": namespace})
-	if err != nil || toolError != wantError {
-		t.Fatalf("MCP documentation of %q: %s, tool error=%v, error=%v", namespace, document, toolError, err)
+	result, err := session.CallResult(f.ctx, "get_invocation_documentation", map[string]any{"applicationId": namespace})
+	if err != nil || result.IsError != wantError {
+		t.Fatalf("MCP documentation of %q: %s, tool error=%v, error=%v", namespace, result.Text, result.IsError, err)
 	}
-	return document
+	if result.IsError {
+		return []byte(result.Text)
+	}
+	return result.Structured
 }
 
 func compareCatalogDocuments(t *testing.T, first, second []byte) {
@@ -148,6 +151,7 @@ func TestCloudMCPInvocationDocumentationIntegration(t *testing.T) {
 	}
 
 	var first []byte
+	probes := f.peer.probes.Load()
 	for _, email := range callers {
 		signed := f.issuer.bearer(t, email)
 		discovery := membershipCall(t, f.ctx, f.base, "", signed, http.MethodGet, "", "")
@@ -165,9 +169,13 @@ func TestCloudMCPInvocationDocumentationIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", signed)
+		count := f.peer.requests.Load()
 		response := sendStage(http.DefaultClient, request)
 		if response.status != 200 || response.header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("documentation response %d %s", response.status, response.body)
+		}
+		if f.peer.requests.Load() != count+1 {
+			t.Fatal("REST documentation must fetch one catalog")
 		}
 		session := f.mcp(t, email)
 		tools, err := session.Tools(f.ctx)
@@ -184,15 +192,18 @@ func TestCloudMCPInvocationDocumentationIntegration(t *testing.T) {
 			t.Fatal("documentation tool lacks its required application ID")
 		}
 		compareCatalogDocuments(t, response.body, f.readMCP(t, session, f.namespace, false))
+		if f.peer.requests.Load() != count+2 {
+			t.Fatal("MCP documentation must fetch one catalog")
+		}
 		if first == nil {
 			first = response.body
 		} else {
 			compareCatalogDocuments(t, first, response.body)
 		}
 	}
-	if f.peer.requests.Load() != 1 || !bytes.Contains(first, []byte(a.TargetVersion)) ||
+	if f.peer.probes.Load() != probes || !bytes.Contains(first, []byte(a.TargetVersion)) ||
 		!bytes.Contains(first, []byte("DATABASE_WRITE")) || !bytes.Contains(first, []byte("Exact description ☃")) {
-		t.Fatal("documentation omitted serving metadata or failed to reuse the fresh matching file")
+		t.Fatal("published documentation omitted serving metadata or probed the engine instance")
 	}
 	state := stateOf(t, f.backend)
 	caller := verifiedFixtureMember(t, f.ctx, state, f.issuer.bearer(t, callers[1]))
@@ -238,7 +249,8 @@ input_schema: {type: object, properties: {newParameter: {type: string}}, additio
 	integration := decodeIntegrationResponse[applicationIntegration](t, f.call(t, http.MethodPost, f.owner, "/integrations", `{"name":"credential test"}`), 201)
 	key := decodeIntegrationResponse[issuedIntegrationKey](t, f.call(t, http.MethodPost, f.owner, "/integrations/"+integration.ID+"/keys", ""), 201)
 	f.read(t, "Bearer "+key.Secret).want(t, 401)
-	req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.base+mcpPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	args := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_invocation_documentation","arguments":{"applicationId":%q}}}`, f.namespace)
+	req, err := http.NewRequestWithContext(f.ctx, http.MethodPost, f.base+mcpPath, strings.NewReader(args))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,42 +271,76 @@ input_schema: {type: object, properties: {newParameter: {type: string}}, additio
 func TestInvocationDocumentationAvailabilityIntegration(t *testing.T) {
 	f := newCatalogApplicationFixture(t, "catalog_availability", nil)
 	ownerSession := func() *mcptest.Session { return f.mcp(t, testissuer.OwnerEmail) }
-	check := func(status int, message string) []byte {
+	check := func(t *testing.T, status int, message string, catalogReads int32) []byte {
 		t.Helper()
+		before := f.peer.requests.Load()
 		rest := f.read(t, f.owner)
 		rest.want(t, status, message)
 		mcp := f.readMCP(t, ownerSession(), f.namespace, status != 200)
 		if status == 200 {
 			compareCatalogDocuments(t, rest.body, mcp)
+		} else if string(mcp) != "Could not complete the application operation. Retry the request." {
+			t.Fatalf("unexpected MCP documentation error: %s", mcp)
+		}
+		if got := f.peer.requests.Load() - before; got != catalogReads {
+			t.Fatalf("REST and MCP made %d catalog GETs, want %d", got, catalogReads)
 		}
 		return rest.body
 	}
-	check(200, "no published skills yet")
+	checkUnpublished := func() {
+		t.Helper()
+		body := check(t, 200, "This application has no published skills yet.", 0)
+		if !bytes.Contains(body, []byte(`"paths":{}`)) || bytes.Contains(body, []byte(`"x-loomspan-publication-version"`)) {
+			t.Fatalf("unexpected versionless empty document: %s", body)
+		}
+	}
+	unavailable := errInvocationDocumentationUnavailable.Error()
+	checkUnpublished()
 	staged := f.stage(t, "first")
-	check(200, "no published skills yet")
+	checkUnpublished()
 	f.disconnect(t)
-	check(503, errInvocationDocumentationUnavailable.Error())
+	check(t, 503, unavailable, 0)
 	f.reconnect(t)
 	published := f.publish(t, staged.RevisionID)
 	f.disconnect(t)
-	check(503, errInvocationDocumentationUnavailable.Error())
-	if f.peer.requests.Load() != 0 {
-		t.Fatal("a confirmed publication without a saved catalog served offline")
-	}
+	check(t, 503, unavailable, 0)
 	f.reconnect(t)
-	f.peer.wireOverride(func(state *catalogPeerState) { state.body = nil })
-	check(503, errInvocationDocumentationUnavailable.Error())
-	f.peer.publish(f.namespace, jvmOne, published.TargetVersion, "generation-1")
-	initial := check(200, published.TargetVersion)
-	count := f.peer.requests.Load()
+	valid := f.peer.state.Load().body
+	for _, invalid := range []struct {
+		name string
+		body []byte
+	}{
+		{"absent", nil},
+		{"malformed", []byte(`{"entries":[`)},
+		{"wrong namespace", bytes.Replace(valid, []byte(fmt.Sprintf(`"namespace":%q`, f.namespace)), []byte(`"namespace":"foreign"`), 1)},
+		{"null version", bytes.Replace(valid, []byte(fmt.Sprintf(`"publicationVersion":%q`, published.TargetVersion)), []byte(`"publicationVersion":null`), 1)},
+	} {
+		t.Run(invalid.name, func(t *testing.T) {
+			f.peer.wireOverride(func(state *catalogPeerState) { state.body = invalid.body })
+			check(t, 503, unavailable, 2)
+		})
+	}
+	f.peer.wireOverride(func(state *catalogPeerState) { state.body = valid })
+	initial := check(t, 200, published.TargetVersion, 2)
 	f.stop()
 	f.launch(t)
-	check(503, errInvocationDocumentationUnavailable.Error())
+	check(t, 503, unavailable, 0)
 	f.reconnect(t)
-	compareCatalogDocuments(t, initial, check(200, published.TargetVersion))
-	if f.peer.requests.Load() != count {
-		t.Fatal("a fresh matching observation after backend restart did not reuse the complete file")
+	compareCatalogDocuments(t, initial, check(t, 200, published.TargetVersion, 2))
+
+	gate := &catalogPeerGate{arrived: make(chan struct{}, 1), release: make(chan struct{})}
+	f.peer.wireOverride(func(state *catalogPeerState) { state.gate = gate })
+	request, err := http.NewRequestWithContext(f.ctx, http.MethodGet, f.base+createApplicationPath+"/"+f.namespace+applicationDocumentationSuffix, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	request.Header.Set("Authorization", f.owner)
+	resultA := make(chan publishHTTPResult, 1)
+	count := f.peer.requests.Load()
+	go func() {
+		resultA <- reviewedPublicationResponse(sendStage(http.DefaultClient, request))
+	}()
+	awaitSignal(t, gate.arrived)
 	restart := f.call(t, http.MethodPost, f.owner, "/restart", "")
 	restart.want(t, http.StatusOK)
 	var restarted publicationReceipt
@@ -302,10 +348,22 @@ func TestInvocationDocumentationAvailabilityIntegration(t *testing.T) {
 		restarted.Status != publicationSucceeded || restarted.TargetVersion != published.TargetVersion {
 		t.Fatalf("same-version Restart receipt: %s, %v", restart.body, err)
 	}
-	compareCatalogDocuments(t, initial, check(200, published.TargetVersion))
-	if f.peer.requests.Load() != count+1 {
-		t.Fatal("same-version Restart on the same JVM did not refresh exactly once")
+	f.peer.wireOverride(func(state *catalogPeerState) {
+		state.body = bytes.ReplaceAll(state.body, []byte(`\"value\"`), []byte(`\"restartedValue\"`))
+	})
+	probes := f.peer.probes.Load()
+	close(gate.release)
+	select {
+	case original := <-resultA:
+		original.want(t, 200, published.TargetVersion)
+		compareCatalogDocuments(t, initial, original.body)
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
 	}
+	if f.peer.requests.Load() != count+1 || f.peer.probes.Load() != probes {
+		t.Fatal("the request crossing Restart repeated its Console read")
+	}
+	check(t, 200, "restartedValue", 2)
 	f.peer.publish(f.namespace, jvmOne, published.TargetVersion, "generation-empty")
 	var wire map[string]json.RawMessage
 	if err := json.Unmarshal(f.peer.state.Load().body, &wire); err != nil {
@@ -317,7 +375,7 @@ func TestInvocationDocumentationAvailabilityIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.peer.wireOverride(func(state *catalogPeerState) { state.body = empty })
-	result := check(200, "This publication has no callable skills.")
+	result := check(t, 200, "This publication has no callable skills.", 2)
 	if !bytes.Contains(result, []byte(`"paths":{}`)) ||
 		!bytes.Contains(result, []byte(`"x-loomspan-publication-version":"`+published.TargetVersion+`"`)) {
 		t.Fatalf("a real empty generation lost its publication identity: %s", result)
