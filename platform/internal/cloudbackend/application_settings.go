@@ -14,7 +14,7 @@ import (
 var errInvalidTracePolicy = errors.New("Trace persistence policy must be NEVER, ONERROR, or ALWAYS.")
 var errInvalidMissionTimeout = errors.New("The override must have an explicit unit and be positive and below the Framework maximum.")
 
-func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace string, enabled bool) (bool, error) {
+func setRequestsEnabled(ctx context.Context, db *sql.DB, admitted Application, enabled bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
@@ -22,7 +22,8 @@ func setRequestsEnabled(ctx context.Context, db *sql.DB, namespace string, enabl
 		return false, err
 	}
 	defer tx.Rollback()
-	app, err := lockApplication(ctx, tx, namespace)
+	namespace := admitted.Namespace
+	app, err := lockAdmittedApplication(ctx, tx, admitted)
 	if err != nil || app.RequestsEnabled == enabled {
 		return false, err
 	}

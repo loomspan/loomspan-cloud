@@ -179,7 +179,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	b := sendStage(http.DefaultClient, fixture.upload(bData)).revision(t, "unavailable")
 	store := stateOf(t, fixture.backend).publications.store.(postgresPublicationStore)
 	// A pending Publish has a selector of its own, but it has no confirmed version to download.
-	pending, err := store.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: b.RevisionID})
+	pending, err := store.accept(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: b.RevisionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	restart, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
+	restart, err := store.acceptRestart(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
+	if _, err := lockApplication(ctx, tx, namespace); err != nil {
 		t.Fatal(err)
 	}
 	if protected, err := packDigestProtected(ctx, tx, namespace, oldDigest); err != nil || protected {

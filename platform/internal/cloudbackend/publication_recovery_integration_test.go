@@ -41,7 +41,7 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 			stop()
 			db := openFixture(t, ctx, fixture)
 			defer db.Close()
-			log := &operationsLog{root: logRoot, logger: logger}
+			log := historyFixture(t, newHistoryFixturePath(t, logRoot), nil)
 			packs := packStore{root}
 			staging := postgresStagingStore{db: db, packs: packs, log: log}
 			store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(), log: log}
@@ -56,7 +56,7 @@ func TestPublicationRecoveryProcess(t *testing.T) {
 			}
 			seedConfirmedPublication(t, db, namespace, stage("A"), "confirmed-A")
 			candidate := stage("B")
-			intent, err := store.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidate})
+			intent, err := store.accept(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidate})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,8 +138,8 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := postgresPublicationStore{db: db, packs: packStore{root}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy(),
-				log: &operationsLog{root: logRoot, logger: logger}}
-			candidate, err := store.accept(ctx, ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidateRevision.ID})
+				log: historyFixture(t, newHistoryFixturePath(t, logRoot), nil)}
+			candidate, err := store.accept(ctx, ctx, Application{Namespace: first}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: candidateRevision.ID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,7 +322,7 @@ func TestPublicationRecoveryIncludesFirstPendingPublish(t *testing.T) {
 		return namespace, revision.ID
 	}
 	first, revision := stage("first")
-	intent, err := store.accept(ctx, ctx, first, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
+	intent, err := store.accept(ctx, ctx, Application{Namespace: first}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +625,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	}
 	seedConfirmedPublication(t, db, namespace, stage("prior"), "prior")
 	revision := stage("later")
-	later, err := store.accept(t.Context(), t.Context(), namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
+	later, err := store.accept(t.Context(), t.Context(), Application{Namespace: namespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback()
-	if err := lockPublicationApplication(t.Context(), gate, namespace); err != nil {
+	if _, err := lockApplication(t.Context(), gate, namespace); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gate.ExecContext(t.Context(), `UPDATE cloud_publication_requests SET status='succeeded', confirmed_at=clock_timestamp()

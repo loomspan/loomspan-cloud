@@ -53,7 +53,7 @@ PR 2.3.5 exposes the existing Phase 1–2 shared operations through MCP. Their s
 | 2.3.5 | PUT /settings/mission-timeout | `set_mission_timeout(applicationId, override)` | Required duration string or null for inheritance |
 | 2.3.5 | PUT /settings/trace-policy | `set_trace_policy(applicationId, tracePersistencePolicy)` | `NEVER`, `ONERROR` or `ALWAYS` |
 | 2.3.5 | PUT /settings/requests | `set_requests_enabled(applicationId, requestsEnabled)` | Boolean |
-| 2.3.5 | GET /operations-log | `get_operations_log(applicationId)` | Unpaged `entries` in append order |
+| 2.3.15 | GET /operations-log | `get_operations_log(applicationId, from?, to?, actor?, action?, requestId?, status?, cursor?)` | [Paged history search](#documentation-invoke-and-invocation-history) |
 | 2.3.6 | POST /promotions | `promote_pack(sourceApplicationId, destinationApplicationId, publicationVersion)` | REST path identifies destination; JSON body is `{sourceApplicationId, publicationVersion}`. Returns ordinary destination staging result |
 
 PR 2.3.12 applies one shared Publish/Restart admission decision per application. A busy MCP tool error identifies the active request ID. A terminal unknown outcome identifies the accepted request ID and tells the caller the engine may have applied the change. Either receipt lookup exposes the same durable status as REST. The administration UI consumes these outcomes when its Publish and Restart controls ship.
@@ -68,7 +68,14 @@ PR 2.3.12 applies one shared Publish/Restart admission decision per application.
 | 2.3.8 | POST /invoke | `invoke_skill(applicationId, skill, arguments, files?)` | Caller; integration key on target REST route only | Local skill name; `arguments` is the ordinary REST `input` object; each optional file entry is `{filename, contentType, dataBase64, path}` |
 | 2.3.8 | GET /settings/execution-views | `get_execution_views(applicationId)` | Manager | `{executionViewsEnabled}` |
 | 2.3.8 | PUT /settings/execution-views | `set_execution_views(applicationId, executionViewsEnabled)` | Manager | JSON `{executionViewsEnabled}` with a required boolean; REST returns 204 |
-| 2.3.9 | GET /invocation-history | `list_invocations(applicationId, cursor?)` | Manager | Optional query `cursor`; returns `{entries, nextCursor}`, newest arrivals first, at most 50 per page. `nextCursor` is null on the final page |
+| 2.3.15 | GET /invocation-history | `list_invocations(applicationId, from?, to?, skill?, caller?, interface?, routingDecision?, cursor?)` | Manager | Newest by arrival time |
+| 2.3.15 | GET /operations-log | `get_operations_log(applicationId, from?, to?, actor?, action?, requestId?, status?, cursor?)` | Manager | Newest by event time |
+
+REST accepts the same optional string fields as URL query parameters. Both endpoints return `{entries, nextCursor}` with up to 50 matches per page. Zero matches yield an empty array. The final cursor is null. To continue, repeat the filters and send the returned opaque cursor. Go checks current Manager access on each request.
+
+Filters use AND. `from` is inclusive and `to` is exclusive. Both are RFC 3339 timestamps and a supplied pair must be increasing. Invocation `skill` matches exactly. `caller` matches normalized email or exact integration ID. `interface` accepts `REST`, `MCP` or `UI`, and `routingDecision` accepts `Engine selected` or `Rejected before dispatch`. Operations `actor` matches normalized email. `action` and `requestId` match exactly. Outcome `status` accepts `succeeded`, `failed` or `outcome_unknown`.
+
+Invalid filters or a cursor from another application creation, history type, or filter set return REST 400 or an MCP tool error. If the history database cannot serve an authorized read, REST returns 503 and MCP reports history unavailable. Searches exclude entries aged 30 days or more at the time of each page read.
 
 REST and MCP invocation share the response rules, including the string `result` and visibility of execution details. The file `path` is a JSON Pointer relative to input. Integration assertions travel in the REST body's `caller` object. The multipart envelope, size accounting and role rules are defined in the [Invoke ticket](../tickets/PR-2.3.8-invoke-skills-with-files-and-execution-views.md). Application documentation describes the single real REST operation with a request variant per skill. [Documentation](go-backend-roadmap.md#invocation-documentation) · [Invocation history](go-backend-roadmap.md#application-invocation-log)
 

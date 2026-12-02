@@ -95,7 +95,7 @@ func (operations *ApplicationOperations) RemoveMember(ctx context.Context, calle
 var errMembershipUnavailable = errors.New("could not access application memberships")
 
 func (operations *ApplicationOperations) editMember(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[applicationMember], remove bool) error {
-	_, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (operations *ApplicationOperations) editMember(ctx context.Context, caller 
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	change, err := operations.store.changeMember(ctx, namespace, email, next)
+	change, err := operations.store.changeMember(ctx, app, email, next)
 	var invalid invalidApplicationInput
 	switch {
 	case errors.As(err, &invalid), errors.Is(err, errApplicationDeleting), errors.Is(err, ErrApplicationNotFound):
@@ -131,13 +131,17 @@ func (operations *ApplicationOperations) editMember(ctx context.Context, caller 
 		action = "member_removed"
 	}
 	at := time.Now().UTC()
-	operations.log.append(namespace, operationLogEntry{
+	events := make([]operationHistoryEvent, 0, 1+len(change.revokedRoles))
+	events = append(events, operationHistoryEvent{app: app, entry: operationLogEntry{
 		Actor: caller.Email(), At: at, Action: action,
 		Email: email, PreviousRole: change.previous, NewRole: next,
-	})
+	}})
 	for _, name := range change.revokedRoles {
-		operations.logSkillRoleGrant(namespace, caller.Email(), at, "skill_role_revoked", skillRoleGrant{Email: email, Name: name})
+		events = append(events, operationHistoryEvent{app: app, entry: operationLogEntry{
+			Actor: caller.Email(), At: at, Action: "skill_role_revoked", Email: email, Name: name,
+		}})
 	}
+	operations.log.appendOperations(ctx, events)
 	return nil
 }
 
@@ -191,13 +195,14 @@ type membershipChange struct {
 	revokedRoles []string
 }
 
-func (store postgresApplicationStore) changeMember(ctx context.Context, namespace, email string, next *ApplicationRole) (membershipChange, error) {
+func (store postgresApplicationStore) changeMember(ctx context.Context, admitted Application, email string, next *ApplicationRole) (membershipChange, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return membershipChange{}, err
 	}
 	defer tx.Rollback()
-	app, err := lockApplication(ctx, tx, namespace)
+	namespace := admitted.Namespace
+	app, err := lockAdmittedApplication(ctx, tx, admitted)
 	if err != nil {
 		return membershipChange{}, err
 	}

@@ -9,16 +9,13 @@ func (backend *Backend) readApplicationOperationsLog(writer http.ResponseWriter,
 	if !ok {
 		return
 	}
-	namespace := request.PathValue("applicationId")
-	entries, err := state.ApplicationOperationsLog(request.Context(), caller, namespace)
-	if err != nil {
-		if !writeOperationError(writer, state.logger, err) {
-			state.logger.Warn("Cloud application operations log read unavailable", "namespace", namespace, "error", err)
-			writeMessage(writer, http.StatusServiceUnavailable, "Could not read the application operations log. Retry the request.")
-		}
-		return
-	}
-	writeJSON(writer, http.StatusOK, struct {
-		Entries []operationLogEntry `json:"entries"`
-	}{Entries: entries})
+	page, err := state.ApplicationOperationsLog(request.Context(), caller, request.PathValue("applicationId"), func() (operationsSearch, error) {
+		var search operationsSearch
+		err := readHistoryQuery(request, map[string]**string{
+			"from": &search.From, "to": &search.To, "cursor": &search.Cursor,
+			"actor": &search.Actor, "action": &search.Action, "requestId": &search.RequestID, "status": &search.Status,
+		})
+		return search, err
+	})
+	writeHistoryResponse(writer, state, page, err)
 }

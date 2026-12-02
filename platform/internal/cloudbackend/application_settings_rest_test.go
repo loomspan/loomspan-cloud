@@ -60,7 +60,7 @@ func TestApplicationRequestsSettingsREST(t *testing.T) {
 	results := make(chan bool, 2)
 	for range 2 {
 		editors.Go(func() {
-			changed, err := setRequestsEnabled(ctx, db, namespace, false)
+			changed, err := setRequestsEnabled(ctx, db, Application{Namespace: namespace}, false)
 			if err != nil {
 				t.Error(err)
 			}

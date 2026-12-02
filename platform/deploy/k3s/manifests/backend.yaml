@@ -53,9 +53,8 @@ spec:
             - name: data
               mountPath: /var/lib/loomspan/manual-uploads
               subPath: manual-uploads
-            - name: data
-              mountPath: /var/lib/loomspan/application-logs
-              subPath: application-logs
+            - name: history
+              mountPath: /var/lib/loomspan/application-history
             - name: data
               mountPath: /etc/loomspan/config
               subPath: config
@@ -76,6 +75,9 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: loomspan-data
+        - name: history
+          persistentVolumeClaim:
+            claimName: loomspan-history
         - name: postgres
           secret:
             secretName: __POSTGRES_SECRET__

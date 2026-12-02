@@ -15,6 +15,7 @@ import { CompanionConsentPage } from "../cloud/CompanionConsentPage";
 import { CloudApplicationWorkspace } from "../cloud/CloudApplicationWorkspace";
 import { InvocationDocumentationPage } from "../cloud/InvocationDocumentationPage";
 import { ApplicationManagementPage } from "../cloud/ApplicationManagementPage";
+import { ApplicationHistoryPage } from "../cloud/ApplicationHistoryPage";
 
 type NavigationItem = {
   to: string;
@@ -130,6 +131,7 @@ export const cloudModules: readonly ConsoleModule[] = [
         children: [
           { path: ":applicationId/documentation", element: <InvocationDocumentationPage /> },
           { path: ":applicationId/management", element: <ApplicationManagementPage /> },
+          { path: ":applicationId/history", element: <ApplicationHistoryPage /> },
         ],
       },
     ],

@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -143,7 +141,9 @@ func TestPostgresApplicationIntegrationsIntegration(t *testing.T) {
 	if replacement.ID == firstKey.ID || replacement.ID == secondKey.ID {
 		t.Fatal("replacement reused a public key ID")
 	}
-	entries := history()[len(before):]
+	entries := history()
+	entries = entries[:len(entries)-len(before)]
+	slices.Reverse(entries)
 	expected := []struct{ action, integration, key, name string }{
 		{"integration_created", first.ID, "", first.Name},
 		{"integration_created", second.ID, "", second.Name},
@@ -162,10 +162,7 @@ func TestPostgresApplicationIntegrationsIntegration(t *testing.T) {
 			t.Errorf("integration audit entry %d = %+v, want %+v", i, got, want)
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(logs, operationLogFilename(app)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := callOperationsLog(ctx, base, app, owner).body
 	for _, key := range []issuedIntegrationKey{firstKey, secondKey, replacement} {
 		digest := sha256.Sum256([]byte(key.Secret))
 		for _, forbidden := range []string{key.Secret, fmt.Sprintf("%x", digest), base64.StdEncoding.EncodeToString(digest[:]), `"secret"`, `"digest"`} {
@@ -210,7 +207,7 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 			return
 		}
 		fmt.Fprint(writer, `{"result":"accepted","sessionId":"fixture-accepted"}`)
-	}, StartupDependencies{ApplicationLogRoot: t.TempDir()}, slog.New(slog.DiscardHandler))
+	}, StartupDependencies{ApplicationHistoryPath: newHistoryFixturePath(t, t.TempDir())}, slog.New(slog.DiscardHandler))
 	ctx, base, owner, app := fixture.ctx, fixture.base, fixture.owner, fixture.namespace
 	other := createStageApplication(t, ctx, base, owner, "wrong-key")
 	attack := func(token, namespace, method, route, body string) publishHTTPResult {

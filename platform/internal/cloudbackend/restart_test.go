@@ -19,7 +19,7 @@ func TestRestartAcknowledgementCompletesWithoutObservation(t *testing.T) {
 		ops.exchange = func(publicationIntent) publicationOutcome {
 			return acknowledgedPublication()
 		}
-		receipt, err := ops.restart(t.Context(), stageNamespace, "manager")
+		receipt, err := ops.restart(t.Context(), Application{Namespace: stageNamespace}, "manager")
 		saved, readErr := store.readReceipt(t.Context(), stageNamespace, receipt.RequestID)
 		if err != nil || readErr != nil || time.Since(at) != 0 || receipt.Status != publicationSucceeded ||
 			receipt.TargetVersion != "P-version" || receipt.ConfirmedAt == nil || !receipt.ConfirmedAt.Equal(at) ||

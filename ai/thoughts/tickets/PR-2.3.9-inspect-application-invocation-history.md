@@ -1,5 +1,7 @@
 # PR 2.3.9 — Inspect the last 30 days of application invocations
 
+> [PR 2.3.15](PR-2.3.15-search-application-history.md) moves invocation history to SQLite and adds filtered, snapshot-based paging and the Manager History screen. The routing-time recording rules and 30-day read window still apply.
+
 ## Outcome
 
 A Manager can page through recent calls and see who used the application, which skill they requested and whether Go selected an engine, independently of trace retention.

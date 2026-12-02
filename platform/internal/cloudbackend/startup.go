@@ -20,21 +20,20 @@ import (
 )
 
 type RuntimeState struct {
-	Startup       cloudconfig.Startup
-	publicOrigin  string
-	mcpResource   string
-	mcpMetadata   string
-	Reloadable    *cloudconfig.Reloadable
-	DB            *sql.DB
-	Verifier      *cloudauth.Verifier
-	Applications  *ApplicationOperations
-	staging       *stagingOperations
-	publications  *publicationOperations
-	packHistory   retainedPackOperations
-	variables     variableSettingsStore
-	operationsLog *operationsLog
-	invocationLog *invocationLog
-	logger        *slog.Logger
+	Startup      cloudconfig.Startup
+	publicOrigin string
+	mcpResource  string
+	mcpMetadata  string
+	Reloadable   *cloudconfig.Reloadable
+	DB           *sql.DB
+	Verifier     *cloudauth.Verifier
+	Applications *ApplicationOperations
+	staging      *stagingOperations
+	publications *publicationOperations
+	packHistory  retainedPackOperations
+	variables    variableSettingsStore
+	history      *applicationHistory
+	logger       *slog.Logger
 }
 
 func (backend *Backend) Runtime() (RuntimeState, bool) {
@@ -52,8 +51,8 @@ type StartupDependencies struct {
 	IssuerTransport        http.RoundTripper
 	// PackRoot overrides the deployed pack mount for disposable fixtures.
 	PackRoot string
-	// ApplicationLogRoot overrides the deployed application logs mount for disposable fixtures.
-	ApplicationLogRoot string
+	// ApplicationHistoryPath overrides the deployed database path for disposable fixtures.
+	ApplicationHistoryPath string
 	// invocationClock controls arrival and retention time in disposable fixtures.
 	invocationClock func() time.Time
 	// VariableKeyFile overrides the mounted variable key for disposable fixtures.
@@ -124,22 +123,29 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot
 	}
-	logRoot := loop.deps.ApplicationLogRoot
-	if logRoot == "" {
-		logRoot = cloudconfig.ApplicationLogRoot
+	historyPath := loop.deps.ApplicationHistoryPath
+	if historyPath == "" {
+		historyPath = cloudconfig.ApplicationHistoryPath
 	}
-	state.operationsLog = &operationsLog{root: logRoot, logger: loop.logger}
-	state.invocationLog = &invocationLog{root: logRoot, logger: loop.logger, clock: loop.deps.invocationClock}
-	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.operationsLog}
-	state.variables = postgresVariableStore{db: db, key: key, log: state.operationsLog}
+	historyCtx, cancelHistory := context.WithTimeout(ctx, historyReadTimeout)
+	history, err := openApplicationHistory(historyCtx, historyPath, loop.logger, loop.deps.invocationClock)
+	cancelHistory()
+	if err != nil {
+		loop.logger.Warn("Cloud application history database unavailable; check the history volume and restart", "error", err)
+		history = &applicationHistory{logger: loop.logger, clock: loop.deps.invocationClock}
+	}
+	state.history = history
+	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.history}
+	state.variables = postgresVariableStore{db: db, key: key, log: state.history}
 	packs := packStore{root: packRoot}
 	state.packHistory = retainedPackOperations{db: db, packs: packs}
-	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs, log: state.operationsLog},
+	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs, log: state.history},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)
-	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout, log: state.operationsLog}
+	store := postgresPublicationStore{db: db, packs: packs, missionTimeout: state.Startup.MissionTimeout, log: state.history}
 	state.publications = newPublicationOperations(ctx, store,
 		state.variables.readValues, loop.placement, loop.refresh, loop.logger)
 	if !loop.closeInterruptedPublications(ctx, store) {
+		state.history.close()
 		db.Close()
 		return
 	}

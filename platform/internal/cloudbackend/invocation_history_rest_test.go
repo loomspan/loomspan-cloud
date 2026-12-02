@@ -2,11 +2,11 @@ package cloudbackend
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
@@ -25,14 +25,26 @@ func TestInvocationHistoryRoutes(t *testing.T) {
 	}
 	startup := get(stageNamespace, owner, "")
 	assertMessage(t, startup.Code, startup.Header().Get("Content-Type"), startup.Body.Bytes(), 503)
-	app := &applicationSpy{app: Application{Namespace: stageNamespace}, roles: map[string]ApplicationRole{caller: CallerRole, manager: ManagerRole}}
+	app := &applicationSpy{app: Application{Namespace: stageNamespace, historyID: "creation"}, roles: map[string]ApplicationRole{caller: CallerRole, manager: ManagerRole}}
 	state := routeRuntime(backend, issuer, app)
-	state.invocationLog = &invocationLog{root: t.TempDir(), logger: slog.New(slog.DiscardHandler)}
+	state.history = historyFixture(t, newHistoryFixturePath(t, t.TempDir()), nil)
 	managerBearer := issuer.bearer(t, manager)
-	response := get(stageNamespace, managerBearer, "")
+	for _, entry := range []invocationLogEntry{
+		fixtureInvocationEntry(time.Now(), "selected"),
+		fixtureInvocationEntry(time.Now(), "different"),
+	} {
+		if err := state.history.recordInvocation(t.Context(), app.app.historyID, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := get(stageNamespace, managerBearer, "?skill=missing&interface=REST")
 	if response.Code != http.StatusOK || response.Body.String() != "{\"entries\":[],\"nextCursor\":null}\n" ||
 		response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("empty invocation history = %d %s", response.Code, response.Body.String())
+	}
+	response = get(stageNamespace, managerBearer, "?skill=selected&caller=history%40example.test&interface=REST")
+	if response.Code != 200 || !strings.Contains(response.Body.String(), `"skill":"selected"`) || strings.Contains(response.Body.String(), `"skill":"different"`) {
+		t.Fatalf("filtered invocation history = %d %s", response.Code, response.Body.String())
 	}
 	for _, requirement := range []struct {
 		namespace, bearer, suffix string
@@ -49,7 +61,7 @@ func TestInvocationHistoryRoutes(t *testing.T) {
 		response := get(requirement.namespace, requirement.bearer, requirement.suffix)
 		assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), requirement.status)
 	}
-	state.invocationLog.root = filepath.Join(t.TempDir(), "missing")
+	state.history = nil
 	response = get(stageNamespace, managerBearer, "")
 	assertMessage(t, response.Code, response.Header().Get("Content-Type"), response.Body.Bytes(), 503)
 	app.lookupErr = errors.New("fixture lookup unavailable")

@@ -60,7 +60,7 @@ func checkPublicationLogEntries(t *testing.T, entries []operationLogEntry, recei
 	}
 	for index, entry := range entries {
 		event, status := "accepted", publicationStatus("")
-		if index == 1 {
+		if terminal != "" && index == 0 {
 			event, status = "outcome", terminal
 		}
 		if entry.Actor != testissuer.OwnerEmail || entry.At.IsZero() || entry.Action != receipt.Operation ||
@@ -68,7 +68,7 @@ func checkPublicationLogEntries(t *testing.T, entries []operationLogEntry, recei
 			t.Fatalf("unexpected %s entry: %+v", event, entry)
 		}
 	}
-	if terminal == publicationSucceeded && (receipt.ConfirmedAt == nil || !entries[1].At.Equal(*receipt.ConfirmedAt)) {
+	if terminal == publicationSucceeded && (receipt.ConfirmedAt == nil || !entries[0].At.Equal(*receipt.ConfirmedAt)) {
 		t.Fatal("succeeded outcome time disagrees with the durable confirmation")
 	}
 }
@@ -78,14 +78,14 @@ func serveOperationsLogFixture(t *testing.T, ctx context.Context, backend *Backe
 ) (string, func()) {
 	t.Helper()
 	address, stop := serveFixture(t, ctx, backend, settings, StartupDependencies{
-		IssuerTransport: issuer.server.Client().Transport, PackRoot: packs, ApplicationLogRoot: logs,
+		IssuerTransport: issuer.server.Client().Transport, PackRoot: packs, ApplicationHistoryPath: newHistoryFixturePath(t, logs),
 	}, logger, issuer.url)
 	waitForStatus(t, ctx, address, http.StatusOK)
 	return strings.TrimSuffix(address, ReadinessPath), stop
 }
 
 func TestApplicationOperationsLogIntegration(t *testing.T) {
-	t.Run("committed actions in append order", func(t *testing.T) {
+	t.Run("committed actions in newest-first order", func(t *testing.T) {
 		fixture, observed := startRestartFixture(t, "operations_log")
 		ctx, namespace := fixture.ctx, fixture.namespace
 		read := func() []operationLogEntry { return readOperationsLog(t, ctx, fixture.base, namespace, fixture.owner) }
@@ -93,7 +93,7 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 			t.Fatal("new application has operations history")
 		}
 		state := stateOf(t, fixture.backend)
-		logPath := filepath.Join(state.operationsLog.root, operationLogFilename(namespace))
+		app := historyFixtureApplication(t, ctx, fixture.db, namespace)
 		state.staging.store = stageWaitStore{state.staging.store}
 		attached := make(chan struct{}, 1)
 		handler := fixture.backend.servingHandler()
@@ -149,7 +149,7 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 			t.Fatal("Restart changed the target version")
 		}
 		store := state.publications.store
-		intent := publicationIntent{key: revisionKey{namespace: namespace}, receipt: published}
+		intent := publicationIntent{key: revisionKey{namespace: namespace}, receipt: published, historyID: app.historyID}
 		if _, err := store.record(ctx, intent, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
 			t.Fatal(err)
 		}
@@ -187,15 +187,16 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 		entries = read()
 		wantedActions := []string{"push", "push", "publish", "publish", "restart", "restart",
 			"requests_disabled", "requests_enabled", "variable_set", "variable_replace", "variable_remove", "push"}
+		slices.Reverse(wantedActions)
 		if len(entries) != len(wantedActions) {
 			t.Fatalf("operations count = %d, want %d", len(entries), len(wantedActions))
 		}
 		for index, entry := range entries {
-			if entry.Action != wantedActions[index] || entry.Actor != testissuer.OwnerEmail || entry.At.IsZero() {
+			if entry.Action != wantedActions[index] || index > 0 && entry.At.After(entries[index-1].At) || entry.Actor != testissuer.OwnerEmail || entry.At.IsZero() {
 				t.Fatalf("entry %d has wrong append order or common fields: %+v", index, entry)
 			}
 		}
-		if entries[1].StagedRevisionID != b.RevisionID || entries[len(entries)-1].StagedRevisionID != unavailable.RevisionID {
+		if entries[len(entries)-2].StagedRevisionID != b.RevisionID || entries[0].StagedRevisionID != unavailable.RevisionID {
 			t.Fatal("push events lost committed revision identity")
 		}
 		for _, receipt := range []publicationReceipt{published, restarted} {
@@ -203,20 +204,20 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 			checkPublicationLogEntries(t, events, receipt, publicationSucceeded)
 			var acceptedAt time.Time
 			if err := fixture.db.QueryRowContext(ctx, "SELECT accepted_at FROM cloud_publication_requests WHERE namespace=$1 AND request_id=$2",
-				namespace, receipt.RequestID).Scan(&acceptedAt); err != nil || !acceptedAt.Equal(events[0].At) {
+				namespace, receipt.RequestID).Scan(&acceptedAt); err != nil || !acceptedAt.Equal(events[len(events)-1].At) {
 				t.Fatalf("accepted event does not match receipt acceptance: %v", err)
 			}
 		}
-		raw, err := os.ReadFile(logPath)
-		if err != nil || bytes.Contains(raw, []byte(valueOne)) || bytes.Contains(raw, []byte(valueTwo)) ||
+		raw := historyFixturePayloads(t, state.history, operationsHistory, app.historyID)
+		if bytes.Contains(raw, []byte(valueOne)) || bytes.Contains(raw, []byte(valueTwo)) ||
 			bytes.Contains(result.body, []byte(valueOne)) || bytes.Contains(result.body, []byte(valueTwo)) {
-			t.Fatalf("could not verify private values are absent from audit data: %v", err)
+			t.Fatal("private values appeared in audit data")
 		}
 		var wire struct{ Entries []map[string]json.RawMessage }
 		if err := json.Unmarshal(result.body, &wire); err != nil {
 			t.Fatal(err)
 		}
-		assertVariableLogFields(t, wire.Entries[8:11])
+		assertVariableLogFields(t, wire.Entries[1:4])
 		lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
 		var rawVariableEvents []map[string]json.RawMessage
 		for _, line := range lines[8:11] {
@@ -247,7 +248,7 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
+		if _, err := lockApplication(ctx, tx, namespace); err != nil {
 			t.Fatal(err)
 		}
 		if protected, err := packDigestProtected(ctx, tx, namespace, aSaved.Digest); err != nil || protected {
@@ -260,8 +261,9 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		expectPackReadError(t, retainedPackGET(fixture, namespace, fixture.owner, packDownloadQuery("stagedRevisionId", a.RevisionID)), 404)
+		historyRoot := filepath.Dir(historyFixtureDatabasePath(t, state.history))
 		fixture.stop()
-		base, _ := serveOperationsLogFixture(t, ctx, New(), fixture.config, fixture.root, state.operationsLog.root, fixture.issuer, slog.New(slog.DiscardHandler))
+		base, _ := serveOperationsLogFixture(t, ctx, New(), fixture.config, fixture.root, historyRoot, fixture.issuer, slog.New(slog.DiscardHandler))
 		if reopened := readOperationsLog(t, ctx, base, namespace, fixture.owner); !slices.Equal(reopened, entries) {
 			t.Fatal("pack removal or Go restart changed operations history")
 		}
@@ -273,10 +275,11 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 		settings := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "operations_log_error")
 		packs, logs, issuer := t.TempDir(), t.TempDir(), newRESTIssuer(t)
 		var recorded operationsLogWarnings
-		base, _ := serveOperationsLogFixture(t, ctx, New(), settings, packs, logs, issuer, slog.New(slog.NewJSONHandler(&recorded, nil)))
+		backend := New()
+		base, _ := serveOperationsLogFixture(t, ctx, backend, settings, packs, logs, issuer, slog.New(slog.NewJSONHandler(&recorded, nil)))
 		owner := issuer.bearer(t, testissuer.OwnerEmail)
 		namespace := createStageApplication(t, ctx, base, owner, "unwritable")
-		if err := os.Mkdir(filepath.Join(logs, operationLogFilename(namespace)), 0700); err != nil {
+		if err := stateOf(t, backend).history.close(); err != nil {
 			t.Fatal(err)
 		}
 		pack := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "offline"})
@@ -299,11 +302,6 @@ func TestApplicationOperationsLogIntegration(t *testing.T) {
 		}
 		unreadable := callOperationsLog(ctx, base, namespace, owner)
 		assertMessage(t, unreadable.status, unreadable.header.Get("Content-Type"), unreadable.body, http.StatusServiceUnavailable)
-		other := createStageApplication(t, ctx, base, owner, "healthy")
-		settingRequest(t, ctx, base, other, owner, "/settings/requests", `{"requestsEnabled":false}`).want(t, 204)
-		if entries := readOperationsLog(t, ctx, base, other, owner); len(entries) != 1 || entries[0].Action != "requests_disabled" {
-			t.Fatal("append failure leaked to another application's log")
-		}
 	})
 }
 
@@ -344,7 +342,7 @@ func (log *operationsLogWarnings) actions(t *testing.T, namespace string) []stri
 		if err := json.Unmarshal(line, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if fields.Message != "Could not append application operations log" {
+		if fields.Message != "Could not append application operations history" {
 			continue
 		}
 		if fields.Namespace != namespace || fields.Error == "" || fields.Level != "WARN" {

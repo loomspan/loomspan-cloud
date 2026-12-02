@@ -44,15 +44,15 @@ func newPublicationOperations(ctx context.Context, store publicationStore,
 	return ops
 }
 
-func (ops *publicationOperations) publish(ctx context.Context, namespace, actor string, selection publishSelection) (publicationReceipt, error) {
-	return ops.runAttempt(ctx, namespace, func(admission context.Context) (publicationIntent, error) {
-		return ops.store.accept(admission, ops.ctx, namespace, actor, selection)
+func (ops *publicationOperations) publish(ctx context.Context, app Application, actor string, selection publishSelection) (publicationReceipt, error) {
+	return ops.runAttempt(ctx, app.Namespace, func(admission context.Context) (publicationIntent, error) {
+		return ops.store.accept(admission, ops.ctx, app, actor, selection)
 	})
 }
 
-func (ops *publicationOperations) restart(ctx context.Context, namespace, actor string) (publicationReceipt, error) {
-	return ops.runAttempt(ctx, namespace, func(admission context.Context) (publicationIntent, error) {
-		return ops.store.acceptRestart(admission, ops.ctx, namespace, actor)
+func (ops *publicationOperations) restart(ctx context.Context, app Application, actor string) (publicationReceipt, error) {
+	return ops.runAttempt(ctx, app.Namespace, func(admission context.Context) (publicationIntent, error) {
+		return ops.store.acceptRestart(admission, ops.ctx, app, actor)
 	})
 }
 

@@ -93,7 +93,8 @@ func (state *RuntimeState) Validate(ctx context.Context, caller cloudauth.Caller
 }
 
 func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[publishSelection]) (publicationReceipt, error) {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return publicationReceipt{}, err
 	}
 	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
@@ -109,11 +110,12 @@ func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller,
 	if selection.currentStagedRevisionID != "" && strings.TrimSpace(selection.currentStagedRevisionID) == "" {
 		return publicationReceipt{}, invalidApplicationInput("Send currentStagedRevisionId as a nonblank string when confirming a selection.")
 	}
-	return state.publications.publish(ctx, namespace, caller.Email(), selection)
+	return state.publications.publish(ctx, app, caller.Email(), selection)
 }
 
 func (state *RuntimeState) Restart(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[struct{}]) (publicationReceipt, error) {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return publicationReceipt{}, err
 	}
 	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
@@ -122,7 +124,7 @@ func (state *RuntimeState) Restart(ctx context.Context, caller cloudauth.Caller,
 	if _, err := read(); err != nil {
 		return publicationReceipt{}, err
 	}
-	return state.publications.restart(ctx, namespace, caller.Email())
+	return state.publications.restart(ctx, app, caller.Email())
 }
 
 func (state *RuntimeState) PublicationRequest(ctx context.Context, caller cloudauth.Caller, namespace, id string) (publicationReceipt, error) {
@@ -171,28 +173,36 @@ func (state *RuntimeState) DownloadRetainedPack(ctx context.Context, caller clou
 	return state.packHistory.download(ctx, app, selector)
 }
 
-func (state *RuntimeState) ApplicationOperationsLog(ctx context.Context, caller cloudauth.Caller, namespace string) ([]operationLogEntry, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
-		return nil, err
-	}
-	return state.operationsLog.read(namespace)
+var errHistoryUnavailable = errors.New("Could not read the application history. Retry the request.")
+
+func (state *RuntimeState) ApplicationOperationsLog(ctx context.Context, caller cloudauth.Caller, namespace string,
+	read operationInput[operationsSearch],
+) (historyPage[operationLogEntry], error) {
+	return authorizedHistoryPage(ctx, state, caller, namespace, operationsHistory, read, state.history.operationsPage)
 }
 
 func (state *RuntimeState) ApplicationInvocationHistory(ctx context.Context, caller cloudauth.Caller, namespace string,
-	read operationInput[*string],
+	read operationInput[invocationSearch],
 ) (invocationHistoryPage, error) {
+	return authorizedHistoryPage(ctx, state, caller, namespace, invocationsHistory, read, state.history.invocationPage)
+}
+
+func authorizedHistoryPage[Search, Entry any](ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
+	kind historyKind, read operationInput[Search], load func(context.Context, string, Search) (historyPage[Entry], error),
+) (historyPage[Entry], error) {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
-		return invocationHistoryPage{}, err
+		return historyPage[Entry]{}, err
 	}
-	cursor, err := read()
+	search, err := read()
 	if err != nil {
-		return invocationHistoryPage{}, err
+		return historyPage[Entry]{}, err
 	}
-	page, err := state.invocationLog.page(app.Namespace, cursor)
-	if err != nil && !errors.Is(err, errInvocationHistoryCursor) {
-		state.logger.Warn("Cloud application invocation log read unavailable", "namespace", app.Namespace, "error", err)
-		return invocationHistoryPage{}, errInvocationHistoryUnavailable
+	page, err := load(ctx, app.historyID, search)
+	var invalid invalidApplicationInput
+	if err != nil && !errors.As(err, &invalid) {
+		state.logger.Warn("Cloud application history read unavailable", "namespace", app.Namespace, "history", kind, "error", err)
+		return historyPage[Entry]{}, errHistoryUnavailable
 	}
 	return page, err
 }
@@ -222,7 +232,8 @@ func (state *RuntimeState) ListApplicationVariables(ctx context.Context, caller 
 }
 
 func (state *RuntimeState) SetApplicationVariable(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[variableEdit]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
 	edit, err := read()
@@ -237,11 +248,12 @@ func (state *RuntimeState) SetApplicationVariable(ctx context.Context, caller cl
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	return state.variables.set(ctx, namespace, caller.Email(), edit.name, edit.value)
+	return state.variables.set(ctx, app, caller.Email(), edit.name, edit.value)
 }
 
 func (state *RuntimeState) RemoveApplicationVariable(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
 	name, err := read()
@@ -253,24 +265,25 @@ func (state *RuntimeState) RemoveApplicationVariable(ctx context.Context, caller
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	return state.variables.remove(ctx, namespace, caller.Email(), name)
+	return state.variables.remove(ctx, app, caller.Email(), name)
 }
 
 func (state *RuntimeState) SetApplicationRequests(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[bool]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
 	enabled, err := read()
 	if err != nil {
 		return err
 	}
-	changed, err := setRequestsEnabled(ctx, state.DB, namespace, enabled)
+	changed, err := setRequestsEnabled(ctx, state.DB, app, enabled)
 	if err == nil && changed {
 		action := "requests_disabled"
 		if enabled {
 			action = "requests_enabled"
 		}
-		state.operationsLog.append(namespace, operationLogEntry{Actor: caller.Email(), At: time.Now(), Action: action})
+		state.history.appendOperation(ctx, app, operationLogEntry{Actor: caller.Email(), At: time.Now(), Action: action})
 	}
 	return err
 }

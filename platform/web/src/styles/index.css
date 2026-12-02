@@ -3224,6 +3224,10 @@ input[type="file"]::file-selector-button {
 .cloud-connection-notice { border-color: var(--bf-error); }
 .cloud-management { display: grid; gap: 1rem; }
 .cloud-application-page { min-width: 0; }
+.cloud-history { display: grid; gap: 1rem; }
+.cloud-history-controls, .cloud-history-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.cloud-history-filters label { display: grid; gap: 0.25rem; }
+.cloud-history-entries { display: grid; gap: 0.75rem; margin: 0; overflow-wrap: anywhere; }
 .cloud-application-identifier { overflow-wrap: anywhere; color: var(--bf-muted); }
 
 .cloud-application-facts {

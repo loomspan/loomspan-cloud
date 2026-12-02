@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -30,12 +28,14 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 	clock.Store(at.UnixNano())
 	type arrivalGate struct{ entered, resume chan struct{} }
 	var nextArrival atomic.Pointer[arrivalGate]
-	logRoot := t.TempDir()
+	path := newHistoryFixturePath(t, t.TempDir())
+	history := historyFixture(t, path, nil)
+	var historyID string
 	var warnings operationsLogWarnings
 	logger := slog.New(slog.NewJSONHandler(&warnings, nil))
 	var dispatches atomic.Int32
 	deps := StartupDependencies{
-		ApplicationLogRoot: logRoot,
+		ApplicationHistoryPath: path,
 		invocationClock: func() time.Time {
 			now := time.Unix(0, clock.Load()).UTC()
 			if gate := nextArrival.Swap(nil); gate != nil {
@@ -48,7 +48,6 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 			return now
 		},
 	}
-	path := filepath.Join(logRoot, invocationLogFilename("u1-sales"))
 	fixture := confirmInvokeFixturePublication(t, startReviewedPackFixtureWithStartup(t, "invoke_history", func() string {
 		return historyNSObservation
 	}, func(writer http.ResponseWriter, request *http.Request) {
@@ -60,15 +59,15 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 		}
 		dispatches.Add(1)
 		if call.Skill != "locked" {
-			data, err := os.ReadFile(path)
+			var data []byte
+			err := history.db.QueryRow("SELECT payload FROM invocations WHERE application_id = ? ORDER BY id DESC LIMIT 1", historyID).Scan(&data)
 			if err != nil {
 				t.Errorf("engine started before history was available: %v", err)
 				writer.WriteHeader(500)
 				return
 			}
-			lines := bytes.Split(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'})
 			var record invocationLogEntry
-			if err := json.Unmarshal(lines[len(lines)-1], &record); err != nil ||
+			if err := json.Unmarshal(data, &record); err != nil ||
 				record.Skill != call.Skill || record.RoutingDecision != invocationEngineSelected {
 				t.Errorf("engine began without the selected history record for %q", call.Skill)
 			}
@@ -89,6 +88,7 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 			fmt.Fprint(writer, `{"result":"never-history-result","sessionId":"never-history-session"}`)
 		}
 	}, deps, logger))
+	historyID = historyFixtureApplication(t, fixture.ctx, fixture.db, fixture.namespace).historyID
 	const email = "history-user@example.test"
 	membershipCall(t, fixture.ctx, fixture.base, fixture.namespace, fixture.owner, http.MethodPut, "/members", memberBody(email, ManagerRole)).want(t, 204)
 	rest := fixture.issuer.bearer(t, " HISTORY-USER@EXAMPLE.TEST ")
@@ -111,7 +111,7 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 	}
 	checkRecordCount := func(want int) []invocationLogEntry {
 		t.Helper()
-		data := readInvocationFixtureFile(t, path)
+		data := historyFixturePayloads(t, history, invocationsHistory, historyID)
 		dec := json.NewDecoder(bytes.NewReader(data))
 		records := make([]invocationLogEntry, 0, want)
 		for dec.More() {
@@ -180,7 +180,7 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 		asserted.Email != "" || asserted.Interface != invocationREST || len(asserted.Files) != 0 {
 		t.Fatalf("wrong application key history: %+v", asserted)
 	}
-	contents := readInvocationFixtureFile(t, path)
+	contents := historyFixturePayloads(t, history, invocationsHistory, historyID)
 	for _, omitted := range []string{
 		"local-test-companion", "wire-only-companion", strings.TrimPrefix(key, "Bearer "), "private-role", "never-history-file-contents",
 		base64.StdEncoding.EncodeToString(files[0].Data), "never-history-result", "never-history-session",
@@ -274,20 +274,8 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 	}
 	fixture.source.update(t, true)
 	waitEligible(true)
-	dir, err := stateOf(t, fixture.backend).invocationLog.openRoot(fixture.namespace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
-	file, err := openInvocationLogFile(dir, invocationLogFilename(fixture.namespace), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := acquireInvocationLogLock(file); err != nil {
-		t.Fatal(err)
-	}
-	defer releaseInvocationLogLock(file)
+	release := holdHistoryWriter(t, history.db)
+	defer release()
 	sqlExec(t, fixture.db, "UPDATE cloud_applications SET requests_enabled=false WHERE namespace=$1", fixture.namespace)
 	beforeWarnings := invocationWarningsSnapshot(&warnings)
 	restInvoke(rest, "disabled-rest", ordinary).want(t, 503, "requests_disabled")
@@ -308,7 +296,7 @@ func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 	}
 	var entry struct{ Msg, Namespace, Error string }
 	if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(after, beforeWarnings))), &entry); err != nil ||
-		entry.Msg != "Could not append application invocation log" || entry.Namespace != fixture.namespace || entry.Error == "" {
+		entry.Msg != "Could not append application invocation history" || entry.Namespace != fixture.namespace || entry.Error == "" {
 		t.Fatalf("append warning did not identify namespace and failure: %+v, %v", entry, err)
 	}
 	attemptRead := historyREST(t, fixture, key, nil)
@@ -333,11 +321,12 @@ func historyREST(t *testing.T, fixture reviewedPackFixture, bearer string, curso
 func TestPostgresInvocationHistoryPagingIntegration(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
 	var clock atomic.Int64
-	clock.Store(at.Add(invocationRetention - time.Nanosecond).UnixNano())
+	clock.Store(at.Add(historyRetention - time.Nanosecond).UnixNano())
 	fixture := startReviewedPackFixtureWithStartup(t, "invoke_history_paging", func() string { return "[]" }, nil,
 		StartupDependencies{invocationClock: func() time.Time { return time.Unix(0, clock.Load()).UTC() }},
 		slog.New(slog.DiscardHandler))
 	state := stateOf(t, fixture.backend)
+	app := historyFixtureApplication(t, fixture.ctx, fixture.db, fixture.namespace)
 	const managerEmail, callerEmail = "history-manager@example.test", "history-caller@example.test"
 	for email, role := range map[string]ApplicationRole{managerEmail: ManagerRole, callerEmail: CallerRole} {
 		membershipCall(t, fixture.ctx, fixture.base, fixture.namespace, fixture.owner, http.MethodPut, "/members", memberBody(email, role)).want(t, 204)
@@ -347,7 +336,7 @@ func TestPostgresInvocationHistoryPagingIntegration(t *testing.T) {
 	callerMCP := cloudMCPSession(t, fixture.base, invokeMCPFixtureBearer(t, fixture, callerEmail))
 	add := func(skill string) {
 		t.Helper()
-		if err := state.invocationLog.appendEntry(fixture.namespace, fixtureInvocationEntry(at, skill)); err != nil {
+		if err := state.history.recordInvocation(fixture.ctx, app.historyID, fixtureInvocationEntry(at, skill)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -360,7 +349,7 @@ func TestPostgresInvocationHistoryPagingIntegration(t *testing.T) {
 	}
 	tool := func(session *mcptest.Session, cursor *string, expectedError string) invocationHistoryPage {
 		t.Helper()
-		result, err := session.CallResult(fixture.ctx, "list_invocations", cloudInvocationHistoryInput{cloudApplicationInput{fixture.namespace}, cursor})
+		result, err := session.CallResult(fixture.ctx, "list_invocations", cloudInvocationHistoryInput{cloudApplicationInput{fixture.namespace}, invocationSearch{historySearch: historySearch{Cursor: cursor}}})
 		if err != nil || result.IsError != (expectedError != "") || !strings.Contains(result.Text, expectedError) {
 			t.Fatalf("list_invocations result error=%v text=%q transport=%v", result.IsError, result.Text, err)
 		}
@@ -380,7 +369,7 @@ func TestPostgresInvocationHistoryPagingIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared, err := state.ApplicationInvocationHistory(context.Background(), principal, fixture.namespace, inputValue[*string](nil))
+	shared, err := state.ApplicationInvocationHistory(context.Background(), principal, fixture.namespace, inputValue(invocationSearch{}))
 	if err != nil || !reflect.DeepEqual(restPage, shared) {
 		t.Fatalf("shared history disagrees with HTTP: %v", err)
 	}
@@ -400,24 +389,25 @@ func TestPostgresInvocationHistoryPagingIntegration(t *testing.T) {
 	}
 	historyREST(t, fixture, callerREST, restPage.NextCursor).want(t, 403)
 	tool(callerMCP, restPage.NextCursor, "permission")
-	if err := state.operationsLog.appendEntry(fixture.namespace, operationLogEntry{Actor: testissuer.OwnerEmail, At: at.Add(-time.Hour), Action: "old_fixture"}); err != nil {
+	if err := state.history.recordOperation(fixture.ctx, app.historyID, operationLogEntry{Actor: testissuer.OwnerEmail, At: at.Add(-time.Hour), Action: "old_fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	clock.Store(at.Add(invocationRetention).UnixNano())
-	file := filepath.Join(state.invocationLog.root, invocationLogFilename(fixture.namespace))
-	before := readInvocationFixtureFile(t, file)
+	clock.Store(at.Add(historyRetention).UnixNano())
+	before := historyFixturePayloads(t, state.history, invocationsHistory, app.historyID)
 	if page := decodeREST(restPage.NextCursor); len(page.Entries) != 0 || page.NextCursor != nil {
 		t.Fatal("entries did not expire exactly at 30 days")
 	}
 	if page := tool(managerMCP, nil, ""); len(page.Entries) != 0 || page.NextCursor != nil {
 		t.Fatal("MCP did not honor the same expiry")
 	}
-	if !bytes.Equal(before, readInvocationFixtureFile(t, file)) {
+	if !bytes.Equal(before, historyFixturePayloads(t, state.history, invocationsHistory, app.historyID)) {
 		t.Fatal("logical expiry physically changed history")
 	}
 	operationLog := readOperationsLog(t, fixture.ctx, fixture.base, fixture.namespace, managerREST)
-	if operationLog[len(operationLog)-1].Action != "old_fixture" {
-		t.Fatal("invocation expiry filtered independent operations history")
+	for _, entry := range operationLog {
+		if entry.Action == "old_fixture" {
+			t.Fatal("expired operations entry remained visible")
+		}
 	}
 	membershipCall(t, fixture.ctx, fixture.base, fixture.namespace, fixture.owner, http.MethodPut, "/members", memberBody(managerEmail, CallerRole)).want(t, 204)
 	historyREST(t, fixture, managerREST, restPage.NextCursor).want(t, 403)

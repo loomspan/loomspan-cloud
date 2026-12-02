@@ -23,6 +23,7 @@ const (
 
 type Application struct {
 	Namespace                   string
+	historyID                   string
 	OwnerID                     int64
 	Slug                        string
 	CreatedAt                   time.Time
@@ -86,15 +87,15 @@ type applicationStore interface {
 	findAccessible(context.Context, string, string, bool) (applicationAccess, error)
 	discover(context.Context, string) ([]applicationDiscovery, error)
 	listMembers(context.Context, string) ([]applicationMember, error)
-	changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error)
+	changeMember(context.Context, Application, string, *ApplicationRole) (membershipChange, error)
 	listSkillRoles(context.Context, string) ([]string, error)
 	listSkillRoleGrants(context.Context, string, string) ([]string, error)
-	changeSkillRole(context.Context, string, string, bool) (skillRoleChange, error)
-	changeSkillRoleGrant(context.Context, string, skillRoleGrant, bool) (bool, error)
+	changeSkillRole(context.Context, Application, string, bool) (skillRoleChange, error)
+	changeSkillRoleGrant(context.Context, Application, skillRoleGrant, bool) (bool, error)
 	listIntegrations(context.Context, string) ([]applicationIntegration, error)
-	createIntegration(context.Context, string, applicationIntegration) error
-	issueIntegrationKey(context.Context, string, string, string, [sha256.Size]byte) (integrationKey, error)
-	revokeIntegrationKey(context.Context, string, string, string) error
+	createIntegration(context.Context, Application, applicationIntegration) error
+	issueIntegrationKey(context.Context, Application, string, string, [sha256.Size]byte) (integrationKey, error)
+	revokeIntegrationKey(context.Context, Application, string, string) error
 	admitIntegration(context.Context, string, [sha256.Size]byte) (admittedIntegration, error)
 }
 
@@ -102,7 +103,7 @@ type applicationStore interface {
 type ApplicationOperations struct {
 	store        applicationStore
 	publicOrigin string
-	log          *operationsLog
+	log          *applicationHistory
 }
 
 func (operations *ApplicationOperations) CreateApplication(ctx context.Context, caller cloudauth.Caller, slug string) (Application, bool, error) {
@@ -151,7 +152,7 @@ type postgresApplicationStore struct{ db *sql.DB }
 
 const applicationColumns = `a.namespace, a.owner_id, a.slug, a.created_at, a.lifecycle_state,
 	a.requests_enabled, a.current_publication_request_id, a.current_staged_revision, a.execution_views_enabled, a.trace_persistence,
-	a.mission_timeout_override_ns`
+	a.mission_timeout_override_ns, a.history_id::text`
 
 const accessibleApplicationRole = "CASE WHEN o.email = $2 THEN 'Owner' ELSE m.role END"
 const accessibleApplicationJoin = ` FROM cloud_applications AS a JOIN cloud_owners AS o ON a.owner_id = o.id
@@ -246,6 +247,6 @@ func scanApplication(row *sql.Row, extra ...any) (Application, error) {
 	var app Application
 	fields := []any{&app.Namespace, &app.OwnerID, &app.Slug, &app.CreatedAt, &app.State,
 		&app.RequestsEnabled, &app.CurrentPublicationRequestID, &app.CurrentStagedRevision, &app.ExecutionViewsEnabled, &app.TracePersistence,
-		&app.MissionTimeoutOverride}
+		&app.MissionTimeoutOverride, &app.historyID}
 	return app, row.Scan(append(fields, extra...)...)
 }

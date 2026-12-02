@@ -1,15 +1,17 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { CloudDisconnected } from "./applicationApi";
+import { ApplicationProblem, CloudDisconnected } from "./applicationApi";
 
-type ReadResult<T> = { data: T; error?: never } | { data?: never; error: unknown };
+type ReadResult<T> = { data: T; error?: never } | { data?: T; error: unknown };
 
 export function useApplicationResource<T>(
   scope: string, refresh: number, enabled: boolean,
-  load: (signal: AbortSignal) => Promise<T>, reportLost: () => void, interval?: number,
+  load: (signal: AbortSignal) => Promise<T>, reportLost: () => void, interval?: number, retainOnUnavailable = false,
 ) {
   const [read, setRead] = useState<{ scope: string; refresh: number; result: ReadResult<T> }>();
   const readResource = useEffectEvent(load);
   const disconnect = useEffectEvent(reportLost);
+  const keepLastSuccess = useEffectEvent((error: unknown) =>
+    retainOnUnavailable && error instanceof ApplicationProblem && error.status !== undefined && error.status >= 500);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -22,7 +24,12 @@ export function useApplicationResource<T>(
       } catch (error) {
         if (!signal.aborted) {
           if (error instanceof CloudDisconnected) disconnect();
-          else setRead({ scope, refresh, result: { error } });
+          else {
+            const retain = keepLastSuccess(error);
+            setRead((prior) => ({
+              scope, refresh, result: { error, data: retain && prior?.scope === scope ? prior.result.data : undefined },
+            }));
+          }
         }
       } finally {
         if (!signal.aborted && interval !== undefined) timer = window.setTimeout(() => void run(), interval);

@@ -255,7 +255,7 @@ func (recovery *publicationRecovery) reserve(namespace string, target EngineTarg
 		return false, nil, err
 	}
 	defer tx.Rollback()
-	if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
+	if err := lockPublicationApplication(ctx, tx, selected.intent); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = nil
 		}

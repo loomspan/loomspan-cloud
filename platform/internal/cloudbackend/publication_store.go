@@ -74,10 +74,11 @@ type publishSelection struct {
 func (selection publicationSelection) Error() string { return selection.Message }
 
 type publicationIntent struct {
-	key      revisionKey
-	digest   [sha256.Size]byte
-	receipt  publicationReceipt
-	settings applicationclient.RuntimeSettings
+	key       revisionKey
+	historyID string
+	digest    [sha256.Size]byte
+	receipt   publicationReceipt
+	settings  applicationclient.RuntimeSettings
 }
 
 type publicationOutcome struct {
@@ -89,8 +90,8 @@ type publicationOutcome struct {
 
 type publicationStore interface {
 	activeRequest(context.Context, string) error
-	accept(context.Context, context.Context, string, string, publishSelection) (publicationIntent, error)
-	acceptRestart(context.Context, context.Context, string, string) (publicationIntent, error)
+	accept(context.Context, context.Context, Application, string, publishSelection) (publicationIntent, error)
+	acceptRestart(context.Context, context.Context, Application, string) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
 	recordDispatch(context.Context, publicationIntent) error
@@ -101,7 +102,7 @@ type postgresPublicationStore struct {
 	db             *sql.DB
 	packs          packStore
 	missionTimeout cloudconfig.MissionTimeoutPolicy
-	log            *operationsLog
+	log            *applicationHistory
 }
 
 // ConfirmedPublication ties the current version to its original staged pack.
@@ -163,16 +164,16 @@ func checkPublicationSlot(ctx context.Context, query stagingQuery, namespace str
 	}
 }
 
-func (store postgresPublicationStore) accept(ctx, process context.Context, namespace, actor string, selection publishSelection) (publicationIntent, error) {
-	return store.acceptOperation(ctx, process, namespace, actor, publicationOperationPublish, selection)
+func (store postgresPublicationStore) accept(ctx, process context.Context, app Application, actor string, selection publishSelection) (publicationIntent, error) {
+	return store.acceptOperation(ctx, process, app, actor, publicationOperationPublish, selection)
 }
 
-func (store postgresPublicationStore) acceptRestart(ctx, process context.Context, namespace, actor string) (publicationIntent, error) {
-	return store.acceptOperation(ctx, process, namespace, actor, publicationOperationRestart, publishSelection{})
+func (store postgresPublicationStore) acceptRestart(ctx, process context.Context, app Application, actor string) (publicationIntent, error) {
+	return store.acceptOperation(ctx, process, app, actor, publicationOperationRestart, publishSelection{})
 }
 
-func (store postgresPublicationStore) acceptOperation(ctx, process context.Context, namespace, actor, operation string, selectionInput publishSelection) (publicationIntent, error) {
-	intent, err := store.admit(ctx, process, namespace, actor, operation, selectionInput)
+func (store postgresPublicationStore) acceptOperation(ctx, process context.Context, app Application, actor, operation string, selectionInput publishSelection) (publicationIntent, error) {
+	intent, err := store.admit(ctx, process, app, actor, operation, selectionInput)
 	if err == nil {
 		return intent, err
 	}
@@ -184,7 +185,7 @@ func (store postgresPublicationStore) acceptOperation(ctx, process context.Conte
 	return publicationIntent{}, fmt.Errorf("%w: %w", errPublicationUnavailable, err)
 }
 
-func (store postgresPublicationStore) admit(ctx, process context.Context, namespace, actor, operation string, selection publishSelection) (publicationIntent, error) {
+func (store postgresPublicationStore) admit(ctx, process context.Context, admitted Application, actor, operation string, selection publishSelection) (publicationIntent, error) {
 	attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	tx, err := store.db.BeginTx(attempt, nil)
@@ -192,7 +193,8 @@ func (store postgresPublicationStore) admit(ctx, process context.Context, namesp
 		return publicationIntent{}, err
 	}
 	defer tx.Rollback()
-	app, err := lockApplication(attempt, tx, namespace)
+	namespace := admitted.Namespace
+	app, err := lockAdmittedApplication(attempt, tx, admitted)
 	if err != nil {
 		return publicationIntent{}, err
 	}
@@ -224,7 +226,7 @@ func (store postgresPublicationStore) admit(ctx, process context.Context, namesp
 		pack.Version = rand.Text()
 	}
 	intent := publicationIntent{
-		key: revisionKey{namespace, pack.RevisionID}, digest: pack.Digest, settings: effectivePublicationSettings(app, store.missionTimeout),
+		key: revisionKey{namespace, pack.RevisionID}, historyID: app.historyID, digest: pack.Digest, settings: effectivePublicationSettings(app, store.missionTimeout),
 		receipt: publicationReceipt{RequestID: rand.Text(), Operation: operation, TargetVersion: pack.Version, Status: publicationPending},
 	}
 	var acceptedAt time.Time
@@ -243,7 +245,7 @@ func (store postgresPublicationStore) admit(ctx, process context.Context, namesp
 			return publicationIntent{}, errors.Join(err, resolveErr)
 		}
 	}
-	store.log.append(namespace, operationLogEntry{Actor: actor, At: acceptedAt, Action: intent.receipt.Operation,
+	store.log.appendOperation(ctx, app, operationLogEntry{Actor: actor, At: acceptedAt, Action: intent.receipt.Operation,
 		RequestID: intent.receipt.RequestID, TargetVersion: intent.receipt.TargetVersion, Event: "accepted"})
 	return intent, nil
 }
@@ -315,9 +317,13 @@ func (store postgresPublicationStore) resolveAdmission(ctx context.Context, inte
 	return ctx.Err()
 }
 
-func lockPublicationApplication(ctx context.Context, tx *sql.Tx, namespace string) error {
-	var locked string
-	return tx.QueryRowContext(ctx, "SELECT namespace FROM cloud_applications WHERE namespace = $1 FOR UPDATE", namespace).Scan(&locked)
+func lockPublicationApplication(ctx context.Context, tx *sql.Tx, intent publicationIntent) error {
+	var historyID string
+	err := tx.QueryRowContext(ctx, "SELECT history_id::text FROM cloud_applications WHERE namespace = $1 FOR UPDATE", intent.key.namespace).Scan(&historyID)
+	if err == nil && historyID != intent.historyID {
+		return sql.ErrNoRows
+	}
+	return err
 }
 
 func (store postgresPublicationStore) resolveAdmissionOnce(ctx context.Context, intent publicationIntent) error {
@@ -326,7 +332,7 @@ func (store postgresPublicationStore) resolveAdmissionOnce(ctx context.Context, 
 		return err
 	}
 	defer tx.Rollback()
-	if err := lockPublicationApplication(ctx, tx, intent.key.namespace); err != nil {
+	if err := lockPublicationApplication(ctx, tx, intent); err != nil {
 		return err
 	}
 	_, err = readPublicationReceipt(ctx, tx, intent.key.namespace, intent.receipt.RequestID)
@@ -415,7 +421,7 @@ func (store postgresPublicationStore) record(ctx context.Context, intent publica
 	}
 	defer tx.Rollback()
 	namespace, id := intent.key.namespace, intent.receipt.RequestID
-	if err := lockPublicationApplication(ctx, tx, namespace); err != nil {
+	if err := lockPublicationApplication(ctx, tx, intent); err != nil {
 		return publicationReceipt{}, err
 	}
 	var confirmation any
@@ -456,7 +462,7 @@ func (store postgresPublicationStore) record(ctx context.Context, intent publica
 		if receipt.ConfirmedAt != nil {
 			at = *receipt.ConfirmedAt
 		}
-		store.log.append(namespace, operationLogEntry{Actor: actor, At: at, Action: receipt.Operation,
+		store.log.appendOperation(ctx, Application{Namespace: namespace, historyID: intent.historyID}, operationLogEntry{Actor: actor, At: at, Action: receipt.Operation,
 			RequestID: id, TargetVersion: receipt.TargetVersion, Event: "outcome", Status: receipt.Status})
 	}
 	return receipt, nil

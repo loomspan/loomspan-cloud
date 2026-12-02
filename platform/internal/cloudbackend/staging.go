@@ -48,7 +48,7 @@ type stagingStore interface {
 type postgresStagingStore struct {
 	db    *sql.DB
 	packs packStore
-	log   *operationsLog
+	log   *applicationHistory
 }
 
 type revisionKey struct {
@@ -72,6 +72,14 @@ func lockApplication(ctx context.Context, tx *sql.Tx, namespace string) (Applica
 	default:
 		return app, nil
 	}
+}
+
+func lockAdmittedApplication(ctx context.Context, tx *sql.Tx, admitted Application) (Application, error) {
+	app, err := lockApplication(ctx, tx, admitted.Namespace)
+	if err == nil && admitted.historyID != "" && app.historyID != admitted.historyID {
+		return Application{}, ErrApplicationNotFound
+	}
+	return app, err
 }
 
 func lookupStagedRevision(ctx context.Context, query stagingQuery, key revisionKey) (stagedRevision, error) {
@@ -122,7 +130,7 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: begin: %w", errStageUnavailable, err)
 	}
 	defer tx.Rollback()
-	app, err := lockApplication(ctx, tx, authorized.Namespace)
+	app, err := lockAdmittedApplication(ctx, tx, authorized)
 	if err != nil && !errors.Is(err, ErrApplicationNotFound) && !errors.Is(err, errApplicationDeleting) {
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: %w", errStageUnavailable, err)
 	}
@@ -163,7 +171,7 @@ func (store postgresStagingStore) accept(ctx context.Context, authorized Applica
 		return stagedRevision{}, Application{}, fmt.Errorf("%w: commit: %w", errStageUnavailable, err)
 	}
 	if newRevision {
-		store.log.append(revision.Namespace, operationLogEntry{
+		store.log.appendOperation(ctx, app, operationLogEntry{
 			Actor: revision.Actor, At: revision.StagedAt, Action: "push", StagedRevisionID: revision.ID,
 		})
 	}

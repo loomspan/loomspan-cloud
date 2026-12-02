@@ -47,22 +47,19 @@ func (store postgresPublicationStore) classifyInterrupted(ctx context.Context) e
 			ELSE convert_to($1,'UTF8') END
 		WHERE status = 'pending'
 		RETURNING namespace, request_id, actor, operation, target_version, status, acceptance_order)
-		SELECT namespace, request_id, actor, operation, target_version, status FROM classified ORDER BY acceptance_order`,
+		SELECT c.namespace, a.history_id::text, c.request_id, c.actor, c.operation, c.target_version, c.status
+		FROM classified c JOIN cloud_applications a ON a.namespace = c.namespace ORDER BY c.acceptance_order`,
 		"Cloud stopped after possible dispatch. The publication may have been applied.")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type outcomeEvent struct {
-		namespace string
-		entry     operationLogEntry
-	}
-	var events []outcomeEvent
+	var events []operationHistoryEvent
 	at := time.Now()
 	for rows.Next() {
-		event := outcomeEvent{entry: operationLogEntry{Event: "outcome", At: at}}
+		event := operationHistoryEvent{entry: operationLogEntry{Event: "outcome", At: at}}
 		entry := &event.entry
-		if err := rows.Scan(&event.namespace, &entry.RequestID, &entry.Actor, &entry.Action, &entry.TargetVersion, &entry.Status); err != nil {
+		if err := rows.Scan(&event.app.Namespace, &event.app.historyID, &entry.RequestID, &entry.Actor, &entry.Action, &entry.TargetVersion, &entry.Status); err != nil {
 			return err
 		}
 		events = append(events, event)
@@ -76,9 +73,7 @@ func (store postgresPublicationStore) classifyInterrupted(ctx context.Context) e
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, event := range events {
-		store.log.append(event.namespace, event.entry)
-	}
+	store.log.appendOperations(ctx, events)
 	return nil
 }
 
@@ -95,11 +90,11 @@ func (store postgresPublicationStore) restoreSelection(ctx context.Context, quer
 	app := Application{Namespace: namespace}
 	intent := &selected.intent
 	err := query.QueryRowContext(ctx, `SELECT p.request_id, p.target_version, p.revision_id, p.digest,
-		a.trace_persistence, a.mission_timeout_override_ns,
+		a.trace_persistence, a.mission_timeout_override_ns, a.history_id::text,
 		(SELECT acceptance_order FROM cloud_publication_requests WHERE namespace = a.namespace ORDER BY acceptance_order DESC LIMIT 1)`+
 		confirmedPublicationOrigin+` AND a.lifecycle_state = 'Active'`, namespace).
 		Scan(&selected.requestID, &intent.receipt.TargetVersion, &intent.key.id, &digest,
-			&app.TracePersistence, &override, &selected.order)
+			&app.TracePersistence, &override, &intent.historyID, &selected.order)
 	if err != nil {
 		return restoreSelection{}, err
 	}

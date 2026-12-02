@@ -55,7 +55,8 @@ func (operations *ApplicationOperations) ListIntegrations(ctx context.Context, c
 }
 
 func (operations *ApplicationOperations) CreateIntegration(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) (applicationIntegration, error) {
-	if _, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission); err != nil {
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
 		return applicationIntegration{}, err
 	}
 	name, err := read()
@@ -69,10 +70,10 @@ func (operations *ApplicationOperations) CreateIntegration(ctx context.Context, 
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	integration := applicationIntegration{ID: rand.Text(), Name: name, Keys: []integrationKey{}}
-	if err := operations.store.createIntegration(ctx, namespace, integration); err != nil {
+	if err := operations.store.createIntegration(ctx, app, integration); err != nil {
 		return applicationIntegration{}, err
 	}
-	operations.log.append(namespace, operationLogEntry{
+	operations.log.appendOperation(ctx, app, operationLogEntry{
 		Actor: caller.Email(), At: time.Now().UTC(), Action: "integration_created",
 		IntegrationID: integration.ID, Name: integration.Name,
 	})
@@ -80,7 +81,8 @@ func (operations *ApplicationOperations) CreateIntegration(ctx context.Context, 
 }
 
 func (operations *ApplicationOperations) IssueIntegrationKey(ctx context.Context, caller cloudauth.Caller, namespace, integrationID string) (issuedIntegrationKey, error) {
-	if _, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission); err != nil {
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
 		return issuedIntegrationKey{}, err
 	}
 	var entropy [32]byte
@@ -89,11 +91,11 @@ func (operations *ApplicationOperations) IssueIntegrationKey(ctx context.Context
 	digest := sha256.Sum256([]byte(secret))
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	key, err := operations.store.issueIntegrationKey(ctx, namespace, integrationID, rand.Text(), digest)
+	key, err := operations.store.issueIntegrationKey(ctx, app, integrationID, rand.Text(), digest)
 	if err != nil {
 		return issuedIntegrationKey{}, err
 	}
-	operations.log.append(namespace, operationLogEntry{
+	operations.log.appendOperation(ctx, app, operationLogEntry{
 		Actor: caller.Email(), At: key.CreatedAt, Action: "integration_key_issued",
 		IntegrationID: integrationID, KeyID: key.ID,
 	})
@@ -101,15 +103,16 @@ func (operations *ApplicationOperations) IssueIntegrationKey(ctx context.Context
 }
 
 func (operations *ApplicationOperations) RevokeIntegrationKey(ctx context.Context, caller cloudauth.Caller, namespace, integrationID, keyID string) error {
-	if _, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission); err != nil {
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	if err := operations.store.revokeIntegrationKey(ctx, namespace, integrationID, keyID); err != nil {
+	if err := operations.store.revokeIntegrationKey(ctx, app, integrationID, keyID); err != nil {
 		return err
 	}
-	operations.log.append(namespace, operationLogEntry{
+	operations.log.appendOperation(ctx, app, operationLogEntry{
 		Actor: caller.Email(), At: time.Now().UTC(), Action: "integration_key_revoked",
 		IntegrationID: integrationID, KeyID: keyID,
 	})
@@ -175,13 +178,14 @@ func utcIntegrationTime(value *time.Time) *time.Time {
 	return &utc
 }
 
-func (store postgresApplicationStore) createIntegration(ctx context.Context, namespace string, integration applicationIntegration) error {
+func (store postgresApplicationStore) createIntegration(ctx context.Context, admitted Application, integration applicationIntegration) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	namespace := admitted.Namespace
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `
@@ -193,13 +197,14 @@ func (store postgresApplicationStore) createIntegration(ctx context.Context, nam
 	return tx.Commit()
 }
 
-func (store postgresApplicationStore) issueIntegrationKey(ctx context.Context, namespace, integrationID, keyID string, digest [sha256.Size]byte) (integrationKey, error) {
+func (store postgresApplicationStore) issueIntegrationKey(ctx context.Context, admitted Application, integrationID, keyID string, digest [sha256.Size]byte) (integrationKey, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return integrationKey{}, err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	namespace := admitted.Namespace
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return integrationKey{}, err
 	}
 	var exists bool
@@ -234,13 +239,14 @@ func (store postgresApplicationStore) issueIntegrationKey(ctx context.Context, n
 	return integrationKey{ID: keyID, CreatedAt: createdAt.UTC()}, nil
 }
 
-func (store postgresApplicationStore) revokeIntegrationKey(ctx context.Context, namespace, integrationID, keyID string) error {
+func (store postgresApplicationStore) revokeIntegrationKey(ctx context.Context, admitted Application, integrationID, keyID string) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	namespace := admitted.Namespace
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `

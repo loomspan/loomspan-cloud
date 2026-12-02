@@ -1,5 +1,7 @@
 # PR 2.2.11 — Read a best-effort application operations history
 
+> [PR 2.3.15](PR-2.3.15-search-application-history.md) changes operations storage, ordering, paging and retention. Managers now search 30 days of SQLite entries newest first. The event definitions and best-effort recording still apply.
+
 ## Outcome
 
 Managers can follow pushes, publication outcomes, request-setting changes and variable edits in an application-scoped log even after a ZIP is removed.

@@ -76,6 +76,129 @@ function readCount(requests: ReturnType<typeof mount>["requests"], url: string) 
   return requests.mock.calls.filter(([path, init]) => path === url && (!init?.method || init.method === "GET")).length;
 }
 
+test.each(["invocations", "operations"] as const)("searches %s and refreshes only the visible first page", async (tab) => {
+  const historyRoute = appPath("shared", tab === "invocations" ? "/invocation-history" : "/operations-log");
+  const filters = tab === "invocations" ? "?skill=invoice&interface=MCP" : "?action=publish&status=succeeded";
+  const pageOne = historyRoute + filters;
+  const pageTwo = pageOne + "&cursor=older";
+  const record = (label: string) => tab === "invocations" ? {
+    skill: label, at: confirmedAt, email: "caller@example.test", arguments: {}, files: [], interface: "MCP", routingDecision: "Engine selected",
+  } : { action: label, at: confirmedAt, actor: "actor@example.test", requestId: "operation", status: "succeeded" };
+  let response: "first" | "new" | "unavailable" | "denied" = "first";
+  const { requests } = mount("/applications/shared/history", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (url === pageOne) {
+      if (response === "unavailable") return Response.json({ message: "History temporarily unavailable." }, { status: 503 });
+      if (response === "denied") return Response.json({ message: "History access revoked." }, { status: 403 });
+      return Response.json({ entries: [record(response + "-record")], nextCursor: "older" });
+    }
+    if (url === pageTwo) return Response.json({ entries: [record("older-record")], nextCursor: null });
+    if (url === historyRoute || url === appPath("shared", "/invocation-history")) {
+      return Response.json({ entries: [], nextCursor: null });
+    }
+  });
+  expect(await screen.findByRole("link", { name: "History" })).toBeVisible();
+  if (tab === "operations") fireEvent.click(screen.getByRole("tab", { name: "Operations" }));
+  await screen.findByText("No matching history entries.");
+  if (tab === "invocations") {
+    fireEvent.change(screen.getByLabelText("Skill"), { target: { value: "invoice" } });
+    fireEvent.change(screen.getByLabelText("Interface"), { target: { value: "MCP" } });
+  } else {
+    fireEvent.change(screen.getByLabelText("Action"), { target: { value: "publish" } });
+    fireEvent.change(screen.getByLabelText("Outcome status"), { target: { value: "succeeded" } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  await screen.findByText("first-record");
+  const auto = screen.getByLabelText("Auto-refresh");
+  expect(auto).not.toBeChecked();
+  const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.useFakeTimers();
+  const advance = (time: number) => act(() => vi.advanceTimersByTimeAsync(time));
+  try {
+    await advance(5_000);
+    expect(readCount(requests, pageOne)).toBe(1);
+    fireEvent.click(auto);
+    response = "new";
+    await advance(4_999);
+    expect(screen.getByText("first-record")).toBeVisible();
+    await advance(1);
+    expect(screen.getByText("new-record")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await advance(0);
+    expect(screen.getByText("older-record")).toBeVisible();
+    await advance(5_000);
+    expect(readCount(requests, pageOne)).toBe(2);
+    expect(readCount(requests, pageTwo)).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await advance(0);
+    expect(screen.getByText("new-record")).toBeVisible();
+    expect(readCount(requests, pageOne)).toBe(3);
+    visibility.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await advance(5_000);
+    expect(readCount(requests, pageOne)).toBe(3);
+    visibility.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    response = "unavailable";
+    await advance(5_000);
+    expect(screen.getByRole("alert")).toHaveTextContent("Auto-refresh failed. History temporarily unavailable.");
+    expect(screen.getByText("new-record")).toBeVisible();
+    response = "denied";
+    await advance(5_000);
+    expect(screen.getByRole("alert")).toHaveTextContent("History access revoked.");
+    expect(screen.queryByText("new-record")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    const deniedReads = readCount(requests, pageOne);
+    await advance(5_000);
+    expect(readCount(requests, pageOne)).toBe(deniedReads);
+  } finally {
+    vi.useRealTimers();
+    visibility.mockRestore();
+  }
+});
+
+test("ignores a history response after switching applications and clears records on discovery downgrade", async () => {
+  let completeFirst: (response: Response) => void = () => {};
+  let firstSignal: AbortSignal | null | undefined;
+  let role = "Owner";
+  let discoveryUnavailable = false;
+  const entry = (skill: string) => ({ skill, at: confirmedAt, email: "owner@example.test", arguments: {}, files: [] });
+  vi.useFakeTimers();
+  try {
+    const { router } = mount("/applications/first/history", (url, init) => {
+      if (url === "/api/cloud/v1/applications") {
+        return discoveryUnavailable
+          ? Response.json({ message: "Applications temporarily unavailable." }, { status: 503 })
+          : Response.json({ applications: [app("first", "Manager"), app("second", role)] });
+      }
+      if (url === appPath("first", "/invocation-history")) {
+        firstSignal = init?.signal;
+        return new Promise((resolve) => { completeFirst = resolve; });
+      }
+      if (url === appPath("second", "/invocation-history")) return Response.json({ entries: [entry("second-result")], nextCursor: null });
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(firstSignal).toBeDefined();
+    await act(() => router.navigate("/applications/second/history"));
+    expect(screen.getByText("second-result")).toBeVisible();
+    expect(firstSignal?.aborted).toBe(true);
+    await act(async () => completeFirst(Response.json({ entries: [entry("old-result")], nextCursor: "old" })));
+    expect(screen.queryByText("old-result")).not.toBeInTheDocument();
+    discoveryUnavailable = true;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("second-result")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("Applications temporarily unavailable.");
+    discoveryUnavailable = false;
+    role = "Caller";
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("Manager access is required to view application history.")).toBeVisible();
+    expect(screen.queryByText("second-result")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "History" })).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("preserves signed-out direct link through verified sign-in and isolates consent", async () => {
   const { router, requests } = mount("/applications/shared/documentation", (url) => {
     if (url === profile.issuer + "/otp") return Response.json({});

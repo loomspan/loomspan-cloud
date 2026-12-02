@@ -61,7 +61,7 @@ func (immutableStageApplication) listMembers(context.Context, string) ([]applica
 	return nil, sql.ErrNoRows
 }
 
-func (immutableStageApplication) changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error) {
+func (immutableStageApplication) changeMember(context.Context, Application, string, *ApplicationRole) (membershipChange, error) {
 	return membershipChange{}, sql.ErrNoRows
 }
 

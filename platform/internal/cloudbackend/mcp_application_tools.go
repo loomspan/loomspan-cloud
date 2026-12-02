@@ -226,11 +226,7 @@ func (backend *Backend) addSettingsMCPTools(server *mcpadapter.CloudServer) {
 		func(ctx context.Context, call cloudMCPAdmission, input cloudRequestsEnabledInput) (any, error) {
 			return struct{}{}, call.state.SetApplicationRequests(ctx, call.caller, input.ApplicationID, inputValue(input.RequestsEnabled))
 		})
-	addCloudTool(server, mcpadapter.CloudTool{Name: "get_operations_log", Description: "Read application management history in append order.", ReadOnly: true},
-		func(ctx context.Context, call cloudMCPAdmission, input cloudApplicationInput) (any, error) {
-			entries, err := call.state.ApplicationOperationsLog(ctx, call.caller, input.ApplicationID)
-			return map[string]any{"entries": entries}, err
-		})
+	addOperationsHistoryMCPTool(server)
 }
 
 func mcpTextInput[T any](ctx context.Context, value T) operationInput[T] {

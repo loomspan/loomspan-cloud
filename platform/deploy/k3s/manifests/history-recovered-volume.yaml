@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: loomspan-recovered-history
+spec:
+  capacity:
+    storage: __CAPACITY__
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: loomspan-encrypted-history-rwo
+  claimRef:
+    name: loomspan-history
+    namespace: loomspan-management
+  csi:
+    driver: driver.longhorn.io
+    fsType: ext4
+    volumeHandle: __RECOVERED_VOLUME__
+    volumeAttributes:
+      encrypted: "true"
+    nodeStageSecretRef:
+      name: loomspan-volume-passphrase
+      namespace: loomspan-management
+    nodePublishSecretRef:
+      name: loomspan-volume-passphrase
+      namespace: loomspan-management
+    nodeExpandSecretRef:
+      name: loomspan-volume-passphrase
+      namespace: loomspan-management

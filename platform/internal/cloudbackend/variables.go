@@ -27,14 +27,14 @@ var (
 type variableSettingsStore interface {
 	configuredNames(context.Context, string) ([]string, error)
 	readValues(context.Context, string, []string) (map[string]string, error)
-	set(context.Context, string, string, string, string) error
-	remove(context.Context, string, string, string) error
+	set(context.Context, Application, string, string, string) error
+	remove(context.Context, Application, string, string) error
 }
 
 type postgresVariableStore struct {
 	db  *sql.DB
 	key cipher.AEAD
-	log *operationsLog
+	log *applicationHistory
 }
 
 func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher.AEAD, error) {
@@ -141,33 +141,35 @@ func (store postgresVariableStore) readValues(ctx context.Context, namespace str
 	return values, rows.Err()
 }
 
-func (store postgresVariableStore) set(ctx context.Context, namespace, actor, name, value string) error {
+func (store postgresVariableStore) set(ctx context.Context, app Application, actor, name, value string) error {
 	if publicationpack.VariableNameError(name) != "" {
 		return errInvalidVariableName
 	}
 	if publicationpack.BlankValue(value) {
 		return errInvalidVariableValue
 	}
-	sealed := store.key.Seal(nil, nil, []byte(value), variableContext(namespace, name))
-	return store.edit(ctx, namespace, actor, name, sealed)
+	sealed := store.key.Seal(nil, nil, []byte(value), variableContext(app.Namespace, name))
+	return store.edit(ctx, app, actor, name, sealed)
 }
 
-func (store postgresVariableStore) remove(ctx context.Context, namespace, actor, name string) error {
+func (store postgresVariableStore) remove(ctx context.Context, app Application, actor, name string) error {
 	if publicationpack.VariableNameError(name) != "" {
 		return errInvalidVariableName
 	}
-	return store.edit(ctx, namespace, actor, name, nil)
+	return store.edit(ctx, app, actor, name, nil)
 }
 
-func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, name string, sealed []byte) error {
+func (store postgresVariableStore) edit(ctx context.Context, admitted Application, actor, name string, sealed []byte) error {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	app, err := lockAdmittedApplication(ctx, tx, admitted)
+	if err != nil {
 		return err
 	}
+	namespace := app.Namespace
 	key := []byte(name)
 	action := "variable_set"
 	if sealed == nil {
@@ -201,6 +203,6 @@ func (store postgresVariableStore) edit(ctx context.Context, namespace, actor, n
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	store.log.append(namespace, operationLogEntry{Actor: actor, At: time.Now(), Action: action, Name: name})
+	store.log.appendOperation(ctx, app, operationLogEntry{Actor: actor, At: time.Now(), Action: action, Name: name})
 	return nil
 }

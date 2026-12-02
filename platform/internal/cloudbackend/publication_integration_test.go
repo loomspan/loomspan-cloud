@@ -116,7 +116,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		db := stateOf(t, backend).DB
 		packs := packStore{root}
 		store := postgresPublicationStore{db: db, packs: packs, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-		_, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
+		_, err := store.acceptRestart(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail)
 		var selection publicationSelection
 		if !errors.As(err, &selection) || selection.Code != "not_yet_published" {
 			t.Fatalf("Restart before first publication = %v", err)
@@ -164,7 +164,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		lastID := origin
 		for index := range 2 {
-			restart, err := store.acceptRestart(ctx, ctx, namespace, testissuer.OwnerEmail)
+			restart, err := store.acceptRestart(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail)
 			if err != nil || restart.receipt.RequestID == lastID || restart.receipt.RequestID == origin ||
 				restart.receipt.TargetVersion != version || restart.key.id != revision.ID || restart.digest != digest {
 				t.Fatalf("Restart %d intent = %+v, %v", index, restart, err)
@@ -312,7 +312,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if err != nil || receipt.Status != publicationSucceeded || receipt.ConfirmedAt == nil || !receipt.ConfirmedAt.Equal(firstConfirmation) {
 			t.Fatalf("upgraded origin = %+v, %v", receipt, err)
 		}
-		intent, err := store.acceptRestart(ctx, ctx, stageNamespace, testissuer.OwnerEmail)
+		intent, err := store.acceptRestart(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail)
 		if err != nil || intent.settings.ExecutionTrace.Persistence != "ALWAYS" || intent.digest != digest || intent.receipt.TargetVersion != version {
 			t.Fatalf("upgraded intent = %+v, %v", intent, err)
 		}
@@ -348,7 +348,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback()
-			if err := lockPublicationApplication(ctx, tx, stageNamespace); err != nil {
+			if _, err := lockApplication(ctx, tx, stageNamespace); err != nil {
 				t.Fatal(err)
 			}
 			// Simulate a candidate ZIP removal after the retention policy
@@ -368,7 +368,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			return !protected
 		}
 		first := stage("accepted before removal")
-		accepted, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: first.ID})
+		accepted, err := store.accept(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: first.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +389,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if !remove(second) {
 			t.Fatal("fixture did not remove the unprotected candidate")
 		}
-		_, err = store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
+		_, err = store.accept(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, publishSelection{
 			selectedRevisionID: second.ID, currentStagedRevisionID: shared.ID,
 		})
 		var selection publicationSelection
@@ -409,13 +409,13 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if remove(first) {
 			t.Fatal("retention removed the independently current staged ZIP after unknown")
 		}
-		_, err = store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{
+		_, err = store.accept(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, publishSelection{
 			selectedRevisionID: second.ID, currentStagedRevisionID: shared.ID,
 		})
 		if !errors.As(err, &selection) || !strings.Contains(selection.Message, "Re-upload") {
 			t.Fatalf("selected removed pack = %v", err)
 		}
-		successor, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: shared.ID})
+		successor, err := store.accept(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: shared.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -642,7 +642,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests WHERE status IN ('pending','outcome_unknown')", 0)
 		missingMount := postgresPublicationStore{db: db, packs: packStore{filepath.Join(root, "unmounted")}, missionTimeout: cloudconfig.DefaultMissionTimeoutPolicy()}
-		if _, err := missingMount.accept(ctx, ctx, namespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
+		if _, err := missingMount.accept(ctx, ctx, Application{Namespace: namespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: blankRevision.ID}); !errors.Is(err, errPublicationUnavailable) {
 			t.Fatalf("missing pack mount was not reported as storage unavailable: %v", err)
 		}
 		gate, err := db.BeginTx(ctx, nil)
@@ -720,7 +720,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			intent, err := store.accept(ctx, ctx, stageNamespace, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
+			intent, err := store.accept(ctx, ctx, Application{Namespace: stageNamespace}, testissuer.OwnerEmail, publishSelection{selectedRevisionID: revision.ID})
 			if err != nil {
 				t.Fatal(err)
 			}

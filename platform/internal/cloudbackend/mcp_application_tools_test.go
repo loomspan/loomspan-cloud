@@ -36,9 +36,10 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		"get_operation_request":        "applicationId requestId", "get_latest_operation": "applicationId", "get_application_status": "applicationId",
 		"list_variables": "applicationId", "set_variable": "applicationId name value", "remove_variable": "applicationId name",
 		"set_mission_timeout": "applicationId override", "set_trace_policy": "applicationId tracePersistencePolicy",
-		"set_requests_enabled": "applicationId requestsEnabled", "get_operations_log": "applicationId",
-		"invoke_skill": "applicationId skill arguments files?", "get_execution_views": "applicationId",
-		"list_invocations":    "applicationId cursor?",
+		"set_requests_enabled": "applicationId requestsEnabled",
+		"get_operations_log":   "applicationId from? to? cursor? actor? action? requestId? status?",
+		"invoke_skill":         "applicationId skill arguments files?", "get_execution_views": "applicationId",
+		"list_invocations":    "applicationId from? to? cursor? skill? caller? interface? routingDecision?",
 		"set_execution_views": "applicationId executionViewsEnabled",
 	}
 	if len(tools) != len(want) {

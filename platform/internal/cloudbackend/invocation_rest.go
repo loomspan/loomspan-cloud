@@ -17,7 +17,7 @@ func (backend *Backend) invokeApplication(writer http.ResponseWriter, request *h
 		writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
 		return
 	}
-	arrival := state.invocationLog.arrival(request.Context(), invocationREST)
+	arrival := state.history.arrival(request.Context(), invocationREST)
 	token, integration, err := classifyInvokeCredential(request.Header)
 	if err != nil {
 		writeApplicationError(writer, state.logger, err)

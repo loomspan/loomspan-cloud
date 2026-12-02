@@ -39,7 +39,7 @@ An authorized by-ID GET for an indeterminate Publish or Restart returns 200 with
 | `PUT /settings/trace-policy` | `{"tracePersistencePolicy":"ONERROR"}` | 204. Accept `NEVER`, `ONERROR` or `ALWAYS`. |
 | `PUT /settings/requests` | `{"requestsEnabled":false}` or `{"requestsEnabled":true}` | 204, including when the setting already matches. |
 | `GET /status` | No body | 200 with the application status fields below. |
-| `GET /operations-log` | No body | 200 with all `entries` in append order in one unpaged response, or an empty array. Each entry has `actor`, `at` and `action`. |
+| `GET /operations-log` | Optional search query parameters | Returns `{entries, nextCursor}` as specified in [Phase 3 history search](phase-3-api.md#documentation-invoke-and-invocation-history). Each entry has `actor`, `at` and `action`. |
 
 Status includes `applicationId`, `requestsEnabled` and `servingStatus`. The wire values are `requests_disabled`, `not_yet_published`, `temporarily_unavailable` and `serving`, using roadmap precedence. `latestOperation` has the same receipt-or-null shape as the latest lookup. `lastConfirmation` is null or `{operation, confirmedAt}`. `restoreFailure` is null or an object with the namespace's current restore diagnostic in `message`. [Application status](go-backend-roadmap.md#application-status)
 

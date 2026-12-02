@@ -10,19 +10,43 @@ import (
 
 type cloudInvocationHistoryInput struct {
 	cloudApplicationInput
-	Cursor *string `json:"cursor,omitempty"`
+	invocationSearch
+}
+
+type cloudOperationsHistoryInput struct {
+	cloudApplicationInput
+	operationsSearch
 }
 
 func addInvocationHistoryMCPTool(server *mcpadapter.CloudServer) {
-	schema := cloudInputSchema[cloudInvocationHistoryInput]()
-	schema.Properties["cursor"] = &jsonschema.Schema{Type: "string"}
 	addCloudTool(server, mcpadapter.CloudTool{
-		Name: "list_invocations", Description: "List recent invocations of the application.", ReadOnly: true, InputSchema: schema,
+		Name: "list_invocations", Description: "Search recent invocations of the application, newest first.", ReadOnly: true,
+		InputSchema: historyToolSchema[cloudInvocationHistoryInput]("skill", "caller", "interface", "routingDecision"),
 	}, func(ctx context.Context, call cloudMCPAdmission, input cloudInvocationHistoryInput) (any, error) {
-		page, err := call.state.ApplicationInvocationHistory(ctx, call.caller, input.ApplicationID, inputValue(input.Cursor))
-		if errors.Is(err, errInvocationHistoryUnavailable) {
-			return nil, mcpadapter.CloudToolError{Message: err.Error()}
-		}
-		return page, err
+		return historyToolResult(call.state.ApplicationInvocationHistory(ctx, call.caller, input.ApplicationID, mcpTextInput(ctx, input.invocationSearch)))
 	})
+}
+
+func addOperationsHistoryMCPTool(server *mcpadapter.CloudServer) {
+	addCloudTool(server, mcpadapter.CloudTool{
+		Name: "get_operations_log", Description: "Search recent application management history, newest first.", ReadOnly: true,
+		InputSchema: historyToolSchema[cloudOperationsHistoryInput]("actor", "action", "requestId", "status"),
+	}, func(ctx context.Context, call cloudMCPAdmission, input cloudOperationsHistoryInput) (any, error) {
+		return historyToolResult(call.state.ApplicationOperationsLog(ctx, call.caller, input.ApplicationID, mcpTextInput(ctx, input.operationsSearch)))
+	})
+}
+
+func historyToolSchema[Input any](filters ...string) *jsonschema.Schema {
+	schema := cloudInputSchema[Input]()
+	for _, key := range append([]string{"from", "to", "cursor"}, filters...) {
+		schema.Properties[key] = &jsonschema.Schema{Type: "string"}
+	}
+	return schema
+}
+
+func historyToolResult(page any, err error) (any, error) {
+	if errors.Is(err, errHistoryUnavailable) {
+		return nil, mcpadapter.CloudToolError{Message: err.Error()}
+	}
+	return page, err
 }

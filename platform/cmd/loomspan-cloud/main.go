@@ -32,6 +32,20 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && (os.Args[1] == "--initialize-history" || os.Args[1] == "--check-history") {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		operation := cloudbackend.CheckApplicationHistory
+		if os.Args[1] == "--initialize-history" {
+			operation = cloudbackend.InitializeApplicationHistory
+		}
+		err := operation(ctx, cloudconfig.ApplicationHistoryPath)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	deps, err := startupArguments(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -63,7 +77,7 @@ func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
 		return cloudbackend.StartupDependencies{}, nil
 	}
 	if len(args) != 3 || args[0] != "--expect-mission-timeout" {
-		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --expect-mission-timeout DEFAULT MAXIMUM]")
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --expect-mission-timeout DEFAULT MAXIMUM]")
 	}
 	defaultTimeout, defaultErr := time.ParseDuration(args[1])
 	maximum, maximumErr := time.ParseDuration(args[2])

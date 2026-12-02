@@ -19,15 +19,15 @@ func (unimplementedIntegrationStore) listIntegrations(context.Context, string) (
 	panic("unexpected integration listing")
 }
 
-func (unimplementedIntegrationStore) createIntegration(context.Context, string, applicationIntegration) error {
+func (unimplementedIntegrationStore) createIntegration(context.Context, Application, applicationIntegration) error {
 	panic("unexpected integration creation")
 }
 
-func (unimplementedIntegrationStore) issueIntegrationKey(context.Context, string, string, string, [sha256.Size]byte) (integrationKey, error) {
+func (unimplementedIntegrationStore) issueIntegrationKey(context.Context, Application, string, string, [sha256.Size]byte) (integrationKey, error) {
 	panic("unexpected integration key issuance")
 }
 
-func (unimplementedIntegrationStore) revokeIntegrationKey(context.Context, string, string, string) error {
+func (unimplementedIntegrationStore) revokeIntegrationKey(context.Context, Application, string, string) error {
 	panic("unexpected integration key revocation")
 }
 

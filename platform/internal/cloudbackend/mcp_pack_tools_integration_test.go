@@ -216,7 +216,7 @@ func TestCloudMCPPublicationBusyIntegration(t *testing.T) {
 	var observed atomic.Pointer[restartObservation]
 	fixture := startReviewedPackFixtureWithStartup(t, "mcp_publication_busy",
 		func() string { return restartObservationRows(observed.Load()) }, nil,
-		StartupDependencies{ApplicationLogRoot: t.TempDir()}, slog.New(slog.DiscardHandler))
+		StartupDependencies{ApplicationHistoryPath: newHistoryFixturePath(t, t.TempDir())}, slog.New(slog.DiscardHandler))
 	session := fixtureMCP(t, fixture, testissuer.OwnerEmail)
 	app := fixture.namespace
 	aData := stageArchive(t, app, "loomspan: {}\n", stageEntry{"asset", "A"})

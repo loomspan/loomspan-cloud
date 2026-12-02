@@ -73,9 +73,40 @@ export function applicationPath(applicationId: string, resource: string) {
   return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
 }
 
-export function browserApplicationPath(applicationId: string, page: "documentation" | "management") {
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history") {
   return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
 }
+
+export type InvocationRecord = {
+  at: string;
+  skill: string;
+  arguments: Record<string, unknown>;
+  files: { path: string; filename: string; contentType: string; byteCount: number }[];
+  routingDecision: string;
+  interface: string;
+  email?: string;
+  integrationId?: string;
+  endUserId?: string;
+};
+
+export type OperationRecord = {
+  at: string;
+  actor: string;
+  action: string;
+  requestId?: string;
+  event?: string;
+  status?: string;
+  stagedRevisionId?: string;
+  targetVersion?: string;
+  name?: string;
+  email?: string;
+  integrationId?: string;
+  keyId?: string;
+  previousRole?: ApplicationRole | null;
+  newRole?: ApplicationRole | null;
+};
+
+export type HistoryPage = { entries: (InvocationRecord | OperationRecord)[]; nextCursor: string | null };
 
 export function documentationPath(applicationId: string, discovered?: DiscoveredApplication) {
   const expected = applicationPath(applicationId, "openapi.json");

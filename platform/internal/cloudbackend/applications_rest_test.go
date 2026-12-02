@@ -63,7 +63,7 @@ func (*applicationSpy) listMembers(context.Context, string) ([]applicationMember
 	return nil, errors.New("unexpected member listing")
 }
 
-func (*applicationSpy) changeMember(context.Context, string, string, *ApplicationRole) (membershipChange, error) {
+func (*applicationSpy) changeMember(context.Context, Application, string, *ApplicationRole) (membershipChange, error) {
 	return membershipChange{}, errors.New("unexpected member edit")
 }
 
@@ -79,11 +79,11 @@ func (unimplementedSkillRoleStore) listSkillRoleGrants(context.Context, string, 
 	return nil, errUnexpectedSkillRoleOperation
 }
 
-func (unimplementedSkillRoleStore) changeSkillRole(context.Context, string, string, bool) (skillRoleChange, error) {
+func (unimplementedSkillRoleStore) changeSkillRole(context.Context, Application, string, bool) (skillRoleChange, error) {
 	return skillRoleChange{}, errUnexpectedSkillRoleOperation
 }
 
-func (unimplementedSkillRoleStore) changeSkillRoleGrant(context.Context, string, skillRoleGrant, bool) (bool, error) {
+func (unimplementedSkillRoleStore) changeSkillRoleGrant(context.Context, Application, skillRoleGrant, bool) (bool, error) {
 	return false, errUnexpectedSkillRoleOperation
 }
 

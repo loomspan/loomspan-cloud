@@ -61,7 +61,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	if state := backend.runtime.Swap(nil); state != nil {
 		state.staging.waitForShutdown()
 		state.publications.waitForShutdown()
-		closeErr = state.DB.Close()
+		closeErr = errors.Join(state.history.close(), state.DB.Close())
 	}
 	return errors.Join(serveErr, shutdownErr, closeErr)
 }

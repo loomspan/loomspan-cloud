@@ -313,7 +313,7 @@ func TestRestartREST(t *testing.T) {
 	}
 }
 
-func (store *publishRouteStore) acceptRestart(context.Context, context.Context, string, string) (publicationIntent, error) {
+func (store *publishRouteStore) acceptRestart(context.Context, context.Context, Application, string) (publicationIntent, error) {
 	store.calls++
 	if store.restartErr != nil {
 		return publicationIntent{}, store.restartErr
@@ -321,7 +321,7 @@ func (store *publishRouteStore) acceptRestart(context.Context, context.Context, 
 	return publicationIntent{}, publicationSelection{Code: "not_yet_published", Message: "Publish a pack first."}
 }
 
-func (store *publishRouteStore) accept(context.Context, context.Context, string, string, publishSelection) (publicationIntent, error) {
+func (store *publishRouteStore) accept(context.Context, context.Context, Application, string, publishSelection) (publicationIntent, error) {
 	store.calls++
 	return publicationIntent{}, publicationSelection{Code: "no_staged_revision", Message: "Stage a pack first."}
 }

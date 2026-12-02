@@ -37,7 +37,7 @@ func newCatalogApplicationFixture(t *testing.T, suffix string, invoke http.Handl
 	fixture := &catalogApplicationFixture{
 		ctx: ctx, pg: postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix),
 		deps: StartupDependencies{PublicOrigin: fixtureCloudOrigin, IssuerTransport: issuer.server.Client().Transport,
-			PackRoot: t.TempDir(), ApplicationLogRoot: t.TempDir()},
+			PackRoot: t.TempDir(), ApplicationHistoryPath: newHistoryFixturePath(t, t.TempDir())},
 		peer: newCatalogTestPeer(t, invoke), issuer: issuer, owner: issuer.bearer(t, testissuer.OwnerEmail),
 	}
 	fixture.launch(t)

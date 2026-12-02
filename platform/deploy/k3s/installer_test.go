@@ -31,6 +31,9 @@ const (
 	longhornNS     = "longhorn-system"
 	consoleSecret  = "loomspan-console-api-key"
 	variableSecret = "loomspan-variable-encryption-key"
+	historyClaim   = "loomspan-history"
+	historyClass   = "loomspan-encrypted-history-rwo"
+	historyHandle  = "history-fixture"
 )
 
 type document = map[string]any
@@ -167,6 +170,7 @@ func TestInstallerContract(t *testing.T) {
 		t.Fatalf("unexpected provisioning order: namespaces=%d Secret=%d storage=%d state=%d backend=%d", namespaces, secret, storage, state, backend)
 	}
 	before := test.fixture(t)
+	assertHistoryBootstrap(t, before, "--initialize-history", historyHandle)
 	test.run(t, "Reconcile", "")
 	after := test.fixture(t)
 	for key, previous := range before.Objects {
@@ -209,7 +213,7 @@ func TestInstallerApplicationVariableKey(t *testing.T) {
 	if claim := child(job["volumes"].([]any)[0].(map[string]any), "persistentVolumeClaim"); claim["claimName"] != "loomspan-data" {
 		t.Fatal("bootstrap must provision application directories on the shared volume")
 	}
-	if !strings.Contains(command, "for name in packs engine-traces manual-uploads application-logs; do") || strings.Contains(command, "catalogs") {
+	if !strings.Contains(command, "for name in packs engine-traces manual-uploads; do") || strings.Contains(command, "catalogs") {
 		t.Fatal("bootstrap provisions unexpected application directories")
 	}
 	for _, marker := range []string{"test ! -L", "chmod 0700", "install -m 0400 -o 0 -g 0", "ln -T", "cmp -s", "0:0:400:44"} {
@@ -344,6 +348,14 @@ func TestInstallerRejectsStorageDrift(t *testing.T) {
 			child(f.Objects["pvc/"+managementNS+"/loomspan-data"], "metadata")["uid"] = "replacement"
 		}, "incompatible"},
 		{"new PV identity", func(f *fixture) { child(f.Objects["pv//pvc-fixture"], "metadata")["uid"] = "replacement" }, "pvUID"},
+		{"missing history claim", func(f *fixture) { delete(f.Objects, "pvc/"+managementNS+"/"+historyClaim) }, "Missing pvc/loomspan-history"},
+		{"changed history PV", func(f *fixture) { child(f.Objects["pv//"+historyHandle], "metadata")["uid"] = "replacement" }, "historyPvUID"},
+		{"wrong history claim mode", func(f *fixture) {
+			child(f.Objects["pvc/"+managementNS+"/"+historyClaim], "spec")["accessModes"] = []string{"ReadWriteMany"}
+		}, "PVC/loomspan-history is incompatible"},
+		{"unencrypted history", func(f *fixture) {
+			child(f.Objects["volumes.longhorn.io/"+longhornNS+"/"+historyHandle], "spec")["encrypted"] = false
+		}, "Longhorn Volume/history-fixture is incompatible"},
 		{"unavailable Longhorn kind", func(f *fixture) { f.Forbid = "crd//volumes.longhorn.io" }, "Forbidden"},
 		{"unavailable storage", func(f *fixture) { f.Forbid = "secret/" + managementNS + "/loomspan-volume-passphrase" }, "Forbidden"},
 		{"unavailable state", func(f *fixture) { delete(f.Objects, "configmap/"+managementNS+"/loomspan-storage-state") }, "Missing configmap/loomspan-storage-state"},
@@ -382,6 +394,107 @@ func TestInstallerRejectsStorageDrift(t *testing.T) {
 				if action != "get" && !dryRun &&
 					!(mode == "Initialize" && action == "apply" && len(event.Documents) == 2 && event.Documents[0]["kind"] == "Namespace") {
 					t.Fatalf("command changed resources after storage drift: %v", event.Args)
+				}
+			}
+		})
+	}
+}
+
+func assertHistoryBootstrap(t *testing.T, installed fixture, operation, handle string) {
+	t.Helper()
+	job := installed.Objects["job/"+managementNS+"/loomspan-history-bootstrap"]
+	pod := child(child(child(job, "spec"), "template"), "spec")
+	container := pod["containers"].([]any)[0].(map[string]any)
+	if !equalStrings(container["args"], operation) ||
+		child(pod["volumes"].([]any)[0].(map[string]any), "persistentVolumeClaim")["claimName"] != historyClaim ||
+		child(pod, "securityContext")["runAsUser"] != float64(10001) ||
+		child(pod, "securityContext")["fsGroup"] != float64(10001) {
+		t.Fatal("history bootstrap must use its explicit operation and scoped volume")
+	}
+	bound := installed.Objects["pvc/"+managementNS+"/"+historyClaim]
+	if !equalStrings(child(bound, "spec")["accessModes"], "ReadWriteOnce") ||
+		child(bound, "spec")["storageClassName"] != historyClass {
+		t.Fatal("history claim must be a dedicated RWO claim")
+	}
+	state := child(installed.Objects["configmap/"+managementNS+"/loomspan-storage-state"], "data")
+	if state["historyVolumeHandle"] != handle || state["historyVolumeUID"] == "" ||
+		state["historyClaimUID"] == "" || state["historyPvUID"] == "" || state["historyStorageClassUID"] == "" ||
+		state["volumeHandle"] == handle {
+		t.Fatal("storage state must track distinct history and data bindings")
+	}
+}
+
+func TestInstallerHistoryRecovery(t *testing.T) {
+	for _, scenario := range []struct {
+		name, choice, failure, want string
+	}{
+		{name: "explicit empty", choice: "empty"},
+		{name: "verified backup", choice: "restored"},
+		{name: "missing choice", choice: "none", want: "exactly one"},
+		{name: "conflicting choices", choice: "both", want: "exactly one"},
+		{name: "failed check", choice: "restored", failure: "history-bootstrap", want: "--check-history did not finish"},
+		{name: "attached volume", choice: "restored", failure: "attached", want: "detached"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			test := setupInstaller(t)
+			fixture := test.fixture(t)
+			fixture.RecoveryKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			rwx := "volumes.longhorn.io/" + longhornNS + "/pvc-fixture"
+			fixture.Objects[rwx] = document{
+				"spec":   document{"encrypted": true, "accessMode": "rwx", "size": "10737418240"},
+				"status": document{"state": "detached"},
+			}
+			data := fixture.Devices["pvc/"+managementNS+"/loomspan-data"]
+			child(data, "spec")["volumeName"] = "loomspan-recovered-data"
+			fixture.Devices["pv//loomspan-recovered-data"] = fixture.Devices["pv//pvc-fixture"]
+			child(fixture.Devices["pv//loomspan-recovered-data"], "metadata")["name"] = "loomspan-recovered-data"
+			if scenario.choice == "restored" {
+				history := fixture.Devices["pvc/"+managementNS+"/"+historyClaim]
+				child(history, "spec")["volumeName"] = "loomspan-recovered-history"
+				fixture.Devices["pv//loomspan-recovered-history"] = fixture.Devices["pv//"+historyHandle]
+				child(fixture.Devices["pv//loomspan-recovered-history"], "metadata")["name"] = "loomspan-recovered-history"
+				state := "detached"
+				if scenario.failure == "attached" {
+					state = "attached"
+				}
+				fixture.Objects["volumes.longhorn.io/"+longhornNS+"/"+historyHandle] = document{
+					"spec":   document{"encrypted": true, "accessMode": "rwo", "size": "10737418240"},
+					"status": document{"state": state},
+				}
+			}
+			if scenario.failure == "history-bootstrap" {
+				fixture.Fail = scenario.failure
+			}
+			test.write(t, fixture)
+			test.run(t, "Recover", scenario.want, scenario.choice)
+			after := test.fixture(t)
+			if scenario.want == "" {
+				operation := "--initialize-history"
+				if scenario.choice == "restored" {
+					operation = "--check-history"
+					if child(after.Objects["pvc/"+managementNS+"/"+historyClaim], "spec")["volumeName"] != "loomspan-recovered-history" {
+						t.Fatal("recovery did not statically bind the restored history")
+					}
+				}
+				assertHistoryBootstrap(t, after, operation, historyHandle)
+				return
+			}
+			if after.Objects["deployment/"+managementNS+"/loomspan-cloud"] != nil {
+				t.Fatal("invalid history recovery rolled out the backend")
+			}
+			if scenario.choice == "none" || scenario.choice == "both" {
+				if _, err := os.Stat(filepath.Join(test.dir, "events.jsonl")); !os.IsNotExist(err) {
+					t.Fatal("invalid recovery options reached kubectl")
+				}
+				return
+			}
+			for _, event := range readEvents(t, test.dir) {
+				for _, obj := range event.Documents {
+					if child(obj, "metadata")["name"] == "loomspan-history-bootstrap" &&
+						strings.Contains(fmt.Sprint(obj), "--initialize-history") {
+						t.Fatal("invalid recovery attempted to start empty")
+					}
 				}
 			}
 		})
@@ -628,7 +741,7 @@ func assertBackendManifest(t *testing.T, obj document) {
 	}
 	wantScopes := map[string]string{
 		"/var/lib/loomspan/packs": "packs", "/var/lib/loomspan/engine-traces": "engine-traces",
-		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-logs": "application-logs",
+		"/var/lib/loomspan/manual-uploads": "manual-uploads", "/var/lib/loomspan/application-history": "",
 		"/etc/loomspan/config":   "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
 		"/etc/loomspan/console": "", "/etc/loomspan/variable-encryption": "",
@@ -640,6 +753,9 @@ func assertBackendManifest(t *testing.T, obj document) {
 		if want, ok := wantScopes[path]; !ok || want != subPath || (mount["readOnly"] == true) != strings.HasPrefix(path, "/etc/") {
 			t.Fatalf("unexpected mount scope %s", path)
 		}
+		if path == "/var/lib/loomspan/application-history" && mount["name"] != "history" {
+			t.Fatal("history does not use its dedicated volume")
+		}
 		delete(wantScopes, path)
 	}
 	if len(wantScopes) != 0 {
@@ -649,6 +765,10 @@ func assertBackendManifest(t *testing.T, obj document) {
 		volume := value.(map[string]any)
 		secret := child(volume, "secret")
 		switch volume["name"] {
+		case "history":
+			if child(volume, "persistentVolumeClaim")["claimName"] != historyClaim {
+				t.Fatal("backend has the wrong history claim")
+			}
 		case "engine-tls":
 			if secret["secretName"] != "loomspan-management-client-tls" || secret["optional"] != false || len(secret["items"].([]any)) != 3 {
 				t.Fatal("required engine mTLS mount changed")
@@ -772,7 +892,7 @@ func setupInstaller(t *testing.T) installerFixture {
 	return test
 }
 
-func (test installerFixture) run(t *testing.T, mode, wantError string) {
+func (test installerFixture) run(t *testing.T, mode, wantError string, historyRecovery ...string) {
 	t.Helper()
 	common := []string{
 		"-Context", fakeContext, "-Mode", mode, "-Hostname", "CLOUD.fixture.invalid", "-Image", "example.invalid/loomspan:fixture",
@@ -782,7 +902,7 @@ func (test installerFixture) run(t *testing.T, mode, wantError string) {
 	script := test.installer
 	if mode == "Initialize" || mode == "Recover" {
 		script = filepath.Join(test.dir, "initialize.ps1")
-		body := `param([string]$Installer, [string]$InitialConfig, [string]$Mode)
+		body := `param([string]$Installer, [string]$InitialConfig, [string]$Mode, [string]$HistoryRecovery)
 $ErrorActionPreference = 'Stop'
 function global:Read-Host {
     param([string]$Prompt, [switch]$AsSecureString)
@@ -790,12 +910,20 @@ function global:Read-Host {
     ConvertTo-SecureString 'synthetic fixture passphrase 🔐' -AsPlainText -Force
 }
 $inputFile = if ($Mode -eq 'Initialize') { @{ InitialConfig = $InitialConfig } } else { @{ RecoveredVolume = 'pvc-fixture' } }
+if ($Mode -eq 'Recover') {
+    if ($HistoryRecovery -in @('empty', 'both')) { $inputFile.StartEmptyHistory = $true }
+    if ($HistoryRecovery -in @('restored', 'both')) { $inputFile.RecoveredHistoryVolume = 'history-fixture' }
+}
 & $Installer -Mode $Mode -Context explicit-fixture-context -Hostname cloud.fixture.invalid -Image example.invalid/loomspan:fixture -EngineImage example.invalid/engine:fixture -ClusterIssuer fixture-issuer -IngressTlsSecret fixture-ingress -PostgresSecret fixture-postgres @inputFile
 `
 		if err := os.WriteFile(script, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		common = []string{test.installer, test.sample, mode}
+		recovery := "empty"
+		if len(historyRecovery) > 0 {
+			recovery = historyRecovery[0]
+		}
+		common = []string{test.installer, test.sample, mode, recovery}
 	}
 	cmd := exec.Command(test.pwsh, append([]string{"-NoLogo", "-NoProfile", "-File", script}, common...)...)
 	cmd.Env = append(os.Environ(), "LOOMSPAN_KUBE_FIXTURE="+test.dir, "PATH="+test.dir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -1019,6 +1147,12 @@ func runFakeKube(dir string, args []string) error {
 					f.Objects[related] = f.Devices[related]
 				}
 			}
+			if name == historyClaim {
+				pv := "pv//" + child(f.Objects[key], "spec")["volumeName"].(string)
+				f.Objects[pv] = f.Devices[pv]
+				volume := "volumes.longhorn.io/" + longhornNS + "/" + historyHandle
+				f.Objects[volume] = f.Devices[volume]
+			}
 		}
 	case "delete":
 		delete(f.Objects, args[3]+"/"+args[6]+"/"+args[4])
@@ -1076,6 +1210,9 @@ func runFakeKube(dir string, args []string) error {
 			}
 		}
 	case "wait":
+		if slices.Contains(args, "job/loomspan-history-bootstrap") && f.Fail == "history-bootstrap" {
+			return fmt.Errorf("fixture history check failed")
+		}
 		if slices.Contains(args, "job/loomspan-storage-bootstrap") {
 			key := f.Objects["secret/"+managementNS+"/"+variableSecret]
 			if key != nil {
@@ -1156,6 +1293,19 @@ func newFixture(t *testing.T) fixture {
 		},
 		"storageclass//loomspan-encrypted-rwx": {"metadata": meta("loomspan-encrypted-rwx", "class-fixture"),
 			"provisioner": "driver.longhorn.io", "reclaimPolicy": "Retain", "volumeBindingMode": "Immediate", "parameters": params},
+		"storageclass//" + historyClass: {"metadata": meta(historyClass, "history-class-fixture"),
+			"provisioner": "driver.longhorn.io", "reclaimPolicy": "Retain", "volumeBindingMode": "Immediate", "parameters": params},
+		"pvc/" + managementNS + "/" + historyClaim: {"metadata": meta(historyClaim, "history-claim-fixture"),
+			"status": binding, "spec": document{"volumeName": historyHandle, "storageClassName": historyClass,
+				"volumeMode": "Filesystem", "accessModes": []string{"ReadWriteOnce"}}},
+		"pv//" + historyHandle: {"metadata": meta(historyHandle, "history-pv-fixture"), "status": binding,
+			"spec": document{"storageClassName": historyClass, "volumeMode": "Filesystem", "accessModes": []string{"ReadWriteOnce"},
+				"capacity": document{"storage": "10Gi"}, "persistentVolumeReclaimPolicy": "Retain",
+				"claimRef": claimRef(managementNS, historyClaim, "history-claim-fixture"),
+				"csi": document{"driver": "driver.longhorn.io", "fsType": "ext4", "volumeHandle": historyHandle,
+					"nodeStageSecretRef": ref, "nodePublishSecretRef": ref, "nodeExpandSecretRef": ref}}},
+		"volumes.longhorn.io/" + longhornNS + "/" + historyHandle: {"metadata": meta(historyHandle, "history-volume-fixture"),
+			"spec": document{"encrypted": true, "accessMode": "rwo", "migratable": false}},
 		"pvc/" + managementNS + "/loomspan-data": {"metadata": meta("loomspan-data", "claim-fixture"),
 			"status": binding, "spec": document{"volumeName": "pvc-fixture", "storageClassName": "loomspan-encrypted-rwx",
 				"volumeMode": "Filesystem", "accessModes": []string{"ReadWriteMany"}}},
@@ -1182,6 +1332,9 @@ func newFixture(t *testing.T) fixture {
 			"pvUID": "pv-fixture", "volumeHandle": "pvc-fixture", "volumeUID": "volume-fixture", "capacity": "10Gi",
 			"shareHost": "10.43.3.1", "sharePath": "/pvc-fixture/engine-traces", "shareServiceUID": "share-fixture",
 			"traceClaimUID": "trace-claim-fixture", "tracePVUID": "trace-pv-fixture",
+			"historyStorageClassUID": "history-class-fixture",
+			"historyClaimUID":        "history-claim-fixture", "historyPvName": historyHandle, "historyPvUID": "history-pv-fixture",
+			"historyVolumeHandle": historyHandle, "historyVolumeUID": "history-volume-fixture", "historyCapacity": "10Gi",
 		}},
 	}
 	return fixture{Objects: objects, Devices: devices}

@@ -136,12 +136,12 @@ func (store fixtureVariableSettings) configuredNames(context.Context, string) ([
 	return names, nil
 }
 
-func (store fixtureVariableSettings) set(_ context.Context, _, _, name, value string) error {
+func (store fixtureVariableSettings) set(_ context.Context, _ Application, _, name, value string) error {
 	store[name] = value
 	return nil
 }
 
-func (store fixtureVariableSettings) remove(_ context.Context, _, _, name string) error {
+func (store fixtureVariableSettings) remove(_ context.Context, _ Application, _, name string) error {
 	delete(store, name)
 	return nil
 }

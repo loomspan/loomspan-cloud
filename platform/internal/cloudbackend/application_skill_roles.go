@@ -54,7 +54,8 @@ func (operations *ApplicationOperations) DeleteSkillRole(ctx context.Context, ca
 }
 
 func (operations *ApplicationOperations) editSkillRole(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string], remove bool) error {
-	if _, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission); err != nil {
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
 		return err
 	}
 	name, err := read()
@@ -66,7 +67,7 @@ func (operations *ApplicationOperations) editSkillRole(ctx context.Context, call
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	change, err := operations.store.changeSkillRole(ctx, namespace, name, remove)
+	change, err := operations.store.changeSkillRole(ctx, app, name, remove)
 	if err != nil || !change.changed {
 		return err
 	}
@@ -75,10 +76,16 @@ func (operations *ApplicationOperations) editSkillRole(ctx context.Context, call
 		action = "skill_role_deleted"
 	}
 	at := time.Now().UTC()
-	operations.log.append(namespace, operationLogEntry{Actor: caller.Email(), At: at, Action: action, Name: name})
+	events := make([]operationHistoryEvent, 0, 1+len(change.revokedEmails))
+	events = append(events, operationHistoryEvent{app: app, entry: operationLogEntry{
+		Actor: caller.Email(), At: at, Action: action, Name: name,
+	}})
 	for _, email := range change.revokedEmails {
-		operations.logSkillRoleGrant(namespace, caller.Email(), at, "skill_role_revoked", skillRoleGrant{Email: email, Name: name})
+		events = append(events, operationHistoryEvent{app: app, entry: operationLogEntry{
+			Actor: caller.Email(), At: at, Action: "skill_role_revoked", Email: email, Name: name,
+		}})
 	}
+	operations.log.appendOperations(ctx, events)
 	return nil
 }
 
@@ -109,7 +116,8 @@ func (operations *ApplicationOperations) RevokeSkillRole(ctx context.Context, ca
 }
 
 func (operations *ApplicationOperations) editSkillRoleGrant(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[skillRoleGrant], remove bool) error {
-	if _, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission); err != nil {
+	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	if err != nil {
 		return err
 	}
 	grant, err := read()
@@ -125,7 +133,7 @@ func (operations *ApplicationOperations) editSkillRoleGrant(ctx context.Context,
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	changed, err := operations.store.changeSkillRoleGrant(ctx, namespace, grant, remove)
+	changed, err := operations.store.changeSkillRoleGrant(ctx, app, grant, remove)
 	if err != nil || !changed {
 		return err
 	}
@@ -133,12 +141,10 @@ func (operations *ApplicationOperations) editSkillRoleGrant(ctx context.Context,
 	if remove {
 		action = "skill_role_revoked"
 	}
-	operations.logSkillRoleGrant(namespace, caller.Email(), time.Now().UTC(), action, grant)
+	operations.log.appendOperation(ctx, app, operationLogEntry{
+		Actor: caller.Email(), At: time.Now().UTC(), Action: action, Email: grant.Email, Name: grant.Name,
+	})
 	return nil
-}
-
-func (operations *ApplicationOperations) logSkillRoleGrant(namespace, actor string, at time.Time, action string, grant skillRoleGrant) {
-	operations.log.append(namespace, operationLogEntry{Actor: actor, At: at, Action: action, Email: grant.Email, Name: grant.Name})
 }
 
 func validSkillRoleName(name string) bool {
@@ -182,13 +188,14 @@ func (store postgresApplicationStore) listSkillRoleGrants(ctx context.Context, n
 	return roles, nil
 }
 
-func (store postgresApplicationStore) changeSkillRole(ctx context.Context, namespace, name string, remove bool) (skillRoleChange, error) {
+func (store postgresApplicationStore) changeSkillRole(ctx context.Context, admitted Application, name string, remove bool) (skillRoleChange, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return skillRoleChange{}, err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	namespace := admitted.Namespace
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return skillRoleChange{}, err
 	}
 	var statement string
@@ -213,13 +220,14 @@ func (store postgresApplicationStore) changeSkillRole(ctx context.Context, names
 	return change, nil
 }
 
-func (store postgresApplicationStore) changeSkillRoleGrant(ctx context.Context, namespace string, grant skillRoleGrant, remove bool) (bool, error) {
+func (store postgresApplicationStore) changeSkillRoleGrant(ctx context.Context, admitted Application, grant skillRoleGrant, remove bool) (bool, error) {
 	tx, err := store.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	namespace := admitted.Namespace
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return false, err
 	}
 	statement := "DELETE FROM cloud_application_skill_role_grants WHERE namespace = $1 AND email = $2 AND name = $3"

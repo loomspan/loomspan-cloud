@@ -13,7 +13,10 @@ param(
     [ValidatePattern('^[A-Za-z0-9_.-]+$')][string]$PostgresCaKey,
     [string]$InitialConfig,
     [ValidatePattern('^[1-9][0-9]*(?:Ki|Mi|Gi|Ti)$')][string]$Capacity = '10Gi',
-    [ValidatePattern('^[a-z0-9][a-z0-9-]*$')][string]$RecoveredVolume
+    [ValidatePattern('^[a-z0-9][a-z0-9-]*$')][string]$RecoveredVolume,
+    [ValidatePattern('^[1-9][0-9]*(?:Ki|Mi|Gi|Ti)$')][string]$HistoryCapacity = '10Gi',
+    [ValidatePattern('^[a-z0-9][a-z0-9-]*$')][string]$RecoveredHistoryVolume,
+    [switch]$StartEmptyHistory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +29,8 @@ $consoleKeyStateName = 'loomspan-console-key-initialized'
 $variableKeySecretName = 'loomspan-variable-encryption-key'
 $storageClassName = 'loomspan-encrypted-rwx'
 $claimName = 'loomspan-data'
+$historyStorageClass = 'loomspan-encrypted-history-rwo'
+$historyClaim = 'loomspan-history'
 $traceName = 'loomspan-engine-traces'
 $stateName = 'loomspan-storage-state'
 $mountOptions = @('nfsvers=4.1', 'hard', 'noresvport', 'proto=tcp')
@@ -421,43 +426,54 @@ function Test-OnlyLabel($Selector, [string]$Key, [string]$Value) {
     return ($Selector -and $Selector.Count -eq 1 -and $Selector.matchLabels.Count -eq 1 -and $Selector.matchLabels[$Key] -ceq $Value)
 }
 
-function Read-LonghornStorage {
+function Read-LonghornStorage([string]$StorageClass, [string]$Claim, [string]$AccessMode, [string]$LonghornMode) {
     $secret = Require-Kube 'secret' $passphraseName $management
     Assert-Storage ($secret.type -eq 'Opaque' -and $secret.immutable -and $secret.data.CRYPTO_KEY_VALUE -and
         $secret.data.CRYPTO_KEY_PROVIDER -ceq 'c2VjcmV0') "Secret/$passphraseName" 'expected the immutable Longhorn passphrase Secret'
-    $class = Require-Kube 'storageclass' $storageClassName
+    $class = Require-Kube 'storageclass' $StorageClass
     Assert-Storage ($class.provisioner -eq 'driver.longhorn.io' -and $class.parameters.encrypted -ceq 'true' -and
         $class.parameters.migratable -ceq 'false' -and $class.parameters.fsType -ceq 'ext4' -and
-        $class.reclaimPolicy -eq 'Retain' -and $class.volumeBindingMode -eq 'Immediate') "StorageClass/$storageClassName" 'expected retained encrypted Longhorn filesystem'
+        $class.reclaimPolicy -eq 'Retain' -and $class.volumeBindingMode -eq 'Immediate') "StorageClass/$StorageClass" 'expected retained encrypted Longhorn filesystem'
     foreach ($operation in @('node-stage', 'node-publish', 'node-expand')) {
         Assert-Storage ($class.parameters["csi.storage.k8s.io/$operation-secret-name"] -ceq $passphraseName -and
-            $class.parameters["csi.storage.k8s.io/$operation-secret-namespace"] -ceq $management) "StorageClass/$storageClassName" "expected $operation Secret reference"
+            $class.parameters["csi.storage.k8s.io/$operation-secret-namespace"] -ceq $management) "StorageClass/$StorageClass" "expected $operation Secret reference"
     }
-    $claim = Require-Kube 'pvc' $claimName $management
-    Assert-Storage ($claim.status.phase -eq 'Bound' -and $claim.spec.volumeName -and $claim.spec.storageClassName -eq $storageClassName -and
-        $claim.spec.volumeMode -eq 'Filesystem' -and ($claim.spec.accessModes -join ',') -eq 'ReadWriteMany') "PVC/$claimName" 'expected a bound RWX filesystem claim'
-    $pv = Require-Kube 'pv' $claim.spec.volumeName
+    $binding = Require-Kube 'pvc' $Claim $management
+    Assert-Storage ($binding.status.phase -eq 'Bound' -and $binding.spec.volumeName -and $binding.spec.storageClassName -eq $StorageClass -and
+        $binding.spec.volumeMode -eq 'Filesystem' -and ($binding.spec.accessModes -join ',') -eq $AccessMode) "PVC/$Claim" "expected a bound $AccessMode filesystem claim"
+    $pv = Require-Kube 'pv' $binding.spec.volumeName
     $csi = $pv.spec.csi
     Assert-Storage ($pv.status.phase -eq 'Bound' -and $pv.spec.persistentVolumeReclaimPolicy -eq 'Retain' -and
-        $pv.spec.storageClassName -eq $storageClassName -and $pv.spec.volumeMode -eq 'Filesystem' -and
-        ($pv.spec.accessModes -join ',') -eq 'ReadWriteMany' -and $pv.spec.claimRef.name -eq $claimName -and
-        $pv.spec.claimRef.namespace -eq $management -and $pv.spec.claimRef.uid -ceq $claim.metadata.uid -and
+        $pv.spec.storageClassName -eq $StorageClass -and $pv.spec.volumeMode -eq 'Filesystem' -and
+        ($pv.spec.accessModes -join ',') -eq $AccessMode -and $pv.spec.claimRef.name -eq $Claim -and
+        $pv.spec.claimRef.namespace -eq $management -and $pv.spec.claimRef.uid -ceq $binding.metadata.uid -and
         $csi.driver -eq 'driver.longhorn.io' -and $csi.fsType -eq 'ext4' -and $csi.volumeHandle) "PV/$($pv.metadata.name)" 'expected tracked CSI binding, Retain and a Longhorn volume handle'
     foreach ($reference in @($csi.nodeStageSecretRef, $csi.nodePublishSecretRef, $csi.nodeExpandSecretRef)) {
         Assert-Storage ($reference.name -eq $passphraseName -and $reference.namespace -eq $management) "PV/$($pv.metadata.name)" 'expected node-side passphrase Secret references'
     }
     $volume = Require-Kube 'volumes.longhorn.io' $csi.volumeHandle $longhorn
-    Assert-Storage ($volume.spec.encrypted -eq $true -and $volume.spec.accessMode -eq 'rwx' -and !$volume.spec.migratable) "Longhorn Volume/$($csi.volumeHandle)" 'expected regular encrypted RWX storage'
+    Assert-Storage ($volume.spec.encrypted -eq $true -and $volume.spec.accessMode -eq $LonghornMode -and !$volume.spec.migratable) "Longhorn Volume/$($csi.volumeHandle)" "expected regular encrypted $LonghornMode storage"
     return @{
         secretUID = $secret.metadata.uid
         storageClassUID = $class.metadata.uid
-        claimUID = $claim.metadata.uid
+        claimUID = $binding.metadata.uid
         pvName = $pv.metadata.name
         pvUID = $pv.metadata.uid
         volumeHandle = $csi.volumeHandle
         volumeUID = $volume.metadata.uid
         capacity = $pv.spec.capacity.storage
     }
+}
+
+function Read-HistoryStorage {
+    $binding = Read-LonghornStorage $historyStorageClass $historyClaim 'ReadWriteOnce' 'rwo'
+    $identities = @{}
+    foreach ($pair in $binding.GetEnumerator()) {
+        $key = [string]$pair.Key
+        if ($key -eq 'secretUID') { continue }
+        $identities["history$($key.Substring(0, 1).ToUpperInvariant())$($key.Substring(1))"] = $pair.Value
+    }
+    return $identities
 }
 
 function Read-TraceEndpoint([string]$VolumeHandle) {
@@ -497,6 +513,8 @@ function Assert-FreshStorage {
         @('configmap', $consoleKeyStateName, $management),
         @('secret', $variableKeySecretName, $management),
         @('storageclass', $storageClassName, ''), @('pvc', $claimName, $management), @('pvc', $traceName, $engine),
+        @('storageclass', $historyStorageClass, ''), @('pvc', $historyClaim, $management),
+        @('job', 'loomspan-history-bootstrap', $management),
         @('job', 'loomspan-storage-bootstrap', $management), @('configmap', 'loomspan-initial-config', $management),
         @('deployment', 'loomspan-storage-keepalive', $management), @('deployment', 'loomspan-cloud', $management),
         @('deployment', 'execution-engine', $engine)
@@ -507,15 +525,20 @@ function Assert-FreshStorage {
     }
     $volumes = Read-Kube 'pv'
     foreach ($volume in $volumes.items) {
-        if ($volume.metadata.name -in @($traceName, 'loomspan-recovered-data') -or $volume.spec.storageClassName -eq $storageClassName -or
-            ($volume.spec.claimRef.namespace -eq $management -and $volume.spec.claimRef.name -eq $claimName) -or
-            ($RecoveredVolume -and $volume.spec.csi.volumeHandle -ceq $RecoveredVolume)) {
+        if ($volume.metadata.name -in @($traceName, 'loomspan-recovered-data', 'loomspan-recovered-history') -or
+            $volume.spec.storageClassName -in @($storageClassName, $historyStorageClass) -or
+            ($volume.spec.claimRef.namespace -eq $management -and $volume.spec.claimRef.name -in @($claimName, $historyClaim)) -or
+            ($volume.spec.csi.volumeHandle -and $volume.spec.csi.volumeHandle -cin @($RecoveredVolume, $RecoveredHistoryVolume))) {
             throw "Found retained PV/$($volume.metadata.name). Recover its backing data before provisioning new storage."
         }
     }
 }
 
 $isRecovery = $Mode -eq 'Recover'
+if (($isRecovery -and ([bool]$RecoveredHistoryVolume -eq [bool]$StartEmptyHistory)) -or
+    (!$isRecovery -and ($RecoveredHistoryVolume -or $StartEmptyHistory))) {
+    throw 'Recover requires exactly one of -RecoveredHistoryVolume or -StartEmptyHistory. Other modes accept neither.'
+}
 if ($Mode -eq 'Prepare') {
     Apply-Manifest (Render 'namespaces')
     Write-Output "Prepared namespaces $management and $engine in $Context."
@@ -554,16 +577,20 @@ $certificates = Render 'engine-certificates' @{ CLUSTER_ISSUER = "'$ClusterIssue
 $null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $certificates
 if ($Mode -eq 'Reconcile') {
     $state = Require-Kube 'configmap' $stateName $management
-    $storage = Read-LonghornStorage
+    $storage = Read-LonghornStorage $storageClassName $claimName 'ReadWriteMany' 'rwx'
+    $history = Read-HistoryStorage
     $endpoint = Read-TraceEndpoint $storage.volumeHandle
     $projection = Read-TraceProjection $endpoint $storage.capacity
-    foreach ($pair in ($storage + $endpoint + $projection).GetEnumerator()) {
+    foreach ($pair in ($storage + $history + $endpoint + $projection).GetEnumerator()) {
         Assert-Storage ($state.immutable -and $state.data[$pair.Key] -ceq [string]$pair.Value -and $pair.Value) "ConfigMap/$stateName" "$($pair.Key) must match the installed resource"
     }
     Confirm-VariableKeySecret
 } else {
     $recoveryBinding = ''
     $claimCapacity = $Capacity
+    $historyBinding = ''
+    $historyVolumeCapacity = $HistoryCapacity
+    $historyOperation = '--initialize-history'
     if ($isRecovery) {
         $restored = Require-Kube 'volumes.longhorn.io' $RecoveredVolume $longhorn
         $safeToAttach = $restored.spec.encrypted -eq $true -and $restored.spec.accessMode -eq 'rwx' -and
@@ -574,6 +601,17 @@ if ($Mode -eq 'Reconcile') {
         $claimCapacity = [string]$capacityBytes
         $recoveryBinding = 'volumeName: loomspan-recovered-data'
     }
+    if ($RecoveredHistoryVolume) {
+        $restoredHistory = Require-Kube 'volumes.longhorn.io' $RecoveredHistoryVolume $longhorn
+        $safeHistory = $restoredHistory.spec.encrypted -eq $true -and $restoredHistory.spec.accessMode -eq 'rwo' -and
+            !$restoredHistory.spec.migratable -and $restoredHistory.status.state -eq 'detached' -and !$restoredHistory.status.restoreRequired
+        Assert-Storage $safeHistory "Longhorn Volume/$RecoveredHistoryVolume" 'expected a fully restored, detached, unused encrypted RWO volume'
+        $historyBytes = [long]$restoredHistory.spec.size
+        if ($historyBytes -lt 1) { throw "Longhorn Volume/$RecoveredHistoryVolume has invalid capacity." }
+        $historyVolumeCapacity = [string]$historyBytes
+        $historyBinding = 'volumeName: loomspan-recovered-history'
+        $historyOperation = '--check-history'
+    }
     New-PassphraseSecret
     if ($isRecovery) {
         Create-Manifest (Render 'recovered-volume' @{ RECOVERED_VOLUME = "'$RecoveredVolume'"; CAPACITY = "'$claimCapacity'" })
@@ -581,9 +619,23 @@ if ($Mode -eq 'Reconcile') {
         New-VariableKeySecret ([Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
         Create-Manifest (New-ObjectDocument 'ConfigMap' 'loomspan-initial-config' $management @{ immutable = $true; data = @{ 'cloud.yaml' = $initialYaml } })
     }
+    if ($RecoveredHistoryVolume) {
+        Create-Manifest (Render 'history-recovered-volume' @{
+            RECOVERED_VOLUME = "'$RecoveredHistoryVolume'"; CAPACITY = "'$historyVolumeCapacity'"
+        })
+    }
+    Create-Manifest (Render 'history-storage' @{ CAPACITY = "'$historyVolumeCapacity'"; RECOVERY_BINDING = $historyBinding })
+    $null = Invoke-Kube @('wait', '--for=jsonpath={.status.phase}=Bound', '--timeout=180s', "pvc/$historyClaim", '-n', $management)
+    $history = Read-HistoryStorage
+    Create-Manifest (Render 'history-bootstrap' @{ IMAGE = "'$Image'"; HISTORY_OPERATION = $historyOperation })
+    try {
+        $null = Invoke-Kube @('wait', '--for=condition=complete', '--timeout=320s', 'job/loomspan-history-bootstrap', '-n', $management)
+    } catch {
+        throw "Application history $historyOperation did not finish. Inspect job/loomspan-history-bootstrap and verify its volume and database before retrying."
+    }
     Create-Manifest (Render 'storage' @{ CAPACITY = "'$claimCapacity'"; RECOVERY_BINDING = $recoveryBinding })
     $null = Invoke-Kube @('wait', '--for=jsonpath={.status.phase}=Bound', '--timeout=180s', "pvc/$claimName", '-n', $management)
-    $storage = Read-LonghornStorage
+    $storage = Read-LonghornStorage $storageClassName $claimName 'ReadWriteMany' 'rwx'
     Create-Manifest (Render 'storage-bootstrap' @{ IMAGE = "'$Image'"; RECOVERY = "$isRecovery".ToLowerInvariant() })
     try {
         $null = Invoke-Kube @('wait', '--for=condition=complete', '--timeout=320s', 'job/loomspan-storage-bootstrap', '-n', $management)
@@ -602,7 +654,7 @@ if ($Mode -eq 'Reconcile') {
     $projection = Read-TraceProjection $endpoint $storage.capacity
     Create-Manifest (New-ObjectDocument 'ConfigMap' $stateName $management @{
         immutable = $true
-        data = ($storage + $endpoint + $projection)
+        data = ($storage + $history + $endpoint + $projection)
     })
 }
 
@@ -650,4 +702,4 @@ Apply-Manifest (Render 'backend' @{
     MISSION_MAXIMUM = $policy.maximum
     PUBLIC_NANOS = $policy.publicNanoseconds
 })
-Write-Output "Applied Full Cloud in $Context for https://$Hostname. Storage volume: $($storage.volumeHandle). Check certificate issuance, the engine snapshot probe and backend readiness."
+Write-Output "Applied Full Cloud in $Context for https://$Hostname. Data volume: $($storage.volumeHandle). History volume: $($history.historyVolumeHandle). Check certificate issuance, the engine snapshot probe and backend readiness."

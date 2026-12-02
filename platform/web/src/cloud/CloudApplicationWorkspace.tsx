@@ -53,9 +53,10 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
     reload();
   }, [reload]);
   const { disconnected, reportLost } = useCloudReachability(reloadReachableView);
+  const onHistory = !!useMatch("/applications/:applicationId/history");
   const discovery = useApplicationResource(email, discover, !disconnected,
     (signal) => applicationJSON<{ applications: DiscoveredApplication[] }>(authenticatedFetch, applicationListPath, { signal }),
-    reportLost, workspacePollMs);
+    reportLost, workspacePollMs, onHistory);
   const apps = discovery.data?.applications ?? [];
   const applicationId = useMatch("/applications/:applicationId/*")?.params.applicationId;
   const selected = apps.find((app) => app.applicationId === applicationId);
@@ -99,7 +100,10 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
           <NavLink to={home.to} end>{home.label}</NavLink>
           {selected && <NavLink to={browserApplicationPath(selected.applicationId, "documentation")}>Documentation</NavLink>}
           {selected && (selected.role === "Owner" || selected.role === "Manager") &&
-            <NavLink to={browserApplicationPath(selected.applicationId, "management")}>Management</NavLink>}
+            <>
+              <NavLink to={browserApplicationPath(selected.applicationId, "management")}>Management</NavLink>
+              <NavLink to={browserApplicationPath(selected.applicationId, "history")}>History</NavLink>
+            </>}
         </nav>
       </section>
       <Fragment key={JSON.stringify([applicationId, selected?.role])}>{view}</Fragment>

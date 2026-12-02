@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -201,9 +199,7 @@ func TestPostgresApplicationSkillRolesIntegration(t *testing.T) {
 		t.Fatalf("incorrect effective audit records: got %v, want %v", got, want)
 	}
 	broken := createStageApplication(t, ctx, base, owner, "broken-operations-log")
-	if err := os.Mkdir(filepath.Join(logs, operationLogFilename(broken)), 0700); err != nil {
-		t.Fatal(err)
-	}
+	failFixtureOperationWrites(t, logs)
 	membershipCall(t, ctx, base, broken, owner, http.MethodPut, "/skill-roles", skillRoleNameBody("retained")).want(t, 204)
 	membershipCall(t, ctx, base, broken, owner, http.MethodGet, "/skill-roles", "").want(t, 200, `"skillRoles":["retained"]`)
 	if got := warnings.actions(t, broken); !slices.Equal(got, []string{"skill_role_defined"}) {

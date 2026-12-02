@@ -119,7 +119,7 @@ func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeSt
 		return applicationclient.InvokeResult{}, nil, err
 	}
 	target, ok := backend.InvokeTarget(app.Namespace)
-	state.invocationLog.append(app.Namespace, invocationHistoryEntry(principal, input, ok))
+	state.history.appendInvocation(ctx, app, invocationHistoryEntry(principal, input, ok))
 	if !ok {
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "no_eligible_engine", "No eligible engine is available."}, nil
 	}

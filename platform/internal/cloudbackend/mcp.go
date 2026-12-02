@@ -65,7 +65,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 			writeMessage(writer, http.StatusServiceUnavailable, "Cloud is starting. Retry the request.")
 			return
 		}
-		arrival := state.invocationLog.arrival(request.Context(), invocationMCP)
+		arrival := state.history.arrival(request.Context(), invocationMCP)
 		origins := request.Header.Values("Origin")
 		if len(origins) > 1 || (len(origins) == 1 && origins[0] != state.publicOrigin) {
 			writeMessage(writer, http.StatusForbidden, "Origin is not allowed.")

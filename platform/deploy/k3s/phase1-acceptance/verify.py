@@ -355,10 +355,14 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
 
     def deploy_storage(self):
         dirs = [DATA_ROOT + "/" + path for path in [
-            "packs", "engine-traces", "manual-uploads", "application-logs", "config"]]
+            "packs", "engine-traces", "manual-uploads", "history-fixture", "config"]]
         self.docker("exec", self.scope, "mkdir", "-p", *dirs)
         self.docker("exec", self.scope, "chown", "10001:10001", *dirs)
-        for namespace, claim, directory in [(MANAGEMENT, "loomspan-data", DATA_ROOT), (ENGINE, "loomspan-engine-traces", dirs[1])]:
+        for namespace, claim, directory in [
+            (MANAGEMENT, "loomspan-data", DATA_ROOT),
+            (MANAGEMENT, "loomspan-history", dirs[3]),
+            (ENGINE, "loomspan-engine-traces", dirs[1]),
+        ]:
             volume = claim + "-phase1"
             self.apply(object_spec("v1", "PersistentVolume", volume,
                                    spec={"storageClassName": "", "capacity": {"storage": "1Gi"},
@@ -369,6 +373,12 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
                                    spec={"storageClassName": "", "accessModes": ["ReadWriteOnce"],
                                          "volumeName": volume, "resources": {"requests": {"storage": "1Gi"}}}))
             self.kube("-n", namespace, "wait", "--for=jsonpath={.status.phase}=Bound", f"pvc/{claim}", "--timeout=90s")
+        history = (MANIFESTS / "history-bootstrap.yaml").read_text(encoding="utf-8")
+        history = history.replace("__IMAGE__", self.cloud_image).replace("__HISTORY_OPERATION__", "--initialize-history")
+        job, = self.decode_manifests(history)
+        job["spec"]["template"]["spec"]["containers"][0]["imagePullPolicy"] = "Never"
+        self.apply(job)
+        self.kube("-n", MANAGEMENT, "wait", "--for=condition=complete", "job/loomspan-history-bootstrap", "--timeout=120s")
 
     def write_mission_config(self, default, maximum):
         config = self.dir / "cloud.yaml"
@@ -437,6 +447,11 @@ reloadable: {{}}
         cloud_deploy, service = self.decode_manifests(backend)
         engine_deploy, = self.decode_manifests(engine)
         c_spec = cloud_deploy["spec"]["template"]["spec"]
+        mounts = c_spec["containers"][0]["volumeMounts"]
+        history_mount, = [mount for mount in mounts if mount["name"] == "history"]
+        assert history_mount == {"name": "history", "mountPath": "/var/lib/loomspan/application-history"}
+        history_volume, = [volume for volume in c_spec["volumes"] if volume["name"] == "history"]
+        assert history_volume["persistentVolumeClaim"]["claimName"] == "loomspan-history"
         c_spec["containers"][0]["imagePullPolicy"] = "Never"
         c_spec["containers"][0]["env"].append({"name": "SSL_CERT_FILE", "value": "/etc/loomspan/issuer/ca.pem"})
         c_spec["containers"][0]["volumeMounts"].append({"name": "issuer", "mountPath": "/etc/loomspan/issuer", "readOnly": True})
@@ -1093,15 +1108,16 @@ def lifecycle_offline_history(fixture, app, peer, reviewed_evidence, timeout_res
                          "firstConfirmedAt": publish["confirmedAt"], "current": False}
 
     route = "/operations-log"
-    entries = expect(app.request(route), 200)["entries"]
+    entries = expect(app.request(route), 200, nextCursor=None)["entries"]
     expect(app.request(route, token=peer), 404)
     assert all(entry["actor"] == "owner@example.com" and entry["at"] for entry in entries)
     base_fields = {"actor", "at", "action"}
     assert [entry["action"] for entry in entries if entry["action"].startswith("requests_")] == [
-        "requests_disabled", "requests_enabled"]
+        "requests_enabled", "requests_disabled"]
     for receipt in (timeout_restart, publish, unknown_restart, worked_restart):
-        matching = [entry for entry in entries if entry.get("requestId") == receipt["requestId"]]
-        assert [entry["event"] for entry in matching] == ["accepted", "outcome"], matching
+        matching = expect(app.request(route + "?requestId=" + receipt["requestId"]), 200, nextCursor=None)["entries"]
+        assert matching == [entry for entry in entries if entry.get("requestId") == receipt["requestId"]]
+        assert [entry["event"] for entry in matching] == ["outcome", "accepted"], matching
         for entry in matching:
             fields = base_fields | {"requestId", "targetVersion", "event"}
             assert entry["action"] == receipt["operation"] and entry["targetVersion"] == receipt["targetVersion"]
@@ -1160,7 +1176,7 @@ def phase_two_lifecycle(fixture):
         assert active["latestOperation"] == expected["latestOperation"]
         assert active["lastConfirmation"] == expected["lastConfirmation"]
     assert fixture.engine_log("MILESTONE_PUBLICATION_CALL ").count("publish") == 2
-    expect(explicit.request("/operations-log"), 200, entries=entries)
+    expect(explicit.request("/operations-log"), 200, entries=entries, nextCursor=None)
     emit("lifecycleWorkedRestore", jvm=fixture.snapshot()["instanceId"],
          priorJvm=prior_jvm, versions=[receipt["targetVersion"] for receipt in receipts])
 

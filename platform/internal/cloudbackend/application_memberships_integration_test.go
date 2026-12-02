@@ -127,7 +127,7 @@ func TestPostgresApplicationMembershipIntegration(t *testing.T) {
 		t.Fatalf("unexpected transition history %s", history.body)
 	}
 	for index, transition := range transitions {
-		entry := wire.Entries[index]
+		entry := wire.Entries[len(wire.Entries)-1-index]
 		var at time.Time
 		if len(entry) != 6 || string(entry["actor"]) != `"owner@example.test"` ||
 			string(entry["email"]) != `"member@example.test"` || string(entry["action"]) != transition[0] ||
@@ -136,9 +136,7 @@ func TestPostgresApplicationMembershipIntegration(t *testing.T) {
 			t.Fatalf("incorrect transition at %d: %v", index, entry)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(logs, operationLogFilename(inaccessible)), 0700); err != nil {
-		t.Fatal(err)
-	}
+	failFixtureOperationWrites(t, logs)
 	call(inaccessible, owner, http.MethodPut, "/members", memberBody(fixtureMemberEmail, ManagerRole)).want(t, 204)
 	call(inaccessible, member, http.MethodGet, "/status", "").want(t, 200)
 	if got := warnings.actions(t, inaccessible); !slices.Equal(got, []string{"member_added"}) {
@@ -272,7 +270,7 @@ func TestPostgresApplicationMembershipLifecycleIntegration(t *testing.T) {
 			actions = append(actions, entry.Action)
 		}
 	}
-	if !slices.Equal(actions, []string{"variable_set", "push", "publish", "publish", "restart", "restart"}) {
+	if !slices.Equal(actions, []string{"restart", "restart", "publish", "publish", "push", "variable_set"}) {
 		t.Fatalf("Manager history actions = %v", actions)
 	}
 

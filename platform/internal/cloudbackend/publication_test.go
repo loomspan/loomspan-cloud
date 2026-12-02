@@ -21,10 +21,10 @@ type memoryPublicationJournal struct {
 	restarts int
 }
 
-func (store *memoryPublicationJournal) accept(_, _ context.Context, namespace, _ string, selection publishSelection) (publicationIntent, error) {
+func (store *memoryPublicationJournal) accept(_, _ context.Context, app Application, _ string, selection publishSelection) (publicationIntent, error) {
 	selected := selection.selectedRevisionID
 	intent := publicationIntent{
-		key: revisionKey{namespace, selected},
+		key: revisionKey{app.Namespace, selected},
 		receipt: publicationReceipt{
 			RequestID: selected, Operation: "publish", TargetVersion: selected + "-version", Status: publicationPending,
 		},
@@ -35,14 +35,14 @@ func (store *memoryPublicationJournal) accept(_, _ context.Context, namespace, _
 	return intent, nil
 }
 
-func (store *memoryPublicationJournal) acceptRestart(_, _ context.Context, namespace, _ string) (publicationIntent, error) {
+func (store *memoryPublicationJournal) acceptRestart(_, _ context.Context, app Application, _ string) (publicationIntent, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.restarts++
 	id := "R" + strconv.Itoa(store.restarts)
 	receipt := publicationReceipt{RequestID: id, Operation: publicationOperationRestart, TargetVersion: "P-version", Status: publicationPending}
 	store.receipts[id] = receipt
-	return publicationIntent{key: revisionKey{namespace, "P"}, receipt: receipt}, nil
+	return publicationIntent{key: revisionKey{app.Namespace, "P"}, receipt: receipt}, nil
 }
 
 func (store *memoryPublicationJournal) readReceipt(_ context.Context, _, id string) (publicationReceipt, error) {
@@ -109,9 +109,9 @@ func TestPublicationLostReplyEndsImmediately(t *testing.T) {
 				var receipt publicationReceipt
 				var err error
 				if operation == publicationOperationPublish {
-					receipt, err = ops.publish(t.Context(), stageNamespace, "manager", publishSelection{selectedRevisionID: "A"})
+					receipt, err = ops.publish(t.Context(), Application{Namespace: stageNamespace}, "manager", publishSelection{selectedRevisionID: "A"})
 				} else {
-					receipt, err = ops.restart(t.Context(), stageNamespace, "manager")
+					receipt, err = ops.restart(t.Context(), Application{Namespace: stageNamespace}, "manager")
 				}
 				saved, readErr := store.readReceipt(t.Context(), stageNamespace, receipt.RequestID)
 				if err != nil || readErr != nil || time.Since(start) != 0 || calls != 1 || saved.Status != publicationUnknown ||
@@ -135,7 +135,7 @@ func TestPublicationRetriesOnlyOutcomePersistence(t *testing.T) {
 			calls++
 			return acknowledgedPublication()
 		}
-		receipt, err := ops.publish(t.Context(), stageNamespace, "manager", publishSelection{selectedRevisionID: "A"})
+		receipt, err := ops.publish(t.Context(), Application{Namespace: stageNamespace}, "manager", publishSelection{selectedRevisionID: "A"})
 		if err != nil || receipt.Status != publicationSucceeded || calls != 1 || len(journal.outcomes) != 2 ||
 			journal.outcomes[0] != journal.outcomes[1] || receipt.ConfirmedAt == nil ||
 			!receipt.ConfirmedAt.Equal(journal.outcomes[0].confirmedAt) {

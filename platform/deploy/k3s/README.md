@@ -138,13 +138,13 @@ $install = @{
 & ./deploy/k3s/install.ps1 @install -Mode Initialize -InitialConfig $initialYaml
 ```
 
-Default capacity is `10Gi`; set `-Capacity` during initialization if needed. Store the context, hostname, image, resource names and Secret references in your operator records. For unattended changes, call the same entry point with closed stdin, as in a job without an input stream:
+Both claims default to `10Gi`. Set `-Capacity` for the shared data filesystem and `-HistoryCapacity` for the dedicated history filesystem when initializing. The history bootstrap job creates both SQLite tables on the encrypted history claim before workloads are applied. Store the context, hostname, image, resource names and Secret references in your operator records. For unattended changes, call the same entry point with closed stdin, as in a job without an input stream:
 
 ```powershell
 & {} | pwsh -NonInteractive -NoProfile -File ./deploy/k3s/install.ps1 -Mode Reconcile -Context $cloudTestContext -Hostname $cloudHostname -Image $cloudImage -EngineImage $engineImage -ClusterIssuer $clusterIssuer -IngressTlsSecret $ingressTlsSecret -PostgresSecret $postgresSecret
 ```
 
-Use the same optional CA/password-key arguments on subsequent runs if configured. The installer checks the immutable `loomspan-storage-state` ConfigMap against actual Secret, StorageClass, PVC, PV, Longhorn volume, share Service and trace projection identities before workload writes. Missing, replaced or incompatible storage stops the install. Ordinary upgrades use one Go replica and `Recreate`, which can briefly interrupt service. Reconcile can resume workload application after a confirmed storage bootstrap. Avoid concurrent operator runs.
+Use the same optional CA/password-key arguments on subsequent runs if configured. The installer checks the immutable `loomspan-storage-state` ConfigMap against the actual Secret, both StorageClasses, PVCs, PVs and Longhorn volumes, and the share Service and trace projection before workload writes. Missing, replaced or incompatible storage stops reconciliation. Ordinary upgrades use one Go replica and `Recreate`, which can briefly interrupt service. On pod replacement or node movement, Longhorn reattaches the same history claim and Go opens the existing database. Reconcile can resume workload application after a confirmed storage bootstrap. Avoid concurrent operator runs.
 
 The installer issues three cert-manager Certificate resources and creates two immutable namespace-local copies of one random 256-bit Console key. On retry after a partial key creation, Reconcile copies the one valid existing value. A conflicting create stops the current invocation. Rerun after inspecting the Secret state and preserve the winner's key when both copies agree. A mismatch, invalid value, or both copies missing after provisioning requires operator recovery of the original key. Preserve the credential-free `loomspan-console-key-initialized` ConfigMap alongside the two Secrets during workload changes. Ordinary Pod replacements reuse the two Secrets.
 
@@ -157,13 +157,14 @@ The installer issues three cert-manager Certificate resources and creates two im
 | `app.kubernetes.io/name=execution-engine` | Engine pod label and Go discovery selector |
 | `loomspan-engine/loomspan-engine-traces` | Static trace-only RWX claim for the engine at `/var/lib/loomspan/engine-traces`, UID/GID 10001 or writable group 10001 |
 | `loomspan-management/loomspan-data` | Retained encrypted CSI claim with scoped mounts for both Go and storage keepalive |
+| `loomspan-management/loomspan-history` | Retained encrypted Longhorn `ReadWriteOnce` claim. Go mounts it at `/var/lib/loomspan/application-history` for `history.sqlite` and SQLite sidecars. |
 | `/etc/loomspan/engine-tls/{tls.crt,tls.key,ca.crt}` | Required read-only engine management client certificate, key and CA |
 | `/etc/loomspan/console/api-key` | Go's required immutable Console key, mirrored as `LOOMSPAN_CONSOLE_API_KEY` in the engine |
 | `execution-engine.loomspan-engine.svc` | DNS-only engine server TLS identity. Go dials the watched Pod IP on 8443. |
 | `/var/run/loomspan/engine-transport` and `/var/run/loomspan/engine-readiness` | Engine server TLS and the dedicated local snapshot credential |
 | `/etc/loomspan/config/cloud.yaml` | Durable sole operator-edited Go YAML. Go mounts its directory read-only. |
 | `/etc/loomspan/postgres/password` | Password mounted read-only through its own Secret |
-| `/var/lib/loomspan/{packs,engine-traces,manual-uploads,application-logs}` | Separate writable Go directories |
+| `/var/lib/loomspan/{packs,engine-traces,manual-uploads}` | Separate writable directories on the shared claim |
 | `/etc/loomspan/variable-encryption/key` | Read-only key from the immutable management Secret `loomspan-variable-encryption-key` |
 | `http://<pod-ip>:8080/readyz` | Internal readiness. Kubelet probes it directly and public ingress omits it. |
 
@@ -200,17 +201,25 @@ saved value. A serving generation keeps the timeout captured at publication.
 
 ## Failure and volume recovery
 
-Preserve the passphrase Secret, state ConfigMap, both claims and both PVs, and the Longhorn volume while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.
+Preserve the passphrase Secret, state ConfigMap, all claims and PVs, and both Longhorn volumes while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.
 
-Include the whole volume in protected off-cluster encrypted Longhorn backups, including durable config and `operator-recovery/variable-encryption-key`. Keep the Postgres backup with the matching volume backup. The key copy is a root-owned file with mode 0400 in a root-owned directory with mode 0700. Regular Go, engine and storage keepalive workloads have no mount of this directory.
+Keep protected off-cluster encrypted Longhorn backups of both filesystems and the corresponding Postgres backup. Quiesce Go and wait for its pod to exit before taking the history backup. Back up the entire history filesystem including any SQLite sidecars, and preserve the passphrase separately. Postgres contains the application creation UUIDs used by the history rows. The shared data volume backup includes durable config and `operator-recovery/variable-encryption-key`. The key copy is a root-owned file with mode 0400 in a root-owned directory with mode 0700. Regular Go, engine and storage keepalive workloads have no mount of this directory.
 
-Use Longhorn's supported recovery procedure to reattach the surviving encrypted volume or restore its encrypted backup into a detached regular RWX Longhorn volume on the replacement cluster. Keep the saved passphrase available and inspect the restored volume's name, size and encryption. Restore the matching Postgres database, prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine TLS credentials and a new environment Console key. The application variable Secret uses the original key from the restored volume. Use the restored name in `$restoredVolume`:
+Use Longhorn's recovery procedure to reattach the surviving encrypted volumes or restore their backups as detached encrypted Longhorn volumes. The shared data volume uses RWX and the history volume uses RWO. Keep the saved passphrase available and inspect the names, sizes and encryption. Restore the matching Postgres database, prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine TLS credentials and a new environment Console key. The application variable Secret uses the original key from the restored shared data volume.
 
 ```powershell
-& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume
+& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -RecoveredHistoryVolume $restoredHistoryVolume
 ```
 
 Enter the original volume passphrase. Recover prebinds a static CSI PV to the restored handle and requires the existing durable `config/cloud.yaml` and protected key copy. Confirm the restored config points to the matching database before running Recover. The operator needs permission in `loomspan-management` to create, observe, exec into and remove a temporary recovery Pod, and to create the immutable Secret. Recover uses a short-lived Pod with the recovery subdirectory mounted read-only. It captures the key in memory, creates the Secret through kubectl stdin and removes the Pod before deploying Go. The projection is rebuilt from the volume's live share endpoint. Check readiness, a restored pack, a manual upload and a historical trace, then write a new trace before retiring the previous storage. [Longhorn backup restore](https://longhorn.io/docs/1.13.0/snapshots-and-backups/backup-and-restore/restore-from-a-backup/)
+
+Recover also binds the restored history volume and checks the SQLite database before applying workloads. Verify searchable invocation and operations records for the restored applications. An application created again under a reused namespace has a new creation UUID and cannot see the prior creation's records. If the history attachment fails or Go cannot open the database, inspect the history claim and the backend or bootstrap logs. Once the correct volume is available, restart Go. A failed history read reports unavailable.
+
+If the history backup is unusable, choose empty history explicitly. This provisions a new volume and starts both tables empty. Keep the rest of the shared data and Postgres recovery procedure.
+
+```powershell
+& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -StartEmptyHistory
+```
 
 Initialize creates the variable key once. Reconcile requires the preserved Secret. If the Secret is lost on an existing installation, stop Go and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
 
