@@ -155,7 +155,7 @@ func (backend *Backend) servingHandler() http.Handler {
 				"POST " + applicationIntegrationKeysPath, "DELETE " + applicationIntegrationKeyPath,
 				"POST " + restartApplicationPath,
 				"GET " + publicationRequestPath, "POST " + invokeApplicationPath,
-				"GET " + applicationStatusPath, "GET " + latestOperationPath, "PUT " + requestsSettingsPath,
+				"GET " + applicationStatusPath, "GET " + applicationQuotasPath, "GET " + latestOperationPath, "PUT " + requestsSettingsPath,
 				"GET " + executionViewsPath, "PUT " + executionViewsPath,
 				"GET " + applicationDocumentationPath,
 				"GET " + packHistoryPath, "GET " + packDownloadPath, "GET " + operationsLogPath,

@@ -70,6 +70,7 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("POST "+restartApplicationPath, backend.restartApplication)
 	backend.api.routes.HandleFunc("GET "+publicationRequestPath, backend.publicationRequest)
 	backend.api.routes.HandleFunc("GET "+applicationStatusPath, backend.readApplicationStatus)
+	backend.api.routes.HandleFunc("GET "+applicationQuotasPath, backend.readApplicationQuotas)
 	backend.api.routes.HandleFunc("GET "+latestOperationPath, backend.readLatestOperation)
 	backend.api.routes.HandleFunc("GET "+packHistoryPath, backend.listRetainedPacks)
 	backend.api.routes.HandleFunc("GET "+packDownloadPath, backend.downloadRetainedPack)

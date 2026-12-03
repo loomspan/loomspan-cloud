@@ -172,6 +172,14 @@ func (backend *Backend) addSettingsMCPTools(server *mcpadapter.CloudServer) {
 		func(ctx context.Context, call cloudMCPAdmission, input cloudApplicationInput) (any, error) {
 			return backend.ApplicationStatus(ctx, call.state, call.caller, input.ApplicationID)
 		})
+	addCloudTool(server, mcpadapter.CloudTool{Name: "get_application_quotas", Description: "Read the application's storage usage and effective limits.", ReadOnly: true},
+		func(ctx context.Context, call cloudMCPAdmission, input cloudApplicationInput) (any, error) {
+			quotas, err := call.state.ApplicationQuotas(ctx, call.caller, input.ApplicationID)
+			if errors.Is(err, errApplicationQuotasUnavailable) {
+				return nil, mcpadapter.CloudToolError{Message: applicationQuotasUnavailableMessage, Data: applicationQuotasProblem()}
+			}
+			return quotas, err
+		})
 	addCloudTool(server, mcpadapter.CloudTool{Name: "get_latest_operation", Description: "Read the latest Publish or Restart receipt.", ReadOnly: true},
 		func(ctx context.Context, call cloudMCPAdmission, input cloudApplicationInput) (any, error) {
 			return call.state.LatestOperation(ctx, call.caller, input.ApplicationID)

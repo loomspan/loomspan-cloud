@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -419,29 +420,59 @@ func TestSavedUploadQuotaReloadAndReplacement(t *testing.T) {
 }
 
 func TestSavedUploadConcurrentQuotaAdmission(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	raw := savedUploadFixtureBytes(t)
-	root := t.TempDir()
-	store := savedupload.New(root, traceanalysis.New(), 0)
+	limit := int64(len(raw))
+	store := savedupload.New(t.TempDir(), traceanalysis.New(), 0)
 	backend := New()
-	backend.runtime.Store(&RuntimeState{Reloadable: savedUploadQuotas(t, int64(len(raw)), "")})
+	backend.runtime.Store(&RuntimeState{Reloadable: savedUploadQuotas(t, limit, "")})
 	check := backend.checkManualUploadQuota(store, stageNamespace)
+	originals := saveConcurrentQuotaUploads(t, ctx, store, stageNamespace, raw, check, func() {
+		if usage, domain := store.Usage(stageNamespace); usage != 0 || domain != nil {
+			t.Fatalf("staged files counted in quota: %d (%v)", usage, domain)
+		}
+	})
+	want := int64(len(originals["trace-a"]) + len(originals["trace-b"]))
+	if usage, domain := store.Usage(stageNamespace); usage != want || domain != nil || usage <= limit {
+		t.Fatalf("concurrent committed usage: %d (%v), expected %d above limit %d", usage, domain, want, limit)
+	}
+	for traceID, expected := range originals {
+		file, _, domain := store.OpenRaw(stageNamespace, savedupload.IDForTrace(traceID))
+		if domain != nil {
+			t.Fatal(domain)
+		}
+		got, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || !bytes.Equal(got, expected) {
+			t.Fatalf("concurrent publication differs for %s (%v)", traceID, err)
+		}
+	}
+	var quota *manualUploadQuotaError
+	domain := check(ctx, savedupload.SaveObservation{IncomingSizeBytes: 1})
+	if domain == nil || !errors.As(domain, &quota) || quota.CurrentUsageBytes != want || quota.ExcessBytes != uint64(want-limit+1) {
+		t.Fatalf("next increasing save did not include concurrent overage: %v", domain)
+	}
+}
+
+func saveConcurrentQuotaUploads(t *testing.T, ctx context.Context, store *savedupload.Store, namespace string, raw []byte,
+	check func(context.Context, savedupload.SaveObservation) *consolecore.Error, whileStaged func()) map[string][]byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	var writers sync.WaitGroup
+	defer func() {
+		cancel()
+		writers.Wait()
+	}()
 	admitted := make(chan struct{}, 2)
 	release := make(chan struct{})
-	defer close(release)
-	type completed struct {
-		result savedupload.Upload
-		domain *consolecore.Error
-	}
-	results := make(chan completed, 2)
+	results := make(chan *consolecore.Error, 2)
 	originals := map[string][]byte{}
 	for _, id := range []string{"trace-a", "trace-b"} {
 		data := []byte(strings.ReplaceAll(string(raw), savedFixtureTraceID, id))
 		originals[id] = data
-		go func() {
-			result, domain := store.Save(ctx, savedupload.SaveRequest{
-				Namespace: stageNamespace, Raw: bytes.NewReader(data), DeclaredLength: int64(len(data)),
+		writers.Go(func() {
+			_, domain := store.Save(ctx, savedupload.SaveRequest{
+				Namespace: namespace, Raw: bytes.NewReader(data), DeclaredLength: int64(len(data)),
 				Admit: func(ctx context.Context, observed savedupload.SaveObservation) *consolecore.Error {
 					if domain := check(ctx, observed); domain != nil {
 						return domain
@@ -455,46 +486,79 @@ func TestSavedUploadConcurrentQuotaAdmission(t *testing.T) {
 					}
 				},
 			})
-			results <- completed{result, domain}
-		}()
+			results <- domain
+		})
 	}
 	for range 2 {
 		select {
 		case <-admitted:
 		case failure := <-results:
-			t.Fatalf("writer failed before both admissions: %v", failure.domain)
+			t.Fatalf("writer finished before both admissions: %v", failure)
 		case <-ctx.Done():
 			t.Fatal("independent writers could not both reach admission")
 		}
 	}
-	if usage, domain := store.Usage(stageNamespace); usage != 0 || domain != nil {
-		t.Fatalf("staged files counted in quota: %d (%v)", usage, domain)
-	}
+	whileStaged()
+	close(release)
 	for range 2 {
-		release <- struct{}{}
-	}
-	for range 2 {
-		finish := <-results
-		if finish.domain != nil {
-			t.Fatal(finish.domain)
-		}
-		file, _, domain := store.OpenRaw(stageNamespace, finish.result.UploadID)
-		if domain != nil {
+		if domain := <-results; domain != nil {
 			t.Fatal(domain)
 		}
-		actual, err := io.ReadAll(file)
-		file.Close()
-		if err != nil || !bytes.Equal(actual, originals[finish.result.TraceID]) {
-			t.Fatalf("concurrent publication differs for %s (%v)", finish.result.TraceID, err)
+	}
+	return originals
+}
+
+func TestPostgresSavedUploadConcurrentQuotaAdmission(t *testing.T) {
+	fixture := startQuotaIntegration(t, "concurrent_quota", false)
+	raw := savedUploadFixtureBytes(t)
+	namespace := fixture.app.Namespace
+	admissionLimit := strconv.Itoa(len(raw))
+	fixture.reload(quotaReloadFields(namespace, "{manual-upload-bytes: "+admissionLimit+"}", 21))
+	store := fixture.state.SavedUploads
+	check := fixture.backend.checkManualUploadQuota(store, namespace)
+	originals := saveConcurrentQuotaUploads(t, fixture.ctx, store, namespace, raw, check, func() {
+		fixture.check(t, namespace, expectedQuotaRows(0, admissionLimit, "202", "303", nil))
+	})
+	want := len(originals["trace-a"]) + len(originals["trace-b"])
+	if want <= len(raw) {
+		t.Fatal("fixture cannot exercise concurrent overshoot")
+	}
+	fixture.check(t, namespace, expectedQuotaRows(want, admissionLimit, "202", "303", nil))
+	checkOriginals := func() {
+		t.Helper()
+		list := fixture.sendUpload(http.MethodGet, "", nil)
+		list.want(t, 200, "trace-a", "trace-b")
+		for traceID, expected := range originals {
+			item := "/" + savedupload.IDForTrace(traceID)
+			download := fixture.sendUpload(http.MethodGet, item+"/raw", nil)
+			download.want(t, 200)
+			if !bytes.Equal(download.body, expected) {
+				t.Fatalf("concurrent publication differs for %s", traceID)
+			}
 		}
 	}
-	want := int64(len(originals["trace-a"]) + len(originals["trace-b"]))
-	if usage, domain := store.Usage(stageNamespace); usage != want || domain != nil || usage <= int64(len(raw)) {
-		t.Fatalf("concurrent committed usage: %d (%v), expected %d", usage, domain, want)
+	checkOriginals()
+	fixture.save(raw, savedFixtureTraceID, false).want(t, 409, "manual_upload_quota_exceeded",
+		fmt.Sprintf(`"currentUsageBytes":%d`, want), fmt.Sprintf(`"excessBytes":%d`, want))
+
+	retainedTrace, _ := retentionTrace(t, fixture.engineRoot, namespace, 1, 24, "ALWAYS", false, "eligible trace")
+	retainedPack, _ := fixture.seedPack(t, fixture.app, "eligible pack", false)
+	fixture.reload(quotaReloadFields(namespace, "{manual-upload-bytes: 0, engine-trace-bytes: 0, pack-history-bytes: 0}", 22))
+	fixture.run(t, newRetentionPass(fixture.engineRoot, fixture.client, fixture.logger))
+	requireRetentionMissing(t, retainedTrace)
+	requireRetentionMissing(t, retainedPack)
+	checkOriginals()
+	summary, measured := fixture.state.retentionUsage.get(selectionFor(fixture.app).creation())
+	if !measured || summary.Engine.Bytes != 0 || summary.Packs.Bytes != 0 {
+		t.Fatalf("eligible cleanup did not report both empty collections: %+v present=%v", summary, measured)
 	}
-	var quota *manualUploadQuotaError
-	domain := check(ctx, savedupload.SaveObservation{IncomingSizeBytes: 1})
-	if !errors.As(domain, &quota) || quota.CurrentUsageBytes != want || quota.ExcessBytes != uint64(want-int64(len(raw))+1) {
-		t.Fatalf("next increasing save did not include concurrent overage: %v", domain)
-	}
+	fixture.check(t, namespace, expectedQuotaRows(want, "0", "0", "0", &summary))
+	original := originals["trace-a"]
+	fixture.save(original, "trace-a", true).want(t, 200)
+	fixture.check(t, namespace, expectedQuotaRows(want, "0", "0", "0", &summary))
+	smaller := bytes.TrimSuffix(original, []byte("\n"))
+	fixture.save(smaller, "trace-a", true).want(t, 200)
+	fixture.check(t, namespace, expectedQuotaRows(want-len(original)+len(smaller), "0", "0", "0", &summary))
+	fixture.sendUpload(http.MethodDelete, "/"+savedupload.IDForTrace("trace-a"), nil).want(t, 204)
+	fixture.check(t, namespace, expectedQuotaRows(len(originals["trace-b"]), "0", "0", "0", &summary))
 }

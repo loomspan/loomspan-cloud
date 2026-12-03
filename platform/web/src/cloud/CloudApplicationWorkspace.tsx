@@ -108,6 +108,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
               <NavLink to={browserApplicationPath(selected.applicationId, "active-executions")}>Active Executions</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "runs")}>Run History</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "trace-storage")}>Trace Storage</NavLink>
+              <NavLink to={browserApplicationPath(selected.applicationId, "quotas")}>Quota</NavLink>
             </>}
         </nav>
       </section>

@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +23,8 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webassets"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webhost"
 )
 
 type retentionLogBuffer struct {
@@ -49,12 +54,19 @@ type retentionIntegration struct {
 	logger                            *slog.Logger
 	logs                              *retentionLogBuffer
 	reload                            func(string)
-	restart                           func() *Backend
+	restart                           func() (*Backend, retentionClient)
+	origin                            string
+	issuer                            *restIssuer
 }
 
 func newRetentionIntegration(t *testing.T, suffix string, packRemoval func(string, packCandidate) error) retentionIntegration {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	return startRetentionIntegration(t, suffix, packRemoval, false)
+}
+
+func startRetentionIntegration(t *testing.T, suffix string, packRemoval func(string, packCandidate) error, browserAssets bool) retentionIntegration {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	settings := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
 	engine, packs, uploads := t.TempDir(), t.TempDir(), t.TempDir()
@@ -67,7 +79,27 @@ func newRetentionIntegration(t *testing.T, suffix string, packRemoval func(strin
 	tls := makePeerFixtureTLS(t, retentionServerName, retentionClientURI)
 	worker := writeRetentionTestTLS(t, tls.caPEM, tls.management)
 	settingsPoll := make(chan struct{})
+	issuer := newRESTIssuer(t)
+	var target atomic.Pointer[httputil.ReverseProxy]
+	frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy := target.Load()
+		if proxy == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(frontend.Close)
+	pointAt := func(readyURL string) {
+		t.Helper()
+		destination, err := url.Parse(strings.TrimSuffix(readyURL, ReadinessPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.Store(httputil.NewSingleHostReverseProxy(destination))
+	}
 	deps := StartupDependencies{
+		PublicOrigin: frontend.URL, IssuerTransport: issuer.server.Client().Transport,
 		PackRoot: packs, EngineTraceRoot: engine, ManualUploadsRoot: uploads,
 		VariableKeyFile: variableKey, ApplicationHistoryPath: history,
 		invocationClock: func() time.Time { return now }, retentionStorageHooks: &retentionStorageHooks{beforePackRemove: packRemoval},
@@ -79,24 +111,38 @@ func newRetentionIntegration(t *testing.T, suffix string, packRemoval func(strin
 			return waitFor(ctx, delay)
 		},
 	}
+	newBackend := func() *Backend {
+		backend := New()
+		if browserAssets {
+			assets, err := webassets.Embedded()
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend.browser = webhost.StaticHandler(assets, backend.browserIssuerOrigin)
+		} else {
+			backend.browser = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "browser") })
+		}
+		return backend
+	}
 	private := loopback(t)
 	deps.retentionListener = private
-	backend := New()
-	backend.browser = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "browser") })
-	address, stop, configPath := serveFixtureWithConfigPath(t, ctx, backend, settings, deps, logger)
+	backend := newBackend()
+	address, stop, configPath := serveFixtureWithConfigPath(t, ctx, backend, settings, deps, logger, issuer.url)
 	client, err := newRetentionClient("https://"+private.Addr().String(), worker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitForStatus(t, ctx, address, http.StatusOK)
+	pointAt(address)
 	waitForStatus(t, ctx, strings.TrimSuffix(address, ReadinessPath)+retentionPrefix+"/snapshot", http.StatusNotFound)
 	base, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	active := backend
 	reload := func(fields string) {
 		t.Helper()
-		current := backend.runtime.Load().reloadChanged
+		current := active.runtime.Load().reloadChanged
 		replaceConfig(t, configPath, string(base)+"reloadable:\n"+fields)
 		select {
 		case settingsPoll <- struct{}{}:
@@ -105,17 +151,24 @@ func newRetentionIntegration(t *testing.T, suffix string, packRemoval func(strin
 		}
 		awaitSignal(t, current)
 	}
-	restart := func() *Backend {
+	restart := func() (*Backend, retentionClient) {
 		t.Helper()
 		stop()
-		deps.retentionListener = nil
-		restarted := New()
-		addr, _ := serveFixture(t, ctx, restarted, settings, deps, logger)
+		restartedPrivate := loopback(t)
+		deps.retentionListener = restartedPrivate
+		restarted := newBackend()
+		addr, _ := serveFixtureFromConfig(t, ctx, restarted, configPath, deps, logger)
 		waitForStatus(t, ctx, addr, http.StatusOK)
-		return restarted
+		pointAt(addr)
+		active = restarted
+		peer, err := newRetentionClient("https://"+restartedPrivate.Addr().String(), worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return restarted, peer
 	}
 	return retentionIntegration{ctx, backend, client, stateOf(t, backend), engine, packs, uploads,
-		now.Add(-historyRetention), now.Add(-time.Hour), logger, logs, reload, restart}
+		now.Add(-historyRetention), now.Add(-time.Hour), logger, logs, reload, restart, frontend.URL, issuer}
 }
 
 func (fixture retentionIntegration) create(t *testing.T, slug string) Application {
@@ -348,12 +401,15 @@ func TestPostgresRetentionPassReuse(t *testing.T) {
 	fixture := newRetentionIntegration(t, "retention_pass_reuse", nil)
 	original := fixture.create(t, "alpha")
 	oldSelection := selectionFor(original)
+	owner := fixture.issuer.bearer(t, testissuer.OwnerEmail)
 	oldPath, _ := retentionTrace(t, fixture.engineRoot, original.Namespace, 1, 25, "ALWAYS", false, "old")
 	oldPack, _ := fixture.seedPack(t, original, "same pack path", false)
 	seedRetentionHistory(t, fixture.state.history, original.historyID, fixture.cutoff, fixture.recent)
-	fixture.reload(`  subscription-permission-check-interval: 21s
+	fixture.reload(fmt.Sprintf(`  subscription-permission-check-interval: 21s
   quota-defaults: {engine-trace-bytes: 0, pack-history-bytes: 0}
-`)
+  application-overrides:
+    %s: {manual-upload-bytes: 13}
+`, original.Namespace))
 	pass := newRetentionPass(fixture.engineRoot, fixture.client, fixture.logger)
 	var newSelection retentionSelection
 	var replacementTrace string
@@ -362,6 +418,15 @@ func TestPostgresRetentionPassReuse(t *testing.T) {
 	const replacementPack = "replacement bytes at the original ZIP filename"
 	stamp := time.Now().Add(-time.Hour).UTC()
 	accepted := retentionUsage{retentionObservation{19, stamp}, retentionObservation{27, stamp.Add(time.Minute)}}
+	prior := retentionUsage{retentionObservation{7, stamp}, retentionObservation{11, stamp.Add(time.Second)}}
+	if err := fixture.client.report(fixture.ctx, oldSelection, prior); err != nil {
+		t.Fatal(err)
+	}
+	quotas := func(want *retentionUsage) {
+		t.Helper()
+		assertQuotaRows(t, readQuotaREST(t, fixture, original.Namespace, owner), expectedQuotaRows(0, "13", "0", "0", want))
+	}
+	quotas(&prior)
 	pass.traces.afterSelection = func(_ context.Context, selection retentionSelection) error {
 		if selection != oldSelection {
 			t.Fatalf("paused on the wrong creation: %+v", selection)
@@ -379,6 +444,7 @@ func TestPostgresRetentionPassReuse(t *testing.T) {
 		if newSelection.Namespace != oldSelection.Namespace || newSelection.CreationID == oldSelection.CreationID {
 			t.Fatal("slug was not recreated with a fresh application creation")
 		}
+		quotas(nil)
 		_, replacementTrace = retentionTrace(t, fixture.engineRoot, replacement.Namespace, 1, 26, "ALWAYS", false, "replacement trace")
 		retainedTestWrite(t, fixture.packRoot, replacement.Namespace, filepath.Base(oldPack), replacementPack)
 		seedRetentionHistory(t, fixture.state.history, replacement.historyID, fixture.cutoff, fixture.recent)
@@ -397,6 +463,7 @@ func TestPostgresRetentionPassReuse(t *testing.T) {
 	if _, err := fixture.client.trimPacks(fixture.ctx, oldSelection, 0); err == nil || !strings.Contains(err.Error(), "409") {
 		t.Fatalf("stale pack trim was not rejected: %v", err)
 	}
+	quotas(&accepted)
 	requireRetentionContents(t, oldPath, replacementTrace)
 	requireRetentionContents(t, oldPack, replacementPack)
 	assertRetentionHistory(t, fixture.state.history, newSelection.CreationID, fixture.cutoff, fixture.recent)
@@ -463,7 +530,7 @@ func TestPostgresRetentionUsage(t *testing.T) {
 		t.Fatalf("Deleting creation accepted a report: %v", err)
 	}
 	assertFirst()
-	restarted := fixture.restart()
+	restarted, _ := fixture.restart()
 	if _, ok := restarted.runtime.Load().retentionUsage.get(selection.creation()); ok {
 		t.Fatal("restarted backend carried over a pre-start observation")
 	}
@@ -494,8 +561,9 @@ func TestPostgresRetentionPassPartialFailure(t *testing.T) {
 				return nil
 			})
 			alpha, beta := fixture.create(t, "alpha"), fixture.create(t, "beta")
+			owner := fixture.issuer.bearer(t, testissuer.OwnerEmail)
 			previousTime := time.Now().Add(-time.Minute).UTC()
-			prior := retentionUsage{retentionObservation{91, previousTime}, retentionObservation{92, previousTime}}
+			prior := retentionUsage{retentionObservation{91, previousTime}, retentionObservation{92, previousTime.Add(time.Second)}}
 			if err := fixture.client.report(fixture.ctx, selectionFor(alpha), prior); err != nil {
 				t.Fatal(err)
 			}
@@ -519,6 +587,11 @@ func TestPostgresRetentionPassPartialFailure(t *testing.T) {
 			fixture.reload(`  subscription-permission-check-interval: 41s
   quota-defaults: {engine-trace-bytes: 0, pack-history-bytes: 0}
 `)
+			quotas := func(report *retentionUsage) {
+				t.Helper()
+				assertQuotaRows(t, readQuotaREST(t, fixture, alpha.Namespace, owner), expectedQuotaRows(0, quotaDefault, "0", "0", report))
+			}
+			quotas(&prior)
 			peer := &retentionRecordingPeer{
 				retentionPeer: fixture.client, calls: make(map[string][]string),
 				reportError: scenario.name == "report request lost", loseAck: scenario.name == "report response lost",
@@ -577,6 +650,7 @@ func TestPostgresRetentionPassPartialFailure(t *testing.T) {
 				(peer.loseAck && (last.Engine.Bytes != 0 || last.Packs.Bytes != 0 || !last.Engine.MeasuredAt.After(previousTime))) {
 				t.Fatalf("failed pass or lost acknowledgment produced wrong report: %+v, before %+v, present=%v", last, prior, ok)
 			}
+			quotas(&last)
 			logs := fixture.logs.String()
 			assertRetentionLog(t, logs, "Application retention failed", alpha.Namespace, fmt.Sprintf(`"step":%q`, scenario.step))
 			freed := func(values []string) int {
@@ -614,10 +688,12 @@ func TestPostgresRetentionPassPartialFailure(t *testing.T) {
 				t.Fatalf("retry did not use fresh inventory: %v", peer.calls)
 			}
 			assertRetentionHistory(t, fixture.state.history, alpha.historyID, fixture.recent)
-			if got, ok := fixture.state.retentionUsage.get(selectionFor(alpha).creation()); !ok || got.Engine.Bytes != 0 || got.Packs.Bytes != 0 ||
-				!got.Engine.MeasuredAt.After(last.Engine.MeasuredAt) {
+			got, ok := fixture.state.retentionUsage.get(selectionFor(alpha).creation())
+			if !ok || got.Engine.Bytes != 0 || got.Packs.Bytes != 0 ||
+				!got.Engine.MeasuredAt.After(last.Engine.MeasuredAt) || !got.Packs.MeasuredAt.After(last.Packs.MeasuredAt) {
 				t.Fatalf("fresh retry failed to measure empty stores: %+v present=%v", got, ok)
 			}
+			quotas(&got)
 		})
 	}
 }

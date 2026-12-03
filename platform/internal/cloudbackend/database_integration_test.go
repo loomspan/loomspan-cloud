@@ -333,6 +333,12 @@ func serveFixtureWithConfigPath(t *testing.T, ctx context.Context, backend *Back
     password-file: %q
     tls: {mode: %q}
 `, issuerURL, settings.Host, settings.Port, settings.Database, settings.User, settings.PasswordFile, settings.TLSMode))
+	address, stop := serveFixtureFromConfig(t, ctx, backend, path, deps, logger)
+	return address, stop, path
+}
+
+func serveFixtureFromConfig(t *testing.T, ctx context.Context, backend *Backend, path string, deps StartupDependencies, logger *slog.Logger) (string, func()) {
+	t.Helper()
 	listener := loopback(t)
 	serverCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -344,7 +350,7 @@ func serveFixtureWithConfigPath(t *testing.T, ctx context.Context, backend *Back
 		}
 	})
 	t.Cleanup(stop)
-	return "http://" + listener.Addr().String() + ReadinessPath, stop, path
+	return "http://" + listener.Addr().String() + ReadinessPath, stop
 }
 
 // servePostgresGate relays real PostgreSQL traffic once enabled. When a TLS test

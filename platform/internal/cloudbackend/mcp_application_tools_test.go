@@ -34,7 +34,8 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		"publish_pack": "applicationId selectedRevisionId currentStagedRevisionId?", "restart_application": "applicationId",
 		"get_invocation_documentation": "applicationId",
 		"get_operation_request":        "applicationId requestId", "get_latest_operation": "applicationId", "get_application_status": "applicationId",
-		"list_variables": "applicationId", "set_variable": "applicationId name value", "remove_variable": "applicationId name",
+		"get_application_quotas": "applicationId",
+		"list_variables":         "applicationId", "set_variable": "applicationId name value", "remove_variable": "applicationId name",
 		"set_mission_timeout": "applicationId override", "set_trace_policy": "applicationId tracePersistencePolicy",
 		"set_requests_enabled": "applicationId requestsEnabled",
 		"get_operations_log":   "applicationId from? to? cursor? actor? action? requestId? status?",
@@ -118,6 +119,10 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			t.Errorf("%s required field list does not match %s", tool.Name, tool.InputSchema)
 		}
 		switch tool.Name {
+		case "get_application_quotas":
+			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+				t.Error("get_application_quotas must advertise read-only access")
+			}
 		case "list_packs":
 			if string(schema.Properties["includeValidation"].Default) != "false" {
 				t.Error("list_packs is missing the false validation default")

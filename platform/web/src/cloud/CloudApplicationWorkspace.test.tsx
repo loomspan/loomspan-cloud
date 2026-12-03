@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { RouterProvider } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { cloudMemoryRouter } from "../app/routes";
+import { consoleOnlyModules } from "../app/modules";
 import { cloudAuthClient, type CloudProfile } from "./auth";
 import { CloudSessionProvider } from "./CloudSessionProvider";
 
@@ -75,6 +76,128 @@ const confirmedAt = "2026-11-30T12:34:00Z";
 function readCount(requests: ReturnType<typeof mount>["requests"], url: string) {
   return requests.mock.calls.filter(([path, init]) => path === url && (!init?.method || init.method === "GET")).length;
 }
+
+const quotaMeasuredAt = "2026-11-03T04:00:00.123456789Z";
+const quotaPackAt = "2026-11-03T04:01:00.12345679Z";
+const quotaUnavailable = "Application quotas are unavailable. Retry the request.";
+const quotaDenied = "You do not have permission for this application operation.";
+
+function quotaResponse(used: string, observed = false) {
+  return Response.json({
+    manualUploads: { usedBytes: used, effectiveLimitBytes: "100000000" },
+    retainedEngineTraces: { effectiveLimitBytes: "9223372036854775807",
+      usedBytes: observed ? "0" : null, measuredAt: observed ? quotaMeasuredAt : null },
+    eligiblePackHistory: { effectiveLimitBytes: "0",
+      usedBytes: observed ? "9007199254740993" : null, measuredAt: observed ? quotaPackAt : null },
+  });
+}
+
+test.each(["Manager", "Owner"])("opens and refreshes exact quota rows for a %s", async (role) => {
+  let load = () => Promise.resolve(quotaResponse("123456"));
+  const { requests } = mount("/applications/shared/quotas", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", role)] });
+    if (url === appPath("shared", "/quotas")) return load();
+  });
+  expect(await screen.findByRole("link", { name: "Quota" })).toHaveAttribute("href", "/applications/shared/quotas");
+  await screen.findByRole("table");
+  expect(screen.getAllByText("Awaiting first measurement")).toHaveLength(2);
+  expect(screen.getByText("123456", { exact: true })).toBeVisible();
+  let finish!: (response: Response) => void;
+  load = () => new Promise((resolve) => { finish = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.getByText("Loading quotas…")).toBeVisible();
+  await act(async () => finish(quotaResponse("654321", true)));
+  expect(screen.getByText("9007199254740993", { exact: false, selector: "td" })).toBeVisible();
+  expect(screen.getByText("9223372036854775807", { exact: true })).toBeVisible();
+  expect(screen.getByText(quotaMeasuredAt)).toHaveAttribute("dateTime", quotaMeasuredAt);
+  expect(screen.getByText(quotaPackAt)).toHaveAttribute("dateTime", quotaPackAt);
+  expect(screen.getByRole("row", { name: /Retained engine traces 0/ })).toBeVisible();
+  load = () => Promise.resolve(Response.json({ message: quotaUnavailable }, { status: 503 }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(quotaUnavailable);
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  load = () => Promise.resolve(quotaResponse("789123"));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("789123", { exact: true })).toBeVisible();
+  expect(readCount(requests, appPath("shared", "/quotas"))).toBe(4);
+});
+
+test.each([["Caller", quotaDenied], [null, "Application not found."]])(
+  "denies direct quota requests with %s discovery access", async (role, message) => {
+    const { requests } = mount("/applications/shared/quotas", (url) => {
+      if (url === "/api/cloud/v1/applications") return Response.json({ applications: role ? [app("shared", role)] : [] });
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(message!);
+    expect(screen.queryByRole("link", { name: "Quota" })).not.toBeInTheDocument();
+    expect(readCount(requests, appPath("shared", "/quotas"))).toBe(0);
+    expect(consoleOnlyModules.flatMap((module) => module.routes).some((route) => route.path?.includes("quotas"))).toBe(false);
+  },
+);
+
+test("discards delayed quota results when selection or access changes", async () => {
+  const pending: { signal: AbortSignal | null | undefined; finish(response: Response): void }[] = [];
+  let role = "Owner";
+  let holdSecond = false;
+  vi.useFakeTimers();
+  try {
+    const { router, requests } = mount("/applications/first/quotas", (url, init) => {
+      if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("first", "Manager"), app("second", role)] });
+      if (url === appPath("second", "/quotas") && !holdSecond) return quotaResponse("20202");
+      if (url === appPath("first", "/quotas") || url === appPath("second", "/quotas")) {
+        return new Promise((finish) => { pending.push({ signal: init?.signal, finish }); });
+      }
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(pending).toHaveLength(1);
+    await act(() => router.navigate("/applications/second/quotas"));
+    expect(screen.getByText("20202")).toBeVisible();
+    expect(pending[0]?.signal?.aborted).toBe(true);
+    await act(async () => pending[0]?.finish(quotaResponse("10101")));
+    expect(screen.queryByText("10101")).not.toBeInTheDocument();
+    holdSecond = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(pending).toHaveLength(2);
+    role = "Caller";
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(quotaDenied);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(pending[1]?.signal?.aborted).toBe(true);
+    await act(async () => pending[1]?.finish(quotaResponse("30303")));
+    expect(screen.queryByText("30303")).not.toBeInTheDocument();
+    expect(readCount(requests, appPath("second", "/quotas"))).toBe(2);
+    role = "Manager";
+    holdSecond = false;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("20202")).toBeVisible();
+    expect(readCount(requests, appPath("second", "/quotas"))).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("reissues the selected quota read when the Cloud connection recovers", async () => {
+  let connected = true;
+  let used = "10101";
+  const { requests } = mount("/applications/shared/quotas", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (!connected) throw new TypeError("Network disconnected");
+    if (url === appPath("shared", "/quotas")) return quotaResponse(used);
+  });
+  await screen.findByText("10101");
+  connected = false;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
+  await screen.findByText("Disconnected");
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  connected = true;
+  used = "20202";
+  window.dispatchEvent(new Event("online"));
+  expect(await screen.findByText("20202")).toBeVisible();
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  expect(readCount(requests, appPath("shared", "/quotas"))).toBe(3);
+});
 
 test.each(["invocations", "operations"] as const)("searches %s and refreshes only the visible first page", async (tab) => {
   const historyRoute = appPath("shared", tab === "invocations" ? "/invocation-history" : "/operations-log");

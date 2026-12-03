@@ -12,9 +12,9 @@ Managers can determine how much space the application uses and which observation
 
 ## Acceptance criteria
 
-- [ ] REST, local MCP client and browser agree on all three rows before first report, after reports, after restart and after a limit reload. Manual deletes and valid replacements immediately change the next usage read.
-- [ ] Verify concurrent save overshoot is visible, lowering a limit preserves existing files, growth is rejected while over quota, and a later neutral/decreasing overwrite or deletion can proceed. Bad override yields unavailable and recovery restores live values.
-- [ ] Manager access is rechecked on every read. A report for the old creation cannot populate the replacement’s screen, and a failed cleanup cannot advance its last successful measurement.
+- [x] REST, local MCP client and browser agree on all three rows before first report, after reports, after restart and after a limit reload. Manual deletes and valid replacements immediately change the next usage read.
+- [x] Verify concurrent save overshoot is visible, lowering a limit preserves existing files, growth is rejected while over quota, and a later neutral/decreasing overwrite or deletion can proceed. Bad override yields unavailable and recovery restores live values.
+- [x] Manager access is rechecked on every read. A report for the old creation cannot populate the replacement’s screen, and a failed cleanup cannot advance its last successful measurement.
 
 ## Context
 

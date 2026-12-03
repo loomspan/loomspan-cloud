@@ -67,8 +67,22 @@ export function applicationPath(applicationId: string, resource: string) {
   return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
 }
 
-export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions" | "runs") {
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions" | "runs" | "quotas") {
   return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
+}
+
+type MeasuredQuota = { effectiveLimitBytes: string } & (
+  { usedBytes: null; measuredAt: null } | { usedBytes: string; measuredAt: string }
+);
+
+export type ApplicationQuotaView = {
+  manualUploads: { usedBytes: string; effectiveLimitBytes: string };
+  retainedEngineTraces: MeasuredQuota;
+  eligiblePackHistory: MeasuredQuota;
+};
+
+export function getApplicationQuotas(request: CloudRequest, applicationId: string, signal: AbortSignal) {
+  return applicationJSON<ApplicationQuotaView>(request, applicationPath(applicationId, "quotas"), { signal });
 }
 
 export type InvocationRecord = {
