@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
+	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
@@ -81,6 +83,8 @@ type retainedRuns struct {
 	mu              sync.RWMutex
 	initialComplete bool
 	namespaces      map[string]retainedSessions
+	traceSessions   map[string]map[string]map[string]struct{}
+	wrapOriginal    func(*os.File) retainedReader
 
 	// Worker seams establish bounded and interruptible test observations.
 	ticks          <-chan time.Time
@@ -99,10 +103,29 @@ func newRetainedRuns(root string, logger *slog.Logger) *retainedRuns {
 		root: root, logger: logger,
 		hints:         make(chan retainedHint, retainedHintCapacity),
 		namespaces:    make(map[string]retainedSessions),
+		traceSessions: make(map[string]map[string]map[string]struct{}),
 		readDir:       (*os.File).ReadDir,
 		statNamespace: (*os.Root).Lstat,
 		readSummary:   traceanalysis.ReadRetainedSummary,
 	}
+}
+
+func (runs *retainedRuns) lookupTrace(namespace, traceID string) (retainedRun, retainedLookupStatus) {
+	runs.mu.RLock()
+	defer runs.mu.RUnlock()
+	sessions := runs.traceSessions[namespace][traceID]
+	if len(sessions) == 1 {
+		for sessionID := range sessions {
+			candidates := runs.namespaces[namespace][sessionID]
+			if len(candidates) == 1 {
+				return candidates[traceID], retainedHit
+			}
+		}
+	}
+	if !runs.initialComplete {
+		return retainedRun{}, retainedLoading
+	}
+	return retainedRun{}, retainedAbsent
 }
 
 func (runs *retainedRuns) lookup(namespace, sessionID string) (retainedRun, retainedLookupStatus) {
@@ -140,18 +163,30 @@ func (runs *retainedRuns) snapshot(namespace string) retainedSnapshot {
 	return result
 }
 
+func (runs *retainedRuns) loading() bool {
+	runs.mu.RLock()
+	defer runs.mu.RUnlock()
+	return !runs.initialComplete
+}
+
 func (runs *retainedRuns) update(hint retainedHint, run retainedRun) {
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
 	sessions := runs.namespaces[hint.namespace]
 	candidates := sessions[hint.sessionID]
+	traces := runs.traceSessions[hint.namespace]
 	if run.sessionID == "" {
 		delete(candidates, hint.traceID)
+		delete(traces[hint.traceID], hint.sessionID)
+		if len(traces[hint.traceID]) == 0 {
+			delete(traces, hint.traceID)
+		}
 		if len(candidates) == 0 {
 			delete(sessions, hint.sessionID)
 		}
 		if len(sessions) == 0 {
 			delete(runs.namespaces, hint.namespace)
+			delete(runs.traceSessions, hint.namespace)
 		}
 		return
 	}
@@ -163,6 +198,14 @@ func (runs *retainedRuns) update(hint retainedHint, run retainedRun) {
 		candidates = make(map[string]retainedRun)
 		sessions[hint.sessionID] = candidates
 	}
+	if traces == nil {
+		traces = make(map[string]map[string]struct{})
+		runs.traceSessions[hint.namespace] = traces
+	}
+	if traces[hint.traceID] == nil {
+		traces[hint.traceID] = make(map[string]struct{})
+	}
+	traces[hint.traceID][hint.sessionID] = struct{}{}
 	candidates[hint.traceID] = run
 }
 
@@ -304,6 +347,7 @@ func (runs *retainedRuns) dropNamespace(namespace string) {
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
 	delete(runs.namespaces, namespace)
+	delete(runs.traceSessions, namespace)
 }
 
 func (runs *retainedRuns) indexedFiles(namespace string) []retainedHint {
@@ -421,10 +465,10 @@ func openRetainedNamespace(root *os.Root, namespace string) (*os.Root, os.FileIn
 	opened, err := app.Stat(".")
 	if err != nil || !os.SameFile(before, opened) {
 		app.Close()
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, errRetainedChanged
+		if err != nil {
+			return nil, nil, err
 		}
-		return nil, nil, errors.Join(errRetainedChanged, err)
+		return nil, nil, errRetainedChanged
 	}
 	return app, opened, nil
 }
@@ -517,6 +561,84 @@ func (runs *retainedRuns) readCandidate(ctx context.Context, app *os.Root, direc
 
 func sameRetainedFile(a, b os.FileInfo) bool {
 	return b.Mode().IsRegular() && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func (runs *retainedRuns) openOriginal(run retainedRun) (*retainedOriginal, *consolecore.Error) {
+	root, err := os.OpenRoot(runs.root)
+	if err != nil {
+		return nil, retainedOpenError(err)
+	}
+	app, directory, err := openRetainedNamespace(root, run.namespace)
+	if err != nil {
+		root.Close()
+		return nil, retainedOpenError(err)
+	}
+	fail := func(err error) (*retainedOriginal, *consolecore.Error) {
+		app.Close()
+		root.Close()
+		return nil, retainedOpenError(err)
+	}
+	filename := filepath.Base(run.location.relative)
+	confirm := func() error {
+		if err := runs.requireNamespace(root, run.namespace, run.location.directory); err != nil {
+			return err
+		}
+		info, err := app.Lstat(filename)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !os.SameFile(run.location.file, info) {
+			return errRetainedChanged
+		}
+		if runtime.GOOS != "windows" {
+			return nil
+		}
+		// On Windows an identity-preserving rename can
+		// keep the old lookup reachable under a noncanonical spelling.
+		exact, err := openRetainedFile(app, run.namespace, filename)
+		if err != nil {
+			return err
+		}
+		defer exact.Close()
+		opened, err := exact.Stat()
+		if err != nil {
+			return err
+		}
+		if !opened.Mode().IsRegular() || !os.SameFile(run.location.file, opened) {
+			return errRetainedChanged
+		}
+		return nil
+	}
+	if !os.SameFile(run.location.directory, directory) {
+		return fail(errRetainedChanged)
+	}
+	if err := confirm(); err != nil {
+		return fail(err)
+	}
+	file, err := openRetainedFile(app, run.namespace, filename)
+	if err != nil {
+		if current := confirm(); current != nil {
+			err = current
+		}
+		return fail(err)
+	}
+	info, err := file.Stat()
+	if err == nil {
+		if !info.Mode().IsRegular() || !os.SameFile(run.location.file, info) {
+			err = errRetainedChanged
+		} else {
+			err = confirm()
+		}
+	}
+	if err != nil {
+		file.Close()
+		return fail(err)
+	}
+	var reader retainedReader = file
+	if runs.wrapOriginal != nil {
+		reader = runs.wrapOriginal(file)
+	}
+	return &retainedOriginal{retainedReader: reader, file: file, info: info, root: root, app: app, confirm: confirm}, nil
 }
 
 func (runs *retainedRuns) logIO(ctx context.Context, namespace, filename string, err error) {

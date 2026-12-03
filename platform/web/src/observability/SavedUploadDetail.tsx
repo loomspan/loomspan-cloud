@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { uploadProblem } from "../api/savedUploads";
 import { useApplicationResource } from "../cloud/useApplicationResource";
-import { SavedTraceExplorer } from "./TraceExplorer";
+import { PersistentTraceExplorer } from "./TraceExplorer";
 import { SavedUploadDownload, SavedUploadRemove, UploadError, type UploadView } from "./SavedUploads";
 
 type Props = {
@@ -64,5 +64,6 @@ function SavedAnalysis({ view, namespace, uploadId, traceId }: { view: UploadVie
     return () => controller.abort();
   }, []);
   const analysis = useMemo(() => signal && view.api.analysis(namespace, uploadId, signal), [view.api, namespace, uploadId, signal]);
-  return analysis ? <SavedTraceExplorer traceId={traceId} namespace={namespace} revision={view.revision} analysis={analysis} /> : null;
+  return analysis ? <PersistentTraceExplorer source="SAVED_UPLOAD" traceId={traceId} namespace={namespace}
+    selectionId={uploadId} revision={view.revision} analysis={analysis} /> : null;
 }

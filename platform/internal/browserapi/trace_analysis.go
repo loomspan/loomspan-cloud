@@ -40,15 +40,16 @@ var analysisHandlers = map[string]func(*Router, http.ResponseWriter, *http.Reque
 	"raw-record-range":   (*Router).traceAnalysisRawRecordRange,
 }
 
-type savedAnalysisRoute struct {
-	resolve    func(http.ResponseWriter, *http.Request) (evidence.Reference, artifact.Handle, bool)
+type persistentAnalysisRoute struct {
+	source     evidence.Source
+	resolve    func(http.ResponseWriter, *http.Request, string) (evidence.Reference, artifact.Handle, bool)
 	writeError func(http.ResponseWriter, *consolecore.Error)
 }
 
-// ServeSavedAnalysis reuses the Console query handlers after a scoped adapter
+// ServePersistentAnalysis reuses the Console query handlers after a scoped adapter
 // supplies its authorized resolver and its own domain error writer.
-func ServeSavedAnalysis(w http.ResponseWriter, r *http.Request, operation string, analysis TraceAnalysisService,
-	resolve func(http.ResponseWriter, *http.Request) (evidence.Reference, artifact.Handle, bool),
+func ServePersistentAnalysis(w http.ResponseWriter, r *http.Request, operation string, analysis TraceAnalysisService, source evidence.Source,
+	resolve func(http.ResponseWriter, *http.Request, string) (evidence.Reference, artifact.Handle, bool),
 	writeDomain func(http.ResponseWriter, *consolecore.Error),
 ) {
 	handler := analysisHandlers[operation]
@@ -60,21 +61,21 @@ func ServeSavedAnalysis(w http.ResponseWriter, r *http.Request, operation string
 		writeDomain(w, consolecore.NewError(consolecore.CodeLocalStorageUnavailable, "Trace analysis is unavailable.", "", consolecore.Details{}, nil))
 		return
 	}
-	router := &Router{options: Options{TraceAnalysis: analysis}, savedAnalysis: &savedAnalysisRoute{resolve: resolve, writeError: writeDomain}}
+	router := &Router{options: Options{TraceAnalysis: analysis}, persistentAnalysis: &persistentAnalysisRoute{source: source, resolve: resolve, writeError: writeDomain}}
 	handler(router, w, r, "")
 }
 
 func (router *Router) analysisInvalid(w http.ResponseWriter, message string) {
-	if router.savedAnalysis != nil {
-		router.savedAnalysis.writeError(w, consolecore.NewError(consolecore.CodeInvalidArgument, message, "", consolecore.Details{}, nil))
+	if router.persistentAnalysis != nil {
+		router.persistentAnalysis.writeError(w, consolecore.NewError(consolecore.CodeInvalidArgument, message, "", consolecore.Details{}, nil))
 		return
 	}
 	writeError(w, http.StatusBadRequest, "INVALID_REQUEST", message)
 }
 
 func (router *Router) analysisDomainError(w http.ResponseWriter, ref evidence.Reference, domain *consolecore.Error) {
-	if router.savedAnalysis != nil {
-		router.savedAnalysis.writeError(w, domain)
+	if router.persistentAnalysis != nil {
+		router.persistentAnalysis.writeError(w, domain)
 		return
 	}
 	writeEvidenceDomainError(w, ref, domain)
@@ -83,12 +84,13 @@ func (router *Router) analysisDomainError(w http.ResponseWriter, ref evidence.Re
 // analysis resolves consistently while retaining precise domain errors.  The
 // small wrapper also keeps every response scope-published.
 func (router *Router) resolveAnalysis(response http.ResponseWriter, request *http.Request, body *analysisRequest) (evidence.Reference, artifact.Handle, bool) {
-	if route := router.savedAnalysis; route != nil {
-		if body.TraceID != "" || (body.Source != "" && body.Source != string(evidence.SourceSavedUpload)) {
-			router.analysisInvalid(response, "Select the saved upload identified by the request path.")
+	if route := router.persistentAnalysis; route != nil {
+		if (route.source == evidence.SourceSavedUpload && body.TraceID != "") ||
+			(body.Source != "" && body.Source != string(route.source)) {
+			router.analysisInvalid(response, "Select the trace identified by the request path.")
 			return evidence.Reference{}, "", false
 		}
-		return route.resolve(response, request)
+		return route.resolve(response, request, body.TraceID)
 	}
 	if router.options.TraceAnalysis == nil || router.options.Artifacts == nil {
 		reportUnavailable(response)
@@ -132,7 +134,11 @@ func (router *Router) traceAnalysisSummary(w http.ResponseWriter, r *http.Reques
 		router.analysisDomainError(w, s, d)
 		return
 	}
-	router.writeEvidenceJSON(w, s, summaryDTO{EntrySkill: v.EntrySkill, GenerationID: v.GenerationID, EntryNamespace: v.EntryNamespace, NamespaceGenerationIDs: maps.Clone(v.NamespaceGenerationIDs), Source: s.Source, TargetScopeID: string(s.TargetScope), TraceID: v.Context.TraceID, SessionID: v.Context.SessionID, Outcome: v.Outcome, TerminalFailureID: v.TerminalFailureID, ConfiguredLimits: configuredLimitsDTOValue(v.ConfiguredLimits), RecordCount: v.RecordCount, FrameCount: v.FrameCount, PlanCount: v.PlanCount, AttemptCount: v.AttemptCount, RetryCount: v.RetryCount, ValidationCount: v.ValidationCount, FailureCount: v.FailureCount, PayloadCount: v.PayloadCount, GapCount: v.GapCount, UncertaintyCount: v.UncertaintyCount, RootFrameIDs: append([]string{}, v.RootFrameIDs...), AttributedUsage: usageDTOValue(v.AttributedUsage), TerminalUsage: usageDTOValue(v.TerminalUsage), UnattributedUsage: usageDTOValue(v.UnattributedUsage), UnframedAttributedUsage: usageDTOValue(v.UnframedAttributed), UsageComplete: v.UsageComplete})
+	router.writeEvidenceJSON(w, s, ProjectTraceSummary(s, v))
+}
+
+func ProjectTraceSummary(s evidence.Reference, v traceanalysis.TraceSummary) summaryDTO {
+	return summaryDTO{EntrySkill: v.EntrySkill, GenerationID: v.GenerationID, EntryNamespace: v.EntryNamespace, NamespaceGenerationIDs: maps.Clone(v.NamespaceGenerationIDs), Source: s.Source, TargetScopeID: string(s.TargetScope), TraceID: v.Context.TraceID, SessionID: v.Context.SessionID, Outcome: v.Outcome, TerminalFailureID: v.TerminalFailureID, ConfiguredLimits: configuredLimitsDTOValue(v.ConfiguredLimits), RecordCount: v.RecordCount, FrameCount: v.FrameCount, PlanCount: v.PlanCount, AttemptCount: v.AttemptCount, RetryCount: v.RetryCount, ValidationCount: v.ValidationCount, FailureCount: v.FailureCount, PayloadCount: v.PayloadCount, GapCount: v.GapCount, UncertaintyCount: v.UncertaintyCount, RootFrameIDs: append([]string{}, v.RootFrameIDs...), AttributedUsage: usageDTOValue(v.AttributedUsage), TerminalUsage: usageDTOValue(v.TerminalUsage), UnattributedUsage: usageDTOValue(v.UnattributedUsage), UnframedAttributedUsage: usageDTOValue(v.UnframedAttributed), UsageComplete: v.UsageComplete}
 }
 
 func (router *Router) traceAnalysisPlans(w http.ResponseWriter, r *http.Request, _ string) {

@@ -86,7 +86,7 @@ declare module "node:events" {
 }
 
 declare module "node:crypto" {
-  type Hash = { update(data: string): Hash; digest(encoding: "hex"): string };
+  type Hash = { update(data: string | Uint8Array): Hash; digest(encoding: "hex"): string };
   export function createHash(algorithm: string): Hash;
 }
 

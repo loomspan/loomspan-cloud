@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
@@ -20,11 +21,13 @@ const (
 	ImportTraceToolName       = "import_trace"
 	DeleteSavedUploadToolName = "delete_saved_upload"
 	savedUploadSource         = string(evidence.SourceSavedUpload)
+	retainedRunSource         = string(evidence.SourceRetainedRun)
 )
 
 // PersistentTraceOperations carries the operations authorized by each profile.
 // Raw and analysis use the same explicit selectors and open independent snapshots.
 type PersistentTraceOperations struct {
+	Retained   RetainedTraceOperations
 	Namespaces func() ([]string, error)
 	List       func(context.Context, string) ([]savedupload.Entry, error)
 	Resolve    func(context.Context, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, error)
@@ -32,6 +35,27 @@ type PersistentTraceOperations struct {
 	Preview    func(context.Context, string, func() (savedupload.Stream, error)) (savedupload.PreviewResult, error)
 	Save       func(context.Context, string, func() (savedupload.Stream, savedupload.Confirmation, error)) (savedupload.Upload, error)
 	Delete     func(context.Context, string, string) error
+}
+
+type RetainedTraceOperations struct {
+	List    func(context.Context, string, string) (RetainedTraceList, error)
+	Resolve func(context.Context, string, string, bool) (evidence.Reference, artifact.Handle, error)
+	OpenRaw func(context.Context, string, string) (traceanalysis.RawSnapshot, evidence.Reference, error)
+}
+
+type RetainedTraceList struct {
+	Items     []RetainedTrace
+	Loading   bool
+	CreatedAt time.Time
+}
+
+type RetainedTrace struct {
+	TraceID       string
+	SessionID     string
+	EntrySkill    string
+	Outcome       string
+	StartedAt     time.Time
+	ElapsedMillis float64
 }
 
 type LocalSavedUploadService interface {

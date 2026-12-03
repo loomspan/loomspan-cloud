@@ -16,7 +16,7 @@ export async function downloadTrace(request: CloudRequest, path: string, filenam
       throw error;
     }
     signal.throwIfAborted();
-    const response = await applicationResponse(request, path, { signal });
+    const response = await applicationResponse(request, path, { signal, cache: "no-store" });
     if (!response.body) throw new Error("The trace download was empty.");
     const body = response.body;
     let destination: WritableStream<Uint8Array>;
@@ -51,7 +51,7 @@ export async function downloadTrace(request: CloudRequest, path: string, filenam
     return;
   }
 
-  const response = await applicationResponse(request, path, { signal });
+  const response = await applicationResponse(request, path, { signal, cache: "no-store" });
   let blob: Blob;
   try {
     blob = await response.blob();

@@ -198,8 +198,8 @@ func referenceCursorKey(ref evidence.Reference) string {
 	if ref.Source == evidence.SourceImported {
 		return string(evidence.SourceImported)
 	}
-	if ref.Source == evidence.SourceSavedUpload {
-		return ownerCursorKey(evidence.SavedUpload(ref.SavedNamespace))
+	if ref.Source.Persistent() {
+		return ownerCursorKey(ref.PersistentOwner())
 	}
 	return string(evidence.SourceTarget) + ":" + string(ref.TargetScope)
 }

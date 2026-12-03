@@ -235,7 +235,7 @@ func TestSavedUploadRawStreamStopsAfterCommit(t *testing.T) {
 				cancel()
 				return nil
 			}}
-			StreamSavedRaw(writer, req, file, int64(len(data)))
+			StreamOriginal(writer, req, file, int64(len(data)))
 			if recorder.Code != 200 || file.readBytes != rawDownloadBufferSize || file.maxRead > rawDownloadBufferSize || !file.closed ||
 				!bytes.Equal(recorder.Body.Bytes(), data[:recorder.Body.Len()]) {
 				t.Fatalf("raw stream status = %d, read = %d, max read = %d, closed = %v, written = %d",

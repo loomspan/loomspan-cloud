@@ -79,11 +79,12 @@ type entryKey struct {
 // exposed outside the package; callers interact through handles, leases, and
 // DTOs that never carry the installed path.
 type entry struct {
-	key       entryKey
-	handle    Handle
-	state     entryState
-	metadata  TraceMetadata
-	savedFile os.FileInfo
+	key            entryKey
+	handle         Handle
+	state          entryState
+	metadata       TraceMetadata
+	originalFile   os.FileInfo
+	originalDigest [32]byte
 
 	// installedDir is the absolute path to the installed bundle directory
 	// beneath the verified transient subtree. It contains the raw NDJSON

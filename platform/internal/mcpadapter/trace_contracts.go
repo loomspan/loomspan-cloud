@@ -110,15 +110,18 @@ type traceInventoryItemDTO struct {
 	AcquiredAt      *time.Time                      `json:"acquiredAt,omitempty"`
 	ImportedAt      *time.Time                      `json:"importedAt,omitempty"`
 	destinationInput
-	SizeBytes   *int64     `json:"sizeBytes,omitempty"`
-	ConfirmedAt *time.Time `json:"confirmedAt,omitempty"`
-	Ambiguous   bool       `json:"ambiguous,omitempty"`
+	SizeBytes     *int64     `json:"sizeBytes,omitempty"`
+	ConfirmedAt   *time.Time `json:"confirmedAt,omitempty"`
+	StartedAt     *time.Time `json:"startedAt,omitempty"`
+	ElapsedMillis *float64   `json:"elapsedMillis,omitempty"`
+	Ambiguous     bool       `json:"ambiguous,omitempty"`
 }
 type listTracesResult struct {
 	Namespaces   *[]string               `json:"namespaces,omitempty"`
 	ObservedAt   time.Time               `json:"observedAt"`
 	Items        []traceInventoryItemDTO `json:"items"`
 	Complete     bool                    `json:"complete"`
+	Loading      *bool                   `json:"loading,omitempty"`
 	Limitations  []traceLimitationDTO    `json:"limitations,omitempty"`
 	HasMore      bool                    `json:"hasMore"`
 	Continuation string                  `json:"continuation,omitempty"`

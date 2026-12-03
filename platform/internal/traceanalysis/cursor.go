@@ -184,6 +184,11 @@ func validateCursorFingerprint(c cursor, expectedFingerprint, ownerKey, errorSco
 			"The selected target changed. Start this operation again.",
 			errorScope, consolecore.Details{}, nil)
 	}
+	if c.Handle != string(handle) && strings.HasPrefix(ownerKey, string(evidence.SourceRetainedRun)+":") {
+		return consolecore.NewError(consolecore.CodeStaleCursor,
+			"The selected retained run changed or its analysis expired. Start this query again.",
+			errorScope, consolecore.Details{}, nil)
+	}
 	if c.Handle != string(handle) && strings.HasPrefix(ownerKey, string(evidence.SourceSavedUpload)+":") {
 		return consolecore.NewError(consolecore.CodeStaleCursor,
 			"The selected saved upload changed or its analysis expired. Start this query again.",

@@ -39,7 +39,7 @@ func TestSavedUploadAnalysisWorkspaceRecoversAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state, err := openSavedAnalysis(path)
+	state, err := openSavedAnalysis(path, release.ProductVersion())
 	if err != nil {
 		t.Fatal(err)
 	}

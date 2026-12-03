@@ -69,7 +69,7 @@ func (service *Service) runAcquisition(entry *entry, scope target.Scope, traceID
 	}
 
 	// 3. Install the stream to the staging bundle and process it.
-	artifact, domain := service.installStream(entry, stream, metadata, 0)
+	artifact, domain := service.installStream(entry, stream, metadata, 0, nil)
 	if domain != nil {
 		service.failAcquisition(entry, domain)
 		return
@@ -84,7 +84,7 @@ func (service *Service) runAcquisition(entry *entry, scope target.Scope, traceID
 // the processor over the raw component, syncs all components, and atomically
 // renames the staging directory to the installed location. It returns the
 // acquired artifact on success or a domain error on failure.
-func (service *Service) installStream(entry *entry, stream inputStream, metadata TraceMetadata, rawLimit int64) (AcquiredArtifact, *consolecore.Error) {
+func (service *Service) installStream(entry *entry, stream inputStream, metadata TraceMetadata, rawLimit int64, verify func(TraceMetadata) *consolecore.Error) (AcquiredArtifact, *consolecore.Error) {
 	declaredLength := stream.DeclaredLength()
 	knownSize := metadata.SizeBytes
 	if declaredLength > 0 && declaredLength > knownSize {
@@ -189,6 +189,11 @@ func (service *Service) installStream(entry *entry, stream inputStream, metadata
 	processResult, domain := service.runProcessor(entry, stagingDir, metadata)
 	if domain != nil {
 		return cleanupBundle(domain)
+	}
+	if verify != nil {
+		if domain := verify(processResult.Metadata); domain != nil {
+			return cleanupBundle(domain)
+		}
 	}
 
 	// Generate the installed bundle directory and atomic rename.

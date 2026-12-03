@@ -217,8 +217,24 @@ export type Trace = {
   applicationAvailability?: string;
 };
 
-export type TraceSource = "TARGET" | "IMPORTED" | "SAVED_UPLOAD";
+export type TransientTraceSource = "TARGET" | "IMPORTED";
+export type PersistentTraceSource = "SAVED_UPLOAD" | "RETAINED_RUN";
+export type TraceSource = TransientTraceSource | PersistentTraceSource;
 export type EvidenceEnvelope = { source: TraceSource; targetScopeId?: string };
+
+export type RetainedRun = {
+  applicationId: string;
+  sessionId: string;
+  traceId: string;
+  source: "RETAINED_RUN";
+  entrySkill: string;
+  startedAt: string;
+  elapsedMillis: number;
+  outcome: string;
+};
+
+export type RetainedRunCollection = { runs: RetainedRun[]; loading: boolean };
+export type RetainedRunInspection = RetainedRun & { summary: TraceAnalysisSummary };
 
 export type SavedUploadEntry = {
   namespace: string;
@@ -249,7 +265,7 @@ export type SavedUploadInspection = SavedUploadEntry & {
 export type SavedUploadBulkResult = { deletedCount: number; failedCount: number; error?: ErrorEnvelope["error"] };
 
 export type AcquiredArtifact = {
-	 source: Exclude<TraceSource, "SAVED_UPLOAD">;
+	 source: TransientTraceSource;
 	 targetScopeId?: string;
   artifactHandle: string;
   traceId: string;
@@ -264,7 +280,7 @@ export type AcquiredArtifact = {
 };
 
 export type StoredEntry = {
-	 source: Exclude<TraceSource, "SAVED_UPLOAD">;
+	 source: TransientTraceSource;
 	 targetScopeId?: string;
   traceId: string;
   sessionId: string;

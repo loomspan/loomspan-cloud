@@ -13,11 +13,69 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
-func (backend *Backend) addSavedUploadMCPTools(server *mcpadapter.CloudServer) {
+func (backend *Backend) addPersistentTraceMCPTools(server *mcpadapter.CloudServer) {
 	server.AddPersistentTraceTools(func(ctx context.Context) (mcpadapter.PersistentTraceOperations, mcpadapter.TraceAnalysisService) {
 		admission := ctx.Value(cloudMCPContextKey{}).(cloudMCPAdmission)
 		state, caller := admission.state, admission.caller
 		return mcpadapter.PersistentTraceOperations{
+			Retained: mcpadapter.RetainedTraceOperations{
+				List: func(ctx context.Context, namespace, sessionID string) (mcpadapter.RetainedTraceList, error) {
+					access, err := backend.authorizeRetained(ctx, state, caller, namespace)
+					if err != nil {
+						return mcpadapter.RetainedTraceList{}, savedUploadMCPError(state, mcpadapter.ListTracesToolName, err)
+					}
+					var snapshot retainedSnapshot
+					if sessionID != "" {
+						run, domain := access.selectSession(sessionID)
+						if domain != nil {
+							return mcpadapter.RetainedTraceList{}, domain
+						}
+						snapshot = retainedSnapshot{runs: []retainedRun{run}, loading: access.index.loading()}
+					} else {
+						snapshot = access.index.snapshot(namespace)
+					}
+					list := mcpadapter.RetainedTraceList{CreatedAt: access.app.CreatedAt, Loading: snapshot.loading}
+					for _, run := range snapshot.runs {
+						list.Items = append(list.Items, mcpadapter.RetainedTrace{
+							TraceID: run.traceID, SessionID: run.sessionID, EntrySkill: run.EntrySkill,
+							Outcome: run.Outcome, StartedAt: run.StartedAt, ElapsedMillis: run.view().ElapsedMillis,
+						})
+					}
+					return list, nil
+				},
+				Resolve: func(ctx context.Context, namespace, traceID string, explicit bool) (evidence.Reference, artifact.Handle, error) {
+					access, err := backend.authorizeRetained(ctx, state, caller, namespace)
+					if err != nil {
+						return evidence.Reference{}, "", savedUploadMCPError(state, mcpadapter.GetTraceToolName, err)
+					}
+					run, domain := access.selectTrace(traceID)
+					if domain != nil {
+						return evidence.Reference{}, "", domain
+					}
+					ref, handle, domain := access.resolve(ctx, state, run, explicit)
+					return ref, handle, uploadDomain(domain)
+				},
+				OpenRaw: func(ctx context.Context, namespace, traceID string) (traceanalysis.RawSnapshot, evidence.Reference, error) {
+					access, err := backend.authorizeRetained(ctx, state, caller, namespace)
+					if err != nil {
+						return traceanalysis.RawSnapshot{}, evidence.Reference{}, savedUploadMCPError(state, mcpadapter.ReadTraceArtifactToolName, err)
+					}
+					run, domain := access.selectTrace(traceID)
+					if domain != nil {
+						return traceanalysis.RawSnapshot{}, evidence.Reference{}, domain
+					}
+					ref := access.reference(run)
+					original, domain := access.index.openOriginal(run)
+					if domain != nil {
+						return traceanalysis.RawSnapshot{}, ref, domain
+					}
+					snapshot, err := traceanalysis.OpenRawSnapshot(original, original.file, original.info, original.check)
+					if err != nil {
+						return traceanalysis.RawSnapshot{}, ref, consolecore.TraceUnreadable(err)
+					}
+					return snapshot, ref, nil
+				},
+			},
 			List: func(ctx context.Context, namespace string) ([]savedupload.Entry, error) {
 				entries, err := state.ListSavedUploads(ctx, caller, namespace)
 				return entries, savedUploadMCPError(state, mcpadapter.ListTracesToolName, err)

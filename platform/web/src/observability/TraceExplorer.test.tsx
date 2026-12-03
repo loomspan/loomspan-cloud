@@ -24,7 +24,7 @@ const targetState = vi.hoisted(() => ({ target: { status: { source: "TARGET", ta
 vi.mock("../api/client", () => api);
 vi.mock("../target/TargetProvider", () => ({ useTarget: () => targetState }));
 
-import { SavedTraceExplorer, TraceExplorer } from "./TraceExplorer";
+import { PersistentTraceExplorer, TraceExplorer } from "./TraceExplorer";
 import { createTraceAnalysisClient } from "../api/traceAnalysis";
 import plansFixture from "../../../browser-fixtures/trace-analysis/plans.json";
 
@@ -59,14 +59,14 @@ test("keeps nested saved upload reads in the selected destination across identic
   const firstClient = analysis(first);
   const nextClient = analysis(next);
   const ui = render(<MemoryRouter initialEntries={["/?view=records"]}>
-    <SavedTraceExplorer namespace="first" traceId={traceId} revision={0} analysis={firstClient} />
+    <PersistentTraceExplorer source="SAVED_UPLOAD" selectionId="upload" namespace="first" traceId={traceId} revision={0} analysis={firstClient} />
   </MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Read raw record" }));
   await vi.waitFor(() => expect(first).toHaveBeenCalledWith("raw-record-range", {
     traceId, source: "SAVED_UPLOAD", maxBytes: 65536, continueCursor: "", recordSequence: 7,
   }));
   ui.rerender(<MemoryRouter initialEntries={["/?view=records"]}>
-    <SavedTraceExplorer namespace="second" traceId={traceId} revision={0} analysis={nextClient} />
+    <PersistentTraceExplorer source="SAVED_UPLOAD" selectionId="upload" namespace="second" traceId={traceId} revision={0} analysis={nextClient} />
   </MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Read raw record" }));
   const region = await screen.findByRole("region", { name: "Raw record 7" });
@@ -82,7 +82,7 @@ test("keeps nested saved upload reads in the selected destination across identic
 test.each([{ source: "IMPORTED" }, { source: "SAVED_UPLOAD", targetScopeId: "unexpected" }])(
   "rejects saved evidence with an unexpected envelope %o", async (envelope) => {
     const client = createTraceAnalysisClient(async <T,>() => ({ ...envelope, traceId: "same", outcome: "hidden", items: [] }) as T);
-    render(<MemoryRouter><SavedTraceExplorer namespace="destination" traceId="same" revision={0} analysis={client} /></MemoryRouter>);
+    render(<MemoryRouter><PersistentTraceExplorer source="SAVED_UPLOAD" selectionId="upload" namespace="destination" traceId="same" revision={0} analysis={client} /></MemoryRouter>);
     expect(await screen.findByRole("alert")).toHaveTextContent("did not match the selected source");
     expect(screen.queryByText(/hidden/)).toBeNull();
   },

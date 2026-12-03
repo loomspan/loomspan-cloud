@@ -73,12 +73,12 @@ func (backend *Backend) downloadSavedUpload(w http.ResponseWriter, r *http.Reque
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
 	}
-	if domain := browserapi.ValidateSavedRawRequest(r); domain != nil {
+	if domain := browserapi.ValidateOriginalRequest(r); domain != nil {
 		file.Close()
 		writeSavedUploadRESTError(w, state.logger, domain)
 		return
 	}
-	browserapi.StreamSavedRaw(w, r, file, info.Size())
+	browserapi.StreamOriginal(w, r, file, info.Size())
 }
 
 func (backend *Backend) deleteSavedUpload(w http.ResponseWriter, r *http.Request) {
@@ -105,8 +105,8 @@ func (backend *Backend) savedUploadAnalysis(w http.ResponseWriter, r *http.Reque
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
 	}
-	browserapi.ServeSavedAnalysis(w, r, r.PathValue("operation"), state.savedAnalysis.queries,
-		func(w http.ResponseWriter, _ *http.Request) (evidence.Reference, artifact.Handle, bool) {
+	browserapi.ServePersistentAnalysis(w, r, r.PathValue("operation"), state.savedAnalysis.queries, evidence.SourceSavedUpload,
+		func(w http.ResponseWriter, _ *http.Request, _ string) (evidence.Reference, artifact.Handle, bool) {
 			ref, handle, _, domain := resolve(uploadID)
 			if domain != nil {
 				writeSavedUploadRESTError(w, state.logger, domain)

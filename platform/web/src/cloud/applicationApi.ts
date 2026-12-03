@@ -67,7 +67,7 @@ export function applicationPath(applicationId: string, resource: string) {
   return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
 }
 
-export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions") {
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions" | "runs") {
   return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
 }
 

@@ -3,9 +3,11 @@ package traceanalysis
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
@@ -17,6 +19,18 @@ type RawSnapshot struct {
 	reader      io.ReadSeekCloser
 	size        int64
 	fingerprint string
+	check       func() *consolecore.Error
+}
+
+func OpenRawSnapshot(reader io.ReadSeekCloser, file *os.File, info fs.FileInfo, check func() *consolecore.Error) (RawSnapshot, error) {
+	identity, err := fileIdentity(file, info)
+	if err != nil {
+		reader.Close()
+		return RawSnapshot{}, err
+	}
+	snapshot := NewRawSnapshot(reader, identity, info)
+	snapshot.check = check
+	return snapshot, nil
 }
 
 func NewRawSnapshot(reader io.ReadSeekCloser, identity string, info fs.FileInfo) RawSnapshot {
@@ -41,7 +55,7 @@ func ReadPersistentRawRange(ctx context.Context, snapshot RawSnapshot, profile s
 	if domain != nil {
 		return ByteRangeResult{}, domain
 	}
-	owner, err := canonicalizeRequest([]string{profile, string(ref.Source), ref.SavedNamespace, selectionID})
+	owner, err := canonicalizeRequest([]string{profile, string(ref.Source), ref.PersistentOwner().ID(), selectionID})
 	if err != nil {
 		return ByteRangeResult{}, cursorError(ref.ID(), err)
 	}
@@ -59,9 +73,45 @@ func ReadPersistentRawRange(ctx context.Context, snapshot RawSnapshot, profile s
 		request.Start = cursor.Position
 	}
 	trace := TraceContext{Evidence: ref}
-	return readBoundedRawRange(ctx, trace, request, snapshot.size, func() (io.ReadSeekCloser, error) {
-		return snapshot.reader, nil
+	reader := snapshot.reader
+	if ref.Source == evidence.SourceRetainedRun {
+		trace.TraceID, trace.SessionID = ref.Retained.TraceID, ref.Retained.SessionID
+		reader = &rangeReadObservation{ReadSeekCloser: reader}
+	}
+	result, domain := readBoundedRawRange(ctx, trace, request, snapshot.size, func() (io.ReadSeekCloser, error) {
+		return reader, nil
 	}, func(end int64) (string, error) {
 		return encodeRangeCursor(cursorOpPersistentRawRange, owner, artifact.Handle(snapshot.fingerprint), fingerprint, end)
 	})
+	if observed, ok := reader.(*rangeReadObservation); ok {
+		if ctx.Err() != nil {
+			return ByteRangeResult{}, canceledError(ctx.Err())
+		}
+		if domain != nil && domain.Code == consolecore.CodeLocalStorageUnavailable {
+			return ByteRangeResult{}, consolecore.TraceUnreadable(domain)
+		}
+		if domain == nil && observed.err != nil {
+			return ByteRangeResult{}, consolecore.TraceUnreadable(observed.err)
+		}
+	}
+	if domain == nil && snapshot.check != nil {
+		if domain := snapshot.check(); domain != nil {
+			return ByteRangeResult{}, domain
+		}
+	}
+	return result, domain
+}
+
+// io.ReadFull can suppress an error returned alongside a complete prefix.
+type rangeReadObservation struct {
+	io.ReadSeekCloser
+	err error
+}
+
+func (reader *rangeReadObservation) Read(p []byte) (int, error) {
+	n, err := reader.ReadSeekCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		reader.err = err
+	}
+	return n, err
 }

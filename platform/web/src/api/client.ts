@@ -20,7 +20,7 @@ import type {
   Continuity,
   AcquiredArtifact,
   StorageSnapshot,
-	TraceSource,
+	TransientTraceSource,
 	MCPStatus,
 	MCPCredentialResponse,
 } from "./contracts";
@@ -221,7 +221,7 @@ export function getStorageSnapshot(security: SecurityState): Promise<StorageSnap
 
 export function removeArtifact(
 	traceId: string,
-	source: Exclude<TraceSource, "SAVED_UPLOAD">,
+	source: TransientTraceSource,
   security: SecurityState,
 ): Promise<{ removed: boolean }> {
 	return post("/api/console/v1/artifacts/remove", { traceId, source }, security);
@@ -277,7 +277,12 @@ export const {
   getTraceGaps,
   getTraceUncertainties,
   searchTraceEvidence,
-} = createTraceAnalysisClient((operation, body) => post(`/api/console/v1/traces/analysis/${operation}`, body));
+} = createTraceAnalysisClient((operation, body) => {
+  if (body.source !== "TARGET" && body.source !== "IMPORTED") {
+    return Promise.reject(new Error("Select a Console trace for this operation."));
+  }
+  return post(`/api/console/v1/traces/analysis/${operation}`, body);
+});
 
 export function fetchRecentActivities(
   request?: RecentActivityRequest,

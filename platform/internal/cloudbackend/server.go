@@ -29,6 +29,9 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	}
 	retained := newRetainedRuns(traceRoot, logger)
 	retained.afterNamespace = dependencies.retainedAfterNamespace
+	retained.afterCandidate = dependencies.retainedAfterCandidate
+	retained.ticks = dependencies.retainedTicks
+	retained.wrapOriginal = dependencies.retainedWrapOriginal
 	backend.proxy.retained.Store(retained)
 	defer backend.proxy.retained.Store(nil)
 	backend.proxy.observer.retainedCompletion = retained.offer
@@ -102,6 +105,7 @@ func (backend *Backend) servingHandler() http.Handler {
 				"POST " + promotionApplicationPath,
 				"POST " + savedUploadsPath, "GET " + savedUploadsPath, "GET " + savedUploadItemPath,
 				"GET " + savedUploadRawPath, "DELETE " + savedUploadItemPath, "POST " + savedUploadAnalysisPath,
+				"GET " + retainedRunsPath, "GET " + retainedRunPath, "GET " + retainedRunRawPath, "POST " + retainedRunAnalysisPath,
 				"GET " + diagnosticExecutionsPath, "GET " + diagnosticExecutionPath, "GET " + diagnosticActivityPath, "POST " + diagnosticStreamPath,
 				"GET " + createApplicationPath, "GET " + applicationMembersPath, "PUT " + applicationMembersPath, "DELETE " + applicationMembersPath,
 				"GET " + applicationSkillRolesPath, "PUT " + applicationSkillRolesPath, "DELETE " + applicationSkillRolesPath,

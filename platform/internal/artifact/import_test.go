@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestSavedUploadAnalysisSurvivesFirstRequestCancellation(t *testing.T) {
 		done := make(chan resolution, 1)
 		original := trackedSavedOriginal{File: file, closed: make(chan struct{})}
 		go func() {
-			handle, domain := service.ResolveSaved(ctx, ref, traceID, original, info)
+			handle, domain := service.ResolvePersistent(ctx, ref, PersistentOriginal{Raw: original, Info: info, TraceID: traceID})
 			done <- resolution{handle, domain}
 		}()
 		return done, original.closed
@@ -130,6 +131,109 @@ func TestImportPublishesImportedEvidenceWithProcessorMetadata(t *testing.T) {
 	snapshot, domain := svc.StorageSnapshot()
 	if domain != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].Source != evidence.SourceImported || snapshot.Entries[0].TargetScopeID != "" || snapshot.Entries[0].ApplicationTraceExpiresAt != nil {
 		t.Fatalf("unexpected imported snapshot=%+v error=%v", snapshot, domain)
+	}
+}
+
+type retainedAnalysisFault struct {
+	*os.File
+	goodRead bool
+}
+
+func (file *retainedAnalysisFault) Read(p []byte) (int, error) {
+	if file.goodRead {
+		return 0, syscall.EIO
+	}
+	file.goodRead = true
+	return file.File.Read(p[:min(len(p), 2)])
+}
+
+func TestRetainedPersistentArtifact(t *testing.T) {
+	processor := newFakeProcessor()
+	processor.metadata = &TraceMetadata{TraceID: "trace-import", SessionID: "session-import", EntryNamespace: "u1-app"}
+	service := newImportTestService(t, Config{Unlimited: true, NeverExpire: true}, processor)
+	path := filepath.Join(t.TempDir(), "original")
+	stamp := time.Unix(5000, 0)
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ref := evidence.ForRetainedRun(evidence.RetainedSelection{
+		Namespace: "u1-app", CreatedAt: stamp, SessionID: "session-import", TraceID: "trace-import",
+	})
+	resolve := func(ref evidence.Reference, explicit, fault bool) (Handle, *consolecore.Error) {
+		t.Helper()
+		original, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := original.Stat()
+		if err != nil {
+			original.Close()
+			t.Fatal(err)
+		}
+		var raw io.ReadCloser = original
+		if fault {
+			raw = &retainedAnalysisFault{File: original}
+		}
+		return service.ResolvePersistent(t.Context(), ref, PersistentOriginal{
+			Raw: raw, Info: info, TraceID: "trace-import", Explicit: explicit,
+			Boundaries: func(context.Context) *consolecore.Error { return nil },
+			Check:      func() *consolecore.Error { return nil },
+		})
+	}
+	write("good-one")
+	first, domain := resolve(ref, true, false)
+	if domain != nil {
+		t.Fatal(domain)
+	}
+	if repeated, domain := resolve(ref, true, false); domain != nil || repeated != first || processor.callCount() != 1 {
+		t.Fatalf("unchanged explicit open did not reuse bundle: %v, %v", repeated, domain)
+	}
+	saved, domain := resolve(evidence.ForSavedUpload("u1-app"), false, false)
+	if domain != nil || saved == first {
+		t.Fatalf("saved and retained selections shared a bundle: %v", domain)
+	}
+	lease, domain := service.Use(ref, first)
+	if domain != nil {
+		t.Fatal(domain)
+	}
+	defer lease.Close(true)
+	inFlight, err := lease.OpenComponent(ComponentRawArtifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inFlight.Close()
+	write("good-two")
+	second, domain := resolve(ref, true, false)
+	if domain != nil || second == first || second == saved {
+		t.Fatalf("changed bytes did not rebuild only the retained bundle: %v", domain)
+	}
+	if _, domain := service.Use(ref, first); domain == nil || domain.Code != consolecore.CodeArtifactExpired {
+		t.Fatal("new uses can still acquire the invalidated retained bundle")
+	}
+	if data, err := io.ReadAll(inFlight); err != nil || !bytes.Equal(data, []byte("good-one")) {
+		t.Fatal("in-flight read of the previous bundle changed")
+	}
+	if _, domain := resolve(ref, true, true); domain == nil || domain.Code != consolecore.CodeTraceUnreadable {
+		t.Fatalf("warm digest read error=%v", domain)
+	}
+	if _, domain := service.Use(ref, second); domain == nil || domain.Code != consolecore.CodeArtifactExpired {
+		t.Fatal("explicit unreadability left the failed snapshot usable")
+	}
+	if _, domain := service.Use(ref, saved); domain == nil {
+		t.Fatal("retained owner accepted a saved handle")
+	}
+	processor.metadata.EntryNamespace = "u2-foreign"
+	if _, domain := resolve(ref, false, false); domain == nil || domain.Code != consolecore.CodeTraceUnreadable {
+		t.Fatalf("wrong namespace error=%v", domain)
+	}
+	if count := bundleDirCount(t, service); count != 2 {
+		t.Fatalf("failed install or invalidation left an unexpected bundle count %d", count)
 	}
 }
 

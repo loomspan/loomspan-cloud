@@ -86,8 +86,8 @@ type MCPManager interface {
 }
 
 type Router struct {
-	options       Options
-	savedAnalysis *savedAnalysisRoute
+	options            Options
+	persistentAnalysis *persistentAnalysisRoute
 }
 
 func New(options Options) (*Router, error) {

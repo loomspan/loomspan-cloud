@@ -93,6 +93,9 @@ func TestRetainedRunsInitialScan(t *testing.T) {
 	if hit, state := runs.lookup(retainedTestNamespace, observed); state != retainedHit || hit.sessionID != observed {
 		t.Fatalf("first candidate = %+v, %v", hit, state)
 	}
+	if hit, state := runs.lookupTrace(retainedTestNamespace, retainedTestTrace); state != retainedHit || hit.sessionID != observed {
+		t.Fatalf("first candidate reverse lookup = %+v, %v", hit, state)
+	}
 	pending := retainedTestID(1)
 	if observed == pending {
 		pending = retainedTestID(2)
@@ -105,8 +108,22 @@ func TestRetainedRunsInitialScan(t *testing.T) {
 	}
 	close(resume)
 	waitRetainedLookup(t, runs, retainedTestNamespace, retainedTestID(3), retainedAbsent)
+	if _, state := runs.lookupTrace(retainedTestNamespace, retainedTestTrace); state != retainedAbsent {
+		t.Fatalf("two eligible sessions must make a trace ID ambiguous, got %v", state)
+	}
 	for _, id := range []string{observed, pending} {
 		waitRetainedLookup(t, runs, retainedTestNamespace, id, retainedHit)
+	}
+	// A conflicting trace ID stays ambiguous even if one of its claiming root
+	// sessions has another eligible trace and drops out of the run list.
+	alternate := retainedTestID(4)
+	runs.update(retainedHint{namespace: retainedTestNamespace, sessionID: observed, traceID: alternate},
+		retainedRun{namespace: retainedTestNamespace, sessionID: observed, traceID: alternate})
+	if _, state := runs.lookupTrace(retainedTestNamespace, retainedTestTrace); state != retainedAbsent {
+		t.Fatalf("trace ID shared with an ambiguous root must stay ambiguous, got %v", state)
+	}
+	if _, state := runs.lookupTrace(retainedTestNamespace, alternate); state != retainedAbsent {
+		t.Fatalf("a unique trace ID must not open an ambiguous root, got %v", state)
 	}
 }
 

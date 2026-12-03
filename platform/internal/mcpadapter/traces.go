@@ -29,8 +29,16 @@ func addTraceTools(server *mcp.Server, cloud bool, options func(context.Context)
 	destinationSchema(listSchema, cloud, cloud)
 	prepareListTracesSchema(listSchema, cloud)
 	list := &mcp.Tool{Name: ListTracesToolName, Description: "Saved rows give uploadId. Omit local namespace for collections.", InputSchema: listSchema}
+	if cloud {
+		list.Description = "List saved uploads or retained runs in one application. Filter retained runs by root sessionId to find the traceId."
+	}
 	add(list)
-	addValidatedTool(server, list, traceListOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input listTracesInput) (*mcp.CallToolResult, toolEnvelope[listTracesResult], error) {
+	listOutput := traceListOutputSchema()
+	if cloud {
+		result := listOutput.Properties["result"]
+		result.Properties["loading"] = compactBoolean()
+	}
+	addValidatedTool(server, list, listOutput, func(ctx context.Context, _ *mcp.CallToolRequest, input listTracesInput) (*mcp.CallToolResult, toolEnvelope[listTracesResult], error) {
 		return handleListTraces(ctx, options(ctx), input)
 	})
 	getSchema := traceInputSchema[getTraceInput]()
@@ -80,6 +88,9 @@ func addTraceTools(server *mcp.Server, cloud bool, options func(context.Context)
 	prepareTraceSelectionSchema(rawSchema, cloud)
 	prepareRangeSchema(rawSchema, false)
 	raw := &mcp.Tool{Name: ReadTraceArtifactToolName, Description: traceRangeDescription("Read NDJSON. Saved copies need no analysis."), InputSchema: rawSchema}
+	if cloud {
+		raw.Description = traceRangeDescription("Read original NDJSON. Use uploadId for SAVED_UPLOAD or traceId for RETAINED_RUN.")
+	}
 	add(raw)
 	addValidatedTool(server, raw, rangeOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input traceRangeInput) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
 		return handleTraceRange(ctx, options(ctx), input, true)
@@ -87,7 +98,7 @@ func addTraceTools(server *mcp.Server, cloud bool, options func(context.Context)
 }
 
 func handleQueryTracePlans(ctx context.Context, options ServerOptions, input queryTracePlansInput) (*mcp.CallToolResult, toolEnvelope[queryPlansResult], error) {
-	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID, false)
 	if err != nil {
 		return checkedTraceFailure[queryPlansResult](ctx, options, err)
 	}
@@ -125,11 +136,17 @@ func handleQueryTracePlans(ctx context.Context, options ServerOptions, input que
 
 func prepareTraceSelectionSchema(schema *jsonschema.Schema, cloud bool) {
 	destinationSchema(schema, cloud, cloud)
-	enumProperty(schema, "source", savedUploadSource)
 	schema.Required = slices.DeleteFunc(schema.Required, func(field string) bool { return field == "traceId" })
 	if cloud {
-		delete(schema.Properties, "traceId")
-		schema.Required = append(schema.Required, "source", "uploadId")
+		enumProperty(schema, "source", savedUploadSource, retainedRunSource)
+		schema.Required = append(schema.Required, "source")
+		schema.OneOf = []*jsonschema.Schema{
+			{Required: []string{"uploadId"}, Properties: map[string]*jsonschema.Schema{"source": {Enum: []any{savedUploadSource}}}, Not: &jsonschema.Schema{Required: []string{"traceId"}}},
+			{Required: []string{"traceId"}, Properties: map[string]*jsonschema.Schema{"source": {Enum: []any{retainedRunSource}}}, Not: &jsonschema.Schema{Required: []string{"uploadId"}}},
+		}
+		nonblankBoundedString(schema, "uploadId", maxTraceTokenLength)
+	} else {
+		enumProperty(schema, "source", savedUploadSource)
 	}
 }
 
@@ -137,16 +154,27 @@ func prepareListTracesSchema(schema *jsonschema.Schema, cloud bool) {
 	enumProperty(schema, "order", traceinventory.OrderValues()...)
 	sources := []string{savedUploadSource}
 	if cloud {
+		sources = append(sources, retainedRunSource)
 		schema.Required = append(schema.Required, "sources")
 		schema.Properties["sources"].Type = "array"
 		schema.Properties["sources"].Types = nil
-		for _, field := range []string{"outcomes", "entrySkill", "sessionId", "finalizedFrom", "finalizedTo", "acquiredFrom", "acquiredTo", "importedFrom", "importedTo", "order"} {
+		for _, field := range []string{"outcomes", "entrySkill", "finalizedFrom", "finalizedTo", "acquiredFrom", "acquiredTo", "importedFrom", "importedTo", "order"} {
 			delete(schema.Properties, field)
 		}
 	} else {
 		sources = append(traceinventory.EvidenceSourceValues(), savedUploadSource)
 	}
 	arrayEnumProperty(schema, "sources", sources...)
+	if cloud {
+		one := 1
+		schema.Properties["sources"].MaxItems = &one
+		boundedString(schema, "sessionId", maxTraceTokenLength)
+		schema.If = &jsonschema.Schema{Required: []string{"sessionId"}}
+		schema.Then = &jsonschema.Schema{
+			Properties: map[string]*jsonschema.Schema{"sources": compactArray(&jsonschema.Schema{Enum: []any{retainedRunSource}})},
+			Not:        &jsonschema.Schema{Required: []string{"continuation"}},
+		}
+	}
 	arrayEnumProperty(schema, "outcomes", traceanalysis.TraceOutcomeValues()...)
 	boundedInteger(schema, "pageSize", 1, 64)
 	boundedString(schema, "continuation", maxTraceTokenLength)
@@ -230,6 +258,9 @@ func prepareRangeSchema(schema *jsonschema.Schema, payload bool) {
 }
 
 func handleListTraces(ctx context.Context, options ServerOptions, input listTracesInput) (*mcp.CallToolResult, toolEnvelope[listTracesResult], error) {
+	if options.cloud && len(input.Sources) == 1 && string(input.Sources[0]) == retainedRunSource {
+		return handleRetainedTraceList(ctx, options, input)
+	}
 	if selectsSavedList(options, input) {
 		return handleSavedTraceList(ctx, options, input)
 	}
@@ -258,7 +289,7 @@ func traceinventoryQuery(input listTracesInput) traceinventory.Query {
 }
 
 func handleGetTrace(ctx context.Context, options ServerOptions, input getTraceInput) (*mcp.CallToolResult, toolEnvelope[getTraceResult], error) {
-	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID, true)
 	if err != nil {
 		return checkedTraceFailure[getTraceResult](ctx, options, err)
 	}
@@ -288,7 +319,7 @@ func handleGetTrace(ctx context.Context, options ServerOptions, input getTraceIn
 }
 
 func handleQueryTraceFrames(ctx context.Context, options ServerOptions, input queryTraceFramesInput) (*mcp.CallToolResult, toolEnvelope[queryFramesResult], error) {
-	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID, false)
 	if err != nil {
 		return checkedTraceFailure[queryFramesResult](ctx, options, err)
 	}
@@ -329,7 +360,7 @@ func handleQueryTraceFrames(ctx context.Context, options ServerOptions, input qu
 }
 
 func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input queryTraceRecordsInput) (*mcp.CallToolResult, toolEnvelope[queryRecordsResult], error) {
-	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID, false)
 	if err != nil {
 		return checkedTraceFailure[queryRecordsResult](ctx, options, err)
 	}
@@ -436,10 +467,10 @@ func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input q
 }
 
 func handleTraceRange(ctx context.Context, options ServerOptions, input traceRangeInput, raw bool) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
-	if raw && input.selectsSavedUpload(options.cloud) {
+	if raw && input.selectsPersistentTrace(options.cloud) {
 		return handlePersistentRawRange(ctx, options, input)
 	}
-	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID, false)
 	if err != nil {
 		return checkedTraceFailure[rangeResult](ctx, options, err)
 	}
@@ -577,9 +608,19 @@ type resolvedTrace struct {
 	entry *savedupload.Entry
 }
 
-func resolveTrace(ctx context.Context, options ServerOptions, selection traceSelection, traceID string) (resolvedTrace, error) {
+func resolveTrace(ctx context.Context, options ServerOptions, selection traceSelection, traceID string, explicit bool) (resolvedTrace, error) {
 	namespace := selection.destination(options.cloud)
-	if selection.selectsSavedUpload(options.cloud) {
+	if options.cloud && selection.Source == retainedRunSource {
+		if namespace == "" || selection.UploadID != "" || traceID == "" || selection.Namespace != "" {
+			return resolvedTrace{}, invalidTraceArgument("Select a retained run by source, applicationId and traceId.")
+		}
+		if options.persistent.Retained.Resolve == nil {
+			return resolvedTrace{}, unavailableInspectionError("")
+		}
+		ref, handle, err := options.persistent.Retained.Resolve(ctx, namespace, traceID, explicit)
+		return resolvedTrace{Resolved: traceresolution.Resolved{Reference: ref, Handle: handle}}, err
+	}
+	if selection.selectsPersistentTrace(options.cloud) {
 		if selection.Source != savedUploadSource || namespace == "" || selection.UploadID == "" || traceID != "" {
 			return resolvedTrace{}, invalidTraceArgument("Select a saved upload by source, destination and uploadId.")
 		}
@@ -662,6 +703,12 @@ func mapEvidence(value traceanalysis.TraceContext, options ServerOptions) eviden
 			mapped.UploadID = savedupload.IDForTrace(value.TraceID)
 		}
 		mapped.destinationInput = destinationFields(options.cloud, value.Evidence.SavedNamespace)
+	}
+	if value.Evidence.Source == evidence.SourceRetainedRun {
+		mapped.Source = retainedRunSource
+		mapped.TraceID = value.Evidence.Retained.TraceID
+		mapped.SessionID = value.Evidence.Retained.SessionID
+		mapped.ApplicationID = value.Evidence.Retained.Namespace
 	}
 	return mapped
 }

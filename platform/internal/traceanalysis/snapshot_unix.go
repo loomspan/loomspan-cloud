@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package savedupload
+package traceanalysis
 
 import (
 	"fmt"

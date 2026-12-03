@@ -171,3 +171,64 @@ func TestTraceRangeContentPreservesServiceBase64Exactly(t *testing.T) {
 		t.Fatalf("content=%q", got)
 	}
 }
+
+func TestRetainedTraceSelectionSchema(t *testing.T) {
+	get, plan := traceInputSchema[getTraceInput](), traceInputSchema[queryTracePlansInput]()
+	frame, record := traceInputSchema[queryTraceFramesInput](), traceInputSchema[queryTraceRecordsInput]()
+	raw, content := traceInputSchema[traceRangeInput](), traceInputSchema[traceRangeInput]()
+	for name, schema := range map[string]*jsonschema.Schema{"get": get, "plan": plan, "frame": frame, "record": record, "raw": raw, "content": content} {
+		t.Run(name, func(t *testing.T) {
+			prepareTraceSelectionSchema(schema, true)
+			if name == "raw" || name == "content" {
+				prepareRangeSchema(schema, name == "content")
+			}
+			resolved, err := schema.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, test := range []struct {
+				fields map[string]any
+				valid  bool
+			}{
+				{map[string]any{"source": retainedRunSource, "traceId": "t"}, true},
+				{map[string]any{"source": savedUploadSource, "uploadId": "u"}, true},
+				{map[string]any{"source": retainedRunSource, "traceId": "t", "uploadId": "u"}, false},
+				{map[string]any{"source": retainedRunSource, "uploadId": "u"}, false},
+				{map[string]any{"source": savedUploadSource, "traceId": "t"}, false},
+				{map[string]any{"traceId": "t"}, false},
+				{map[string]any{"source": retainedRunSource, "traceId": "t", "namespace": "default"}, false},
+			} {
+				test.fields["applicationId"] = "u1-default"
+				if name == "content" {
+					test.fields["contentRef"] = "reference"
+				}
+				if err := resolved.Validate(test.fields); (err == nil) != test.valid {
+					t.Errorf("%v validity = %v, want %v: %v", test.fields, err == nil, test.valid, err)
+				}
+			}
+		})
+	}
+	list := traceInputSchema[listTracesInput]()
+	destinationSchema(list, true, true)
+	prepareListTracesSchema(list, true)
+	resolved, err := list.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		fields map[string]any
+		valid  bool
+	}{
+		{map[string]any{"sources": []any{retainedRunSource}, "sessionId": "s"}, true},
+		{map[string]any{"sources": []any{retainedRunSource}, "continuation": "cursor"}, true},
+		{map[string]any{"sources": []any{savedUploadSource}}, true},
+		{map[string]any{"sources": []any{savedUploadSource}, "sessionId": "s"}, false},
+		{map[string]any{"sources": []any{retainedRunSource}, "sessionId": "s", "continuation": "cursor"}, false},
+		{map[string]any{"sources": []any{retainedRunSource, savedUploadSource}}, false},
+	} {
+		test.fields["applicationId"] = "u1-default"
+		if err := resolved.Validate(test.fields); (err == nil) != test.valid {
+			t.Errorf("%v validity = %v, want %v: %v", test.fields, err == nil, test.valid, err)
+		}
+	}
+}

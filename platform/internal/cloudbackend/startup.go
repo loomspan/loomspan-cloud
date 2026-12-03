@@ -65,6 +65,9 @@ type StartupDependencies struct {
 	// EngineTraceRoot overrides the shared engine trace mount for disposable fixtures.
 	EngineTraceRoot        string
 	retainedAfterNamespace func(context.Context, string)
+	retainedAfterCandidate func(context.Context, string, string)
+	retainedTicks          <-chan time.Time
+	retainedWrapOriginal   func(*os.File) retainedReader
 	// SavedAnalysisWorkspace selects the installation's reusable, pod-local workspace.
 	SavedAnalysisWorkspace string
 	// ApplicationHistoryPath overrides the deployed database path for disposable fixtures.
@@ -143,7 +146,8 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	if uploadsRoot == "" {
 		uploadsRoot = cloudconfig.ManualUploadsRoot
 	}
-	state.SavedUploads = savedupload.New(uploadsRoot, traceanalysis.New(), 0)
+	traceVersion := loop.controller.proxy.expectedVersion
+	state.SavedUploads = savedupload.New(uploadsRoot, traceanalysis.NewServiceForCompatibilityVersion(nil, traceVersion), 0)
 	historyPath := loop.deps.ApplicationHistoryPath
 	if historyPath == "" {
 		historyPath = cloudconfig.ApplicationHistoryPath
@@ -170,7 +174,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		db.Close()
 		return
 	}
-	state.savedAnalysis, err = openSavedAnalysis(loop.deps.SavedAnalysisWorkspace)
+	state.savedAnalysis, err = openSavedAnalysis(loop.deps.SavedAnalysisWorkspace, traceVersion)
 	if err != nil {
 		loop.logger.Warn("Cloud saved upload analysis cache unavailable", "error", err)
 	}
@@ -209,7 +213,7 @@ type savedAnalysisRuntime struct {
 	queries   *traceanalysis.Service
 }
 
-func openSavedAnalysis(path string) (savedAnalysisRuntime, error) {
+func openSavedAnalysis(path, compatibilityVersion string) (savedAnalysisRuntime, error) {
 	var state savedAnalysisRuntime
 	var err error
 	if path == "" {
@@ -221,7 +225,7 @@ func openSavedAnalysis(path string) (savedAnalysisRuntime, error) {
 	}
 	state.workspace, err = workspace.Open(path)
 	if err == nil {
-		state.queries = traceanalysis.NewService(nil)
+		state.queries = traceanalysis.NewServiceForCompatibilityVersion(nil, compatibilityVersion)
 		state.artifacts, err = artifact.New(artifact.Config{MaxBytes: config.DefaultMaxBytes, IdleTTL: config.DefaultIdleTTL}, artifact.Dependencies{
 			Workspace: state.workspace, Processor: state.queries, FileOnly: true,
 		})

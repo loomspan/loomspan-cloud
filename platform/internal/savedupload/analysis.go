@@ -37,7 +37,7 @@ func (store *Store) ResolveAnalysisByID(ctx context.Context, artifacts *artifact
 
 func resolveAnalysis(ctx context.Context, artifacts *artifact.Service, namespace, traceID string, file *os.File, info os.FileInfo) (evidence.Reference, artifact.Handle, Entry, *consolecore.Error) {
 	ref := evidence.ForSavedUpload(namespace)
-	handle, domain := artifacts.ResolveSaved(ctx, ref, traceID, file, info)
+	handle, domain := artifacts.ResolvePersistent(ctx, ref, artifact.PersistentOriginal{Raw: file, Info: info, TraceID: traceID})
 	return ref, handle, entryFromInfo(namespace, traceID, info), domain
 }
 

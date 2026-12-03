@@ -26,6 +26,7 @@ import type {
   TraceUsage as Usage,
   SkillSummary,
 	TraceSource,
+  PersistentTraceSource,
 } from "../api/contracts";
 import type { TraceAnalysisClient } from "../api/traceAnalysis";
 import { TraceAnalysisContext } from "./TraceAnalysisContext";
@@ -120,12 +121,12 @@ function TargetTraceExplorer(props: ExplorerProps) {
     currentScopeID={currentScopeID} scopeGeneration={scopeGeneration} refreshTarget={refresh} />;
 }
 
-export function SavedTraceExplorer({ traceId, namespace, revision, analysis }: {
-  traceId: string; namespace: string; revision: number; analysis: TraceAnalysisClient;
+export function PersistentTraceExplorer({ traceId, namespace, selectionId, source, revision, analysis }: {
+  traceId: string; namespace: string; selectionId: string; source: PersistentTraceSource; revision: number; analysis: TraceAnalysisClient;
 }) {
-  const evidenceKey = JSON.stringify(["SAVED_UPLOAD", namespace, traceId, revision]);
+  const evidenceKey = JSON.stringify([source, namespace, selectionId, traceId, revision]);
   return <TraceExplorerEvidence key={evidenceKey} evidenceKey={evidenceKey} traceId={traceId}
-    source="SAVED_UPLOAD" analysis={analysis} />;
+    source={source} analysis={analysis} />;
 }
 
 const noTargetRefresh = async () => { throw new Error("Target scope is unavailable."); };

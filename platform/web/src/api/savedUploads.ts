@@ -83,7 +83,7 @@ export function localSavedUploads(security: SecurityState, onAnalysisError?: (er
       read<SavedUploadInspection>(item(localCollection, namespace, uploadId) + "/inspect", {}, signal),
     analysis: (namespace: string, uploadId: string, signal: AbortSignal) =>
       createTraceAnalysisClient((operation, body) => reportAnalysisError(
-        read(item(localCollection, namespace, uploadId) + "/analysis/" + operation, scopedAnalysisBody(body), signal), signal, onAnalysisError)),
+        read(item(localCollection, namespace, uploadId) + "/analysis/" + operation, scopedAnalysisBody(body), signal), signal, onAnalysisError), "SAVED_UPLOAD"),
     rawURL: (namespace: string, uploadId: string) => item(localCollection, namespace, uploadId) + "/raw",
     async remove(namespace: string, uploadId: string, signal: AbortSignal) {
       const response = await pairedRequest(item(localCollection, namespace, uploadId) + "/delete", postJSON({}, signal), security);
@@ -116,7 +116,7 @@ export function cloudSavedUploads(request: CloudRequest, onAnalysisError?: (erro
       applicationJSON<SavedUploadInspection>(request, path(namespace, uploadId), { signal }),
     analysis: (namespace: string, uploadId: string, signal: AbortSignal) =>
       createTraceAnalysisClient((operation, body) => reportAnalysisError(
-        applicationJSON(request, path(namespace, uploadId) + "/analysis/" + operation, postJSON(scopedAnalysisBody(body), signal)), signal, onAnalysisError)),
+        applicationJSON(request, path(namespace, uploadId) + "/analysis/" + operation, postJSON(scopedAnalysisBody(body), signal)), signal, onAnalysisError), "SAVED_UPLOAD"),
     rawURL: (namespace: string, uploadId: string) => path(namespace, uploadId) + "/raw",
     async remove(namespace: string, uploadId: string, signal: AbortSignal) {
       await applicationResponse(request, path(namespace, uploadId), { method: "DELETE", signal });

@@ -16,6 +16,7 @@ const contentKindSemantic contentKind = "SEMANTIC_CONTENT"
 
 // Keep the saved source discriminator within the existing opaque token budget.
 const savedUploadReferenceTag evidence.Source = "SAVED"
+const retainedRunReferenceTag evidence.Source = "RUN"
 
 type contentSource string
 
@@ -50,6 +51,9 @@ func encodeContentReferenceValue(value contentReference) (string, error) {
 	if value.Source == evidence.SourceSavedUpload {
 		value.Source = savedUploadReferenceTag
 	}
+	if value.Source == evidence.SourceRetainedRun {
+		value.Source = retainedRunReferenceTag
+	}
 	body, err := json.Marshal(value)
 	if err != nil {
 		return "", err
@@ -80,12 +84,15 @@ func decodeContentReference(token string) (contentReference, error) {
 	if err := decoder.Decode(&v); err != nil {
 		return contentReference{}, err
 	}
-	validSource := v.Source == evidence.SourceTarget || v.Source == evidence.SourceImported || v.Source == savedUploadReferenceTag
+	validSource := v.Source == evidence.SourceTarget || v.Source == evidence.SourceImported || v.Source == savedUploadReferenceTag || v.Source == retainedRunReferenceTag
 	if decoder.Decode(&struct{}{}) == nil || v.Schema != cursorSchemaV1 || !validSource || v.Kind != contentKindSemantic {
 		return contentReference{}, fmt.Errorf("content reference shape is unsupported")
 	}
 	if v.Source == savedUploadReferenceTag {
 		v.Source = evidence.SourceSavedUpload
+	}
+	if v.Source == retainedRunReferenceTag {
+		v.Source = evidence.SourceRetainedRun
 	}
 	switch v.ContentSource {
 	case contentSourceRecordData:

@@ -390,7 +390,7 @@ func (service *Service) StorageSnapshot() (StorageSnapshot, *consolecore.Error) 
 		Entries:        []StoredEntry{},
 	}
 	for _, entry := range service.entries {
-		if entry.key.owner.Source() == evidence.SourceSavedUpload {
+		if entry.key.owner.Source().Persistent() {
 			continue
 		}
 		if entry.state == stateAcquiring {
@@ -483,8 +483,8 @@ func (service *Service) resolveOwnerLocked(ref evidence.Reference) (evidence.Own
 	if ref.Source == evidence.SourceImported {
 		return service.importedOwner, nil
 	}
-	if ref.Source == evidence.SourceSavedUpload {
-		return evidence.SavedUpload(ref.SavedNamespace), nil
+	if ref.Source.Persistent() {
+		return ref.PersistentOwner(), nil
 	}
 	if service.currentScopeID != ref.TargetScope {
 		return evidence.Owner{}, consolecore.NewError(consolecore.CodeTargetChanged,

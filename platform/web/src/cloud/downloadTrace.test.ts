@@ -47,7 +47,7 @@ test("streams the original bytes to the chosen file without buffering a response
   await downloadTrace(request, path, filename, signal);
   expect(written).toBe(count);
   expect(pick).toHaveBeenCalledWith({ suggestedName: filename });
-  expect(request).toHaveBeenCalledExactlyOnceWith(path, { signal });
+  expect(request).toHaveBeenCalledExactlyOnceWith(path, { signal, cache: "no-store" });
   expect(blob).not.toHaveBeenCalled();
   expect(array).not.toHaveBeenCalled();
   expect(text).not.toHaveBeenCalled();

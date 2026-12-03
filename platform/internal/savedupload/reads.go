@@ -142,12 +142,11 @@ func (store *Store) OpenRawRange(namespace, uploadID string) (traceanalysis.RawS
 	if domain != nil {
 		return traceanalysis.RawSnapshot{}, domain
 	}
-	identity, err := fileIdentity(file, info)
+	snapshot, err := traceanalysis.OpenRawSnapshot(file, file, info, nil)
 	if err != nil {
-		file.Close()
 		return traceanalysis.RawSnapshot{}, storageError(namespace, err)
 	}
-	return traceanalysis.NewRawSnapshot(file, identity, info), nil
+	return snapshot, nil
 }
 
 func validUploadID(uploadID string) bool {

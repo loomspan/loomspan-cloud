@@ -57,7 +57,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 	backend.addInvocationDocumentationMCPTool(server)
 	backend.addInvocationMCPTools(server)
 	addInvocationHistoryMCPTool(server)
-	backend.addSavedUploadMCPTools(server)
+	backend.addPersistentTraceMCPTools(server)
 	backend.addLiveDiagnosticsMCPTools(server)
 	streamable := server.Handler(fullCloudMCPBodyLimit)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

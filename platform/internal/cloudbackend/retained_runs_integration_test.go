@@ -11,8 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/webassets"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webhost"
 )
 
 func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
@@ -20,18 +25,27 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 	if jar == "" {
 		t.Skip("set LOOMSPAN_TEST_STAGE_ENGINE_JAR to the packaged pinned engine JAR")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+	chromium := os.Getenv("LOOMSPAN_TEST_RETAINED_CHROMIUM") == "1"
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "retained_runs_java")
 	tls := makeStageTLS(t)
 	issuer := newRESTIssuer(t)
 	traceRoot := t.TempDir()
-	deps := StartupDependencies{IssuerTransport: issuer.server.Client().Transport, PackRoot: t.TempDir(), EngineTraceRoot: traceRoot}
+	deps := StartupDependencies{IssuerTransport: issuer.server.Client().Transport, PackRoot: t.TempDir(),
+		EngineTraceRoot: traceRoot, ManualUploadsRoot: t.TempDir()}
 	logger := slog.New(slog.DiscardHandler)
 
 	startBackend := func(peer, podID string, admit <-chan struct{}, deps StartupDependencies) (*Backend, string, func()) {
 		t.Helper()
 		backend := New()
+		if chromium {
+			assets, err := webassets.Embedded()
+			if err != nil {
+				t.Fatal(err)
+			}
+			backend.browser = webhost.StaticHandler(assets, backend.browserIssuerOrigin)
+		}
 		backend.proxy.expectedVersion = stageFrameworkVersion(t)
 		engine := tls.client(t, peer, backend.proxy.expectedVersion)
 		setStageObserver(backend, engine, func(ctx context.Context, _ *slog.Logger, update podUpdate) {
@@ -54,6 +68,10 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 	backend, base, stopBackend := startBackend(peer, "retained-first", admit, deps)
 	owner := issuer.bearer(t, "Owner@Example.com")
 	namespace := createStageApplication(t, ctx, base, owner, "retained")
+	membershipCall(t, ctx, base, namespace, owner, http.MethodPut, "/members", memberBody(fixtureMemberEmail, ManagerRole)).want(t, 204)
+	membershipCall(t, ctx, base, namespace, owner, http.MethodPut, "/members", memberBody(fixtureCallerEmail, CallerRole)).want(t, 204)
+	wrongApp := createStageApplication(t, ctx, base, owner, "retained-other")
+	membershipCall(t, ctx, base, wrongApp, owner, http.MethodPut, "/members", memberBody(fixtureMemberEmail, ManagerRole)).want(t, 204)
 	setPolicy := func(policy string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"tracePersistencePolicy":%q}`, policy)
@@ -118,6 +136,26 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 	}
 
 	index := backend.proxy.retained.Load()
+	verifyPublic := func(base, bearer, id string, previous retainedRun, hash [sha256.Size]byte) {
+		t.Helper()
+		verifyRetainedDetail(t, retainedREST(ctx, base, bearer, namespace, "/"+id, http.MethodGet, ""), namespace, id, previous.traceID)
+		original := retainedREST(ctx, base, bearer, namespace, "/"+id+"/raw", http.MethodGet, "")
+		original.want(t, 200)
+		if sha256.Sum256(original.body) != hash {
+			t.Fatal("public retained route changed original Java bytes")
+		}
+		mcp := fixtureMCP(t, reviewedPackFixture{ctx: ctx, base: base, issuer: issuer}, fixtureMemberEmail)
+		call := retainedMCPCall(t, ctx, mcp)
+		lookup := mcpDecode[savedMCPEnvelope[retainedMCPList]](t, call("LOOMSPAN_list_traces",
+			mcpArgs{"applicationId": namespace, "sources": []string{"RETAINED_RUN"}, "sessionId": id})).Result
+		if len(lookup.Items) != 1 || lookup.Items[0].TraceID != previous.traceID || lookup.Items[0].SessionID != id {
+			t.Fatalf("public MCP lookup did not select the Java root: %+v", lookup)
+		}
+		requireRetainedMCPSuccess(t, call("LOOMSPAN_get_trace", mcpArgs{"applicationId": namespace, "source": "RETAINED_RUN", "traceId": previous.traceID}))
+		_ = verifyRetainedRanges(t, call, mcpArgs{
+			"applicationId": namespace, "source": "RETAINED_RUN", "traceId": previous.traceID, "maxBytes": max(1, len(original.body)/3),
+		}, id, original.body)
+	}
 	type storedRun struct {
 		run  retainedRun
 		hash [sha256.Size]byte
@@ -135,6 +173,7 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 			t.Fatalf("finalized Java trace missing its original policy: %v", err)
 		}
 		observed[session] = storedRun{run, sha256.Sum256(raw)}
+		verifyPublic(base, issuer.bearer(t, fixtureMemberEmail), session, run, sha256.Sum256(raw))
 	}
 	a, b := observed[firstID].run, observed[secondID].run
 	if a.traceID == b.traceID || b.StartedAt.Before(a.StartedAt) || !b.StartedAt.Before(a.StartedAt.Add(a.Elapsed)) {
@@ -146,21 +185,41 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 
 	replacementPeer, _, stopReplacementEngine := launchStageJava(t, ctx, jar, tls, traceRoot)
 	defer stopReplacementEngine()
-	scanning, resume := make(chan struct{}), make(chan struct{})
+	firstCandidate, resume, ticks := make(chan string, 1), make(chan struct{}), make(chan time.Time, 1)
+	resumeScan := sync.OnceFunc(func() { close(resume) })
 	gate := make(chan struct{})
-	deps.retainedAfterNamespace = func(ctx context.Context, scanned string) {
+	var firstScan sync.Once
+	var readFailure atomic.Bool
+	deps.retainedTicks = ticks
+	deps.retainedWrapOriginal = func(file *os.File) retainedReader {
+		if readFailure.Load() {
+			return &lateRetainedReadFailure{File: file, remaining: 85}
+		}
+		return file
+	}
+	deps.retainedAfterCandidate = func(ctx context.Context, scanned, filename string) {
 		if scanned == namespace {
-			close(scanning)
-			waitSignal(ctx, resume)
+			firstScan.Do(func() {
+				firstCandidate <- strings.SplitN(filename, ".", 2)[0]
+				waitSignal(ctx, resume)
+			})
 		}
 	}
-	replacement, _, stopReplacement := startBackend(replacementPeer, "retained-second", gate, deps)
+	replacement, replacementBase, stopReplacement := startBackend(replacementPeer, "retained-second", gate, deps)
 	defer stopReplacement()
-	awaitSignal(t, scanning)
+	firstID = receiveRetainedCandidate(t, ctx, firstCandidate)
+	for id := range observed {
+		if id != firstID {
+			secondID = id
+		}
+	}
 	rebuilt := replacement.proxy.retained.Load()
 	if rebuilt == index || replacement.EngineObservations().Current != nil || !rebuilt.snapshot(namespace).loading {
 		t.Fatal("replacement readiness must precede scan completion and authenticated engine connection")
 	}
+	manager := issuer.bearer(t, fixtureMemberEmail)
+	verifyPublic(replacementBase, manager, firstID, observed[firstID].run, observed[firstID].hash)
+	retainedREST(ctx, replacementBase, manager, namespace, "/"+secondID, http.MethodGet, "").want(t, 503, "RUN_HISTORY_LOADING")
 	verifyFiles := func() {
 		t.Helper()
 		for id, previous := range observed {
@@ -172,18 +231,35 @@ func TestPostgresRetainedRunsRealJavaIntegration(t *testing.T) {
 			}
 		}
 	}
-	verifyFiles()
-	close(resume)
+	if chromium {
+		originalPath := filepath.Join(traceRoot, observed[firstID].run.location.relative)
+		secondPath := filepath.Join(traceRoot, observed[secondID].run.location.relative)
+		runRetainedChromium(t, ctx, issuer, replacementBase, namespace, wrongApp,
+			firstID, secondID, observed[firstID].run.traceID, observed[secondID].run.traceID,
+			originalPath, secondPath, rebuilt, resumeScan, ticks, &readFailure)
+	}
+	resumeScan()
 	waitRetainedLookup(t, rebuilt, namespace, retainedTestID(1), retainedAbsent)
+	verifyFiles()
 	close(gate)
 	eventually(t, "replacement established a different authenticated Java instance", func() bool {
 		observation := replacement.EngineObservations().Current
 		return observation != nil && observation.Connected && observation.Instance.InstanceID != firstInstance
 	})
 	verifyFiles()
+	// Chromium revokes its Manager before leaving. Current Owner access still
+	// opens the same originals after the new engine becomes available.
+	for id, previous := range observed {
+		rest := retainedREST(ctx, replacementBase, issuer.bearer(t, "Owner@Example.com"), namespace, "/"+id+"/raw", http.MethodGet, "")
+		rest.want(t, 200)
+		if sha256.Sum256(rest.body) != previous.hash {
+			t.Fatal("replacement served different raw bytes")
+		}
+	}
 	stopReplacement()
 
 	shutdownScan := make(chan struct{})
+	deps.retainedAfterCandidate = nil
 	deps.retainedAfterNamespace = func(ctx context.Context, scanned string) {
 		if scanned == namespace {
 			close(shutdownScan)

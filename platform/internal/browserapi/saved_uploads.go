@@ -103,7 +103,7 @@ func (router *Router) dispatchSavedUploads(w http.ResponseWriter, r *http.Reques
 		uploadID, _ := url.PathUnescape(parts[1])
 		router.withSession(w, r, false, func(w http.ResponseWriter, r *http.Request, _ string) {
 			if uploads := router.savedUploads(w); uploads != nil {
-				ServeSavedAnalysis(w, r, parts[3], router.options.TraceAnalysis, func(w http.ResponseWriter, r *http.Request) (evidence.Reference, artifact.Handle, bool) {
+				ServePersistentAnalysis(w, r, parts[3], router.options.TraceAnalysis, evidence.SourceSavedUpload, func(w http.ResponseWriter, r *http.Request, _ string) (evidence.Reference, artifact.Handle, bool) {
 					ref, handle, _, domain := uploads.SelectAnalysisByID(r.Context(), namespace, uploadID)
 					if domain != nil {
 						writeUnscopedDomainError(w, domain)
@@ -204,7 +204,7 @@ func (router *Router) savedRawDownload(w http.ResponseWriter, r *http.Request, _
 	if uploads == nil {
 		return
 	}
-	if domain := ValidateSavedRawRequest(r); domain != nil {
+	if domain := ValidateOriginalRequest(r); domain != nil {
 		writeSavedUploadDomain(w, domain)
 		return
 	}
@@ -215,10 +215,10 @@ func (router *Router) savedRawDownload(w http.ResponseWriter, r *http.Request, _
 		writeSavedUploadDomain(w, domain)
 		return
 	}
-	StreamSavedRaw(w, r, file, info.Size())
+	StreamOriginal(w, r, file, info.Size())
 }
 
-func ValidateSavedRawRequest(r *http.Request) *consolecore.Error {
+func ValidateOriginalRequest(r *http.Request) *consolecore.Error {
 	message := ""
 	switch {
 	case r.URL.RawQuery != "" || r.URL.ForceQuery:
@@ -233,9 +233,9 @@ func ValidateSavedRawRequest(r *http.Request) *consolecore.Error {
 	return consolecore.NewError(consolecore.CodeInvalidArgument, message, "", consolecore.Details{}, nil)
 }
 
-// StreamSavedRaw owns the selected file handle. It commits one attachment
+// StreamOriginal owns the selected file handle. It commits one attachment
 // response and stops on request cancellation, a read error or a write error.
-func StreamSavedRaw(w http.ResponseWriter, r *http.Request, file io.ReadCloser, size int64) {
+func StreamOriginal(w http.ResponseWriter, r *http.Request, file io.ReadCloser, size int64) {
 	closeFile := sync.OnceFunc(func() { _ = file.Close() })
 	defer closeFile()
 	stop := context.AfterFunc(r.Context(), closeFile)

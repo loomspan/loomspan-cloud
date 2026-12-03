@@ -22,6 +22,9 @@ const (
 	CodeArtifactExpired           Code = "ARTIFACT_EXPIRED"
 	CodeAmbiguousTrace            Code = "AMBIGUOUS_TRACE"
 	CodeTraceUnavailable          Code = "TRACE_UNAVAILABLE"
+	CodeTraceNoLongerAvailable    Code = "TRACE_NO_LONGER_AVAILABLE"
+	CodeRunHistoryLoading         Code = "RUN_HISTORY_LOADING"
+	CodeTraceUnreadable           Code = "trace_unreadable"
 	CodeArtifactInUse             Code = "ARTIFACT_IN_USE"
 	CodeArtifactAlreadyExists     Code = "ARTIFACT_ALREADY_EXISTS"
 	CodeInvalidArtifact           Code = "INVALID_ARTIFACT"
@@ -30,6 +33,10 @@ const (
 	CodeLocalStorageUnavailable   Code = "LOCAL_STORAGE_UNAVAILABLE"
 	CodeConsoleError              Code = "CONSOLE_ERROR"
 )
+
+func TraceUnreadable(cause error) *Error {
+	return NewError(CodeTraceUnreadable, "This trace could not be read.", "", Details{}, cause)
+}
 
 type Details struct {
 	ExpectedCompatibilityVersion string `json:"expectedCompatibilityVersion,omitempty"`
@@ -76,6 +83,8 @@ func (err *Error) DiagnosticFacts() diagnostics.Facts {
 	f := diagnostics.Facts{Classification: string(err.Code), LimitName: err.Details.LimitName, LimitValue: err.Details.LimitValue}
 	switch err.Code {
 	case CodeInvalidArgument, CodeTargetAuthentication, CodeTargetAccessBlocked, CodeTargetChanged, CodeInvalidCursor, CodeStaleCursor, CodeNotFound, CodeArtifactExpired, CodeAmbiguousTrace, CodeTraceUnavailable, CodeArtifactInUse, CodeArtifactAlreadyExists, CodeLiveMonitoringUnavailable:
+		f.Expected = true
+	case CodeRunHistoryLoading, CodeTraceNoLongerAvailable:
 		f.Expected = true
 	case CodeLocalStorageUnavailable:
 		f.Cause = "storage_read"
