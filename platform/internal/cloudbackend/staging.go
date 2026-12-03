@@ -59,9 +59,20 @@ type stagingQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+type applicationRowLock string
+
+const (
+	waitForApplicationRow applicationRowLock = "FOR UPDATE OF a"
+	tryApplicationRow     applicationRowLock = "FOR UPDATE OF a NOWAIT"
+)
+
 func lockApplication(ctx context.Context, tx *sql.Tx, namespace string) (Application, error) {
+	return lockApplicationRow(ctx, tx, namespace, waitForApplicationRow)
+}
+
+func lockApplicationRow(ctx context.Context, tx *sql.Tx, namespace string, lock applicationRowLock) (Application, error) {
 	app, err := scanApplication(tx.QueryRowContext(ctx, "SELECT "+applicationColumns+
-		" FROM cloud_applications AS a WHERE a.namespace = $1 FOR UPDATE OF a", namespace))
+		" FROM cloud_applications AS a WHERE a.namespace = $1 "+string(lock), namespace))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Application{}, ErrApplicationNotFound

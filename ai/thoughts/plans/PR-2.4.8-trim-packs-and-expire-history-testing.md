@@ -1,0 +1,92 @@
+# Pack trimming and physical application history expiry testing plan
+
+## Change Summary
+
+Exercise the real Go pack trimmer and SQLite expiry owner with an eligible snapshot selection. Verify file counts and retention by digest, the Publish and trim race, the inclusive two-table expiry transaction and the old-creation stop path for both stores.
+
+## Impacted Areas and Risks
+
+| Area | Risk | Planned evidence |
+| --- | --- | --- |
+| Pack enumeration and quota | Multiple revisions counted more than once, metadata-free stored ZIPs missed, or order altered by a later restage | Filesystem fixture with exact sizes, explicit times and reused digest, then positive and zero quotas with a fresh post-trim measurement |
+| Publish and lifecycle | Trim removes a referenced or replacement file, or waits on engine work while holding the app row | Real Postgres lock and receipt, controlled engine fixture, staged/protected candidates selected before the change, namespace reused at the same path |
+| History transaction | Cutoff is exclusive, keyed by namespace, races current writes or has partial deletes | Direct SQLite queries with cutoff boundary, gated real concurrent appends, forced second delete failure, stale-creation check |
+| Existing clients and local verification | Pack reads or read-time history expiry regress, or disposable fixtures silently skip | Existing REST/MCP/shared operation regressions, explicit loopback fixture checks, fresh runs and exact pinned toolchain gate |
+
+## Existing Coverage and Environment Constraints
+
+- `platform/internal/cloudbackend/publication_integration_test.go` has Phase 2 simulated retention using the real lock and predicate. `reviewed_packs_integration_test.go` supplies scoped local engine exchanges with explicit Validate and Publish response gates. `staging_integration_test.go` proves restaging the same physical digest preserves file age. `pack_history_integration_test.go` and `operations_log_integration_test.go` exercise list/download behavior, unavailable content and surviving history.
+- `application_history_test.go` provides initialized temporary modernc SQLite fixtures, fixed clocks, raw query helpers and concurrent writes. `application_history_transport_test.go` exercises creation and cursor isolation. Invocation history integration proves ordinary read-time expiry leaves physical rows until cleanup. Use real PostgreSQL, temp pack roots and a fresh temporary SQLite file per test. No actual Cloud deployment, engine JAR, production store or external credentials are needed for the new tests. Repository-wide tests that require a real Java wrapper remain opt-in and are covered where the phase owns them.
+- `postgresFixtureSettings` requires explicit `LOOMSPAN_TEST_PGPORT`, `LOOMSPAN_TEST_PGUSER`, `LOOMSPAN_TEST_PGDB` and absolute `LOOMSPAN_TEST_PGPASSWORD_FILE`. Set those from the prepared localhost fixture supplied by the orchestrator. The database name begins with `loomspan_test_` and the role can create/drop the per-test isolated databases. Use `postgresIsolate`. Never print password content, private keys or bearer tokens. Require explicit passing output for the new Postgres tests. A skipped test does not prove concurrency or creation isolation.
+- `platform/README.md` and `platform/AGENTS.md` supply the Go 1.26.5, Node 24.18.0, npm 12.0.2 and MSYS2 requirements. The workstation's default Go and Node versions differ. Verify the Go version from the module directory and put the prepared exact Node directory first in `PATH` for the canonical gate. Running `go version`, `node --version` and `npm.cmd --version` from the module verifies the selected versions before the gate. Scope any Windows escalation for known sandbox-only filesystem DACL/rename or loopback failures to the failing local command and fixture. Report other failures separately and fix relevant breakages.
+
+## Failing Test First
+
+- **Name** `TestPostgresPackRetentionAccounting`
+- **Type** Go, real PostgreSQL and temporary pack filesystem.
+- **Location** `platform/internal/cloudbackend/application_retention_integration_test.go`
+- **Arrange/act/assert** Stage different validated-size archives in a known order and stage one previously stored digest again to produce a second revision. Set distinct file upload times explicitly. Leave a different ZIP current. Call the production retention entry point with quota equal to the size of the single newest eligible ZIP and then with zero. Verify exact remaining usage, disk paths and measurement time for both calls.
+- **Expected pre-fix failure** With the entry point first made callable as part of the change, the baseline leaves the oldest eligible ZIP on disk and cannot return a correct post-cleanup measurement. An initial compile failure due to an absent API is a starting signal only. Capture the first runnable behavioral failure before enabling removal.
+- **Observed pre-fix failure** `go test -count=1 -v ./internal/cloudbackend -run '^TestPostgresPackRetentionAccounting$'` initially could not reach the prepared loopback fixture within the Windows sandbox. The scoped host retry executed the test against that fixture. With the entry point wired to a stub, the positive quota reported zero bytes instead of 565 and both expected removals left ZIPs on disk. The production implementation passed the focused suite with real PostgreSQL and SQLite.
+
+## Tests to Add or Update
+
+### 1. `TestPackRetentionInventory`
+
+- **Type/location** Filesystem with temp roots, `platform/internal/cloudbackend/pack_store_test.go`.
+- **Proves** One entry for each regular canonical lowercase digest ZIP. The inventory uses original file metadata for ordering and bytes. A directory, malformed names, staging temporary files and a supported internal link are excluded. Use sorted digests to test deterministic ordering of equal upload timestamps. A nonexistent namespace directory yields empty inventory. An invalid namespace or non-directory namespace yields an error.
+- **Inputs/edges** Use literal test-owned paths. When a symlink fixture is unavailable on Windows, apply the existing environment convention for symlink-specific coverage while still running other assertions. For a stale candidate, remove/replace the observed file with a different file identity at the same path and assert candidate removal leaves the substitute intact. Keep the substitute's size and timestamp the same to prove the file identity check. Exercise a vanished candidate independently. Use the filesystem's supported timestamp precision.
+
+### 2. `TestPostgresPackRetentionAccounting`
+
+- **Type/location** PostgreSQL and filesystem, `platform/internal/cloudbackend/application_retention_integration_test.go`.
+- **Proves** Oldest eligible by stored upload timestamp (which can differ from its latest staged revision time), physical bytes counted once across revisions, never-published and unreferenced regular ZIPs included, exact post-trim bytes and observation time for positive and zero effective limits. At the exact eligible threshold remove nothing. At zero preserve the staged and published ZIPs and a pending Publish digest different from both. Validate direct retained download and current publication pointer, operation-log rows and receipt state. Make the outstanding receipt terminal without moving either pointer and verify the newly eligible pack can be removed on a subsequent sweep.
+- **Inputs/edges** Stage through the production Go staging store or signed fixture. Use the existing confirmed publication fixture and actual receipt admission. For Restart, exercise a real pending Restart for the current publication, preserving the ZIP while in progress, and use the common pending reference query to verify the receipt source. Restart ordinarily uses the already protected current published ZIP. Assert size/time through real fixture metadata and an injected or bounded UTC time. Leave another application intact. Cover an empty application, an invalid selection and a real filesystem error such as a regular file where the expected namespace directory should be. No success measurement on failure.
+
+### 3. `TestPostgresPackRetentionPublishRace`
+
+- **Type/location** PostgreSQL, disk, actual reviewed Publish path, controlled local exchange, `platform/internal/cloudbackend/application_retention_integration_test.go`.
+- **Accept first** Put a superseded revision in the real trimmer's scan before accepting reviewed Publish. Supply the expected current staged revision ID. Start Publish and hold its engine exchange after the pending receipt is durable. Resume the real inventory apply path under the same app's row lock. Require the trim to finish while the exchange is still paused. Verify no ZIP removal for the pending digest, exact remaining eligible bytes and unchanged downloadable bytes. Release the exchange and finish Publish normally. Preserve independent tests of the current staged and current published protections.
+- **Trim first** Sweep a superseded revision while a signed or shared-operation reviewed selection is poised to proceed. Release Publish after trim returns. Assert the upload-again outcome, no allocated receipt/request ID, and no new engine Validate or Publish call. Inspect durable receipts directly. Use production scan/apply boundaries, channels and bounded contexts, with fixture cleanup of outstanding goroutines. A hand-written deletion or synchronization via sleeps alone cannot prove the race.
+
+### 4. `TestApplicationHistoryPhysicalExpiry` and `TestApplicationHistoryExpiryRollback`
+
+- **Type/location** Real SQLite with temp database and fixed clock, `platform/internal/cloudbackend/application_history_test.go`.
+- **Proves** Count both tables directly. For the selected creation, seed arrival/event times just before, exactly at and just after cutoff plus a recent row in each table. Only the first two in each table disappear. Seed the same timestamps for a different creation, preserving all its rows. Keep the independent read-time expiry tests. Retry the same cutoff to show expiry is idempotent.
+- **Concurrency and recovery** Coordinate one expiry and real unexpired invocation and operation appends with the existing writer gate and explicit channels. Hold expiry at its pre-commit boundary, start both writers while it is in flight, then release it promptly and require successful append results and surviving rows. Cover the other ordering with a recently committed write when expiry starts. Use a test-only SQLite trigger or constraint to force the second DELETE to fail after the first executes, observe the error and unchanged raw row counts, clear the failure, then confirm retry commits both tables. Also exercise the unavailable-store error where the database is intentionally unavailable. Use the production expiry SQL for all these assertions.
+
+### 5. `TestPostgresRetentionCreationIsolation`
+
+- **Type/location** Real PostgreSQL, temp pack root and initialized SQLite file, `platform/internal/cloudbackend/application_retention_integration_test.go`.
+- **Proves** Prepare an original app, select a canonical candidate and store both expired and recent history. Transition it to Deleting during a paused selection and assert both operations skip with no measurements or storage effects. Exercise the gone state. Recreate the row with the same owner/slug/namespace and a different creation UUID, place a replacement ZIP at the identical physical digest pathname, and write expired rows in both histories for the replacement. Resume original candidate apply and use the original history selection. Require a skip, identical replacement file bytes, and unchanged rows of both creations. An eligible replacement selection can expire its own rows in a subsequent operation. Use fixture SQL for the lifecycle transition and replacement until owner deletion exists in PR 2.4.13.
+- **Late eligibility** Exercise a change after expiry starts, for example with an expiry waiting on the real SQLite writer gate when the fixture marks the Postgres app Deleting. Prove the late eligibility check rejects the transaction and raw rows survive. Keep this test distinct from the already-ineligible early return.
+- **Busy application** In `TestPostgresRetentionExpiryDoesNotBlockHistoryOnBusyApplication`, pause after the first eligibility check and acquire the real Postgres application row lock in a second transaction. With both pool connections occupied, verify expiry returns a Postgres row contention error within the history append budget, rolls back both deletes, and leaves the shared SQLite writer available. Verify both histories accept another application's new records while the row stays locked, then verify expiry succeeds after the lock is released.
+
+## Safe Verification Commands
+
+Run Go commands from `platform/` with the known disposable Postgres fixture environment. Use `-v` for focused proof so skipped tests cannot be mistaken for passing integration tests.
+
+- **Focused pack and SQLite** `go test -p 1 -count=1 -v ./internal/cloudbackend -run 'Test(PackRetentionInventory|PostgresPackRetention|ApplicationHistory.*Expir|PostgresRetention)'`
+- **Related** `go test -p 1 -count=1 -v ./internal/cloudbackend` with the prepared fixture, which runs staging, publication, retained pack, invocation and operation history regressions in the same package.
+- **Race** In the same PowerShell process, set `$env:PATH = 'C:\msys64\mingw64\bin;' + $env:PATH` and `$env:CGO_ENABLED = '1'`. Run `go test -race -p 1 -count=1 -v ./internal/cloudbackend -run 'Test(PackRetentionInventory|PostgresPackRetention|ApplicationHistory.*Expir|PostgresRetention)'`.
+- **Full safe Go suite** `go test -p 1 -count=1 ./...` with the fixture. Buildtool's canonical gate `go run ./internal/buildtool verify` runs the locked frontend build and package tests as well as Go tests. Standalone browser walkthroughs and binary packaging are unnecessary here. [Platform prerequisites](../../../platform/README.md#exact-build-prerequisites)
+- **Strict Framework input gate** Run `go run ./internal/buildtool framework-inputs verify` from `platform/`. The baseline has an ignored physical `.framework-inputs/target` at the workspace root, generated by previous verification. Check `git check-ignore -- .framework-inputs/target` names that exact path. Resolve the workspace root, `.framework-inputs` parent and exact source directory, make sure the parent and source are physical directories without reparse points and within that root, and verify a uniquely named sibling hold path at the workspace root is absent and outside `.framework-inputs`. In one PowerShell session use only literal paths. Move exactly `.framework-inputs/target` inside `try` and verify it is absent at source and present at hold. Run the strict input command, `go run ./internal/buildtool verify` and `go test -p 1 -count=1 ./...` while the directory is held. The canonical gate calls the same input verifier via `verifiedFrameworkVersion`, and the standalone Go suite exercises strict input verification in the buildtool package. In `finally` restore the same directory from the hold path, and verify original presence and hold absence, including on failure. Preserve both and report the blocker if an unexpected replacement prevents restoration. If no target is present, run directly. Preserve the unrelated `platform/web/debug.log` unopened throughout. [Preceding verified procedure](PR-2.4.7-inspect-retained-runs-testing.md#safe-verification-commands)
+
+## Optional Developer Checks
+
+None for PR 2.4.8. PR 2.4.15 owns verification of cross-node exclusive lock and same-directory rename semantics on the installed volume. PR 2.4.9 and PR 2.4.13 own the scheduled and real owner-deletion overlap evidence, respectively.
+
+## Verification Notes
+
+- The focused and race commands ran all six new tests with the disposable PostgreSQL and SQLite fixtures. The filesystem symlink case ran on this workstation. Both Publish orderings ran with the actual reviewed request flow and a held engine validation exchange. The Restart test isolated the pending reference from the current publication pointer inside a rolled-back fixture transaction.
+- The full cloud backend package passed with the loopback fixture. The existing hosted issuer, full outbound-deadline and real Java checks stayed at their default opt-in settings. The first standalone Go run exposed the pre-existing ignored Framework `target` in the buildtool package test and had a Windows access-denied error in the existing retained-run namespace-swap fixture.
+- With the verified Framework target held outside the scanned tree, the strict gate passed for all 233 locked files. The canonical gate passed with Go 1.26.5, Node 24.18.0, npm 12.0.2, a cached offline npm install and serial Go package execution. It passed frontend typechecking, 677 frontend tests, the production web build and Go verification. The fresh `go test -p 1 -count=1 ./...` retry also passed. The PowerShell session restored the original ignored directory and verified the hold path was absent.
+- The busy-row expiry regression first failed while holding the Postgres row past the SQLite append budget. After the final guard used `NOWAIT` on a reserved connection, the updated focused and race commands each passed all eight tests and the full backend package passed again.
+
+## Exit Criteria
+
+- [x] The initial behavioral failure establishes missing production trimming before the fix.
+- [x] All new tests pass against real temp files, SQLite and configured local PostgreSQL where required. The required Postgres tests appear as executed and pass. Both Publish race orderings and trim completion while the engine exchange remains paused are observed.
+- [x] Exact positive and zero usage, protected pack survival, and unchanged recent, concurrent and replacement history are verified. Failed SQLite expiry leaves both tables intact, stale results do not produce a usable measurement, and an old candidate never removes a replacement ZIP.
+- [x] Full safe module tests, focused race checks, strict Framework input verification, and the canonical verification gate pass. Record the actual commands, results, and any fixture-only exclusions. The hold is restored and unrelated work is preserved.
+- [x] Routine verification modifies only dedicated fixture state and repository-generated build inputs. Remaining scheduled, browser/MCP quota and installer checks are owned by their named follow-on tickets.

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,148 @@ func fixtureInvocationEntry(at time.Time, skill string) invocationLogEntry {
 	return invocationLogEntry{
 		At: at, Skill: skill, Arguments: json.RawMessage(`{}`), Files: []invocationLogFile{},
 		Interface: invocationREST, Email: "history@example.test", RoutingDecision: invocationEngineSelected,
+	}
+}
+
+func seedRetentionHistory(t *testing.T, store *applicationHistory, id string, times ...time.Time) {
+	t.Helper()
+	for _, at := range times {
+		if err := store.recordInvocation(t.Context(), id, fixtureInvocationEntry(at, "expiry")); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.recordOperation(t.Context(), id, operationLogEntry{At: at, Action: "push"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertRetentionHistory(t *testing.T, store *applicationHistory, id string, times ...time.Time) {
+	t.Helper()
+	for _, kind := range []historyKind{invocationsHistory, operationsHistory} {
+		rows, err := store.db.QueryContext(t.Context(),
+			"SELECT event_time FROM "+string(kind)+" WHERE application_id = ? ORDER BY event_time", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := func() ([]int64, error) {
+			defer rows.Close()
+			var values []int64
+			for rows.Next() {
+				var value int64
+				if err := rows.Scan(&value); err != nil {
+					return nil, err
+				}
+				values = append(values, value)
+			}
+			return values, rows.Err()
+		}()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := make([]int64, 0, len(times))
+		for _, at := range times {
+			want = append(want, at.UnixNano())
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s for %s has timestamps %v, want %v", kind, id, got, want)
+		}
+	}
+}
+
+func TestApplicationHistoryPhysicalExpiry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const creation, other = "selected-creation", "other-creation"
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-historyRetention)
+	store := historyFixture(t, newHistoryFixturePath(t, t.TempDir()), func() time.Time { return now })
+	before, after, recent := cutoff.Add(-time.Nanosecond), cutoff.Add(time.Nanosecond), now.Add(-time.Hour)
+	seedRetentionHistory(t, store, creation, before, cutoff, after, recent)
+	seedRetentionHistory(t, store, other, before, cutoff, after, recent)
+
+	precommit := make(chan struct{})
+	release := make(chan struct{})
+	expired := make(chan error, 1)
+	go func() {
+		expired <- store.expireBefore(ctx, creation, cutoff,
+			func(ctx context.Context, commit func() error) error {
+				close(precommit)
+				select {
+				case <-release:
+					return commit()
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+	}()
+	select {
+	case <-precommit:
+	case err := <-expired:
+		t.Fatalf("expiry returned before reaching commit: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Separate reads see both original histories until the shared transaction commits.
+	assertRetentionHistory(t, store, creation, before, cutoff, after, recent)
+	entered := make(chan struct{}, 2)
+	written := make(chan error, 2)
+	go func() {
+		entered <- struct{}{}
+		written <- store.recordInvocation(ctx, creation, fixtureInvocationEntry(now, "concurrent"))
+	}()
+	go func() {
+		entered <- struct{}{}
+		written <- store.recordOperation(ctx, creation, operationLogEntry{At: now, Action: "push"})
+	}()
+	<-entered
+	<-entered
+	select {
+	case err := <-written:
+		t.Fatalf("writer returned while expiry held the writer gate: %v", err)
+	default:
+	}
+	close(release)
+	for _, finished := range []<-chan error{expired, written, written} {
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	assertRetentionHistory(t, store, creation, after, recent, now)
+	assertRetentionHistory(t, store, other, before, cutoff, after, recent)
+	if err := store.expireBefore(ctx, creation, cutoff, commitFixtureHistory); err != nil {
+		t.Fatal(err)
+	}
+	assertRetentionHistory(t, store, creation, after, recent, now)
+}
+
+func commitFixtureHistory(_ context.Context, commit func() error) error { return commit() }
+
+func TestApplicationHistoryExpiryRollback(t *testing.T) {
+	store := historyFixture(t, newHistoryFixturePath(t, t.TempDir()), nil)
+	ctx := t.Context()
+	cutoff := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	const id = "rollback-creation"
+	recent := cutoff.Add(time.Hour)
+	seedRetentionHistory(t, store, id, cutoff, recent)
+	sqlExec(t, store.db, `CREATE TRIGGER no_operation_expiry BEFORE DELETE ON operations
+		BEGIN SELECT RAISE(ABORT, 'fixture second DELETE failed'); END`)
+	if err := store.expireBefore(ctx, id, cutoff, commitFixtureHistory); err == nil ||
+		!strings.Contains(err.Error(), "fixture second DELETE failed") {
+		t.Fatalf("expected the second delete to fail, got %v", err)
+	}
+	assertRetentionHistory(t, store, id, cutoff, recent)
+	sqlExec(t, store.db, "DROP TRIGGER no_operation_expiry")
+	if err := store.expireBefore(ctx, id, cutoff, commitFixtureHistory); err != nil {
+		t.Fatal(err)
+	}
+	assertRetentionHistory(t, store, id, recent)
+	if err := (&applicationHistory{}).expireBefore(ctx, id, cutoff, commitFixtureHistory); !errors.Is(err, errHistoryStorage) {
+		t.Fatalf("unavailable history returned %v", err)
 	}
 }
 

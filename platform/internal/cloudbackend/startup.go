@@ -42,6 +42,7 @@ type RuntimeState struct {
 	packHistory   retainedPackOperations
 	variables     variableSettingsStore
 	history       *applicationHistory
+	retention     applicationRetention
 	logger        *slog.Logger
 }
 
@@ -163,6 +164,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.history}
 	state.variables = postgresVariableStore{db: db, key: key, log: state.history}
 	packs := packStore{root: packRoot}
+	state.retention = applicationRetention{db: db, packs: packs, history: history}
 	state.packHistory = retainedPackOperations{db: db, packs: packs}
 	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs, log: state.history},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)

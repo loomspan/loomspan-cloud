@@ -2,6 +2,8 @@ package cloudbackend
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +12,8 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
@@ -107,6 +111,93 @@ func (store packStore) read(namespace string, digest [sha256.Size]byte) ([]byte,
 }
 
 func packFilename(digest [sha256.Size]byte) string { return hex.EncodeToString(digest[:]) + ".zip" }
+
+type packCandidate struct {
+	digest [sha256.Size]byte
+	info   os.FileInfo
+}
+
+func (store packStore) inventory(ctx context.Context, namespace string) ([]packCandidate, error) {
+	packs, app, err := store.openNamespace(namespace, false)
+	if errors.Is(err, errPackMissing) {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer packs.Close()
+	defer app.Close()
+	directory, err := app.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer directory.Close()
+	names, err := directory.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var inventory []packCandidate
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var digest [sha256.Size]byte
+		encoded, ok := strings.CutSuffix(name, ".zip")
+		if !ok || len(encoded) != hex.EncodedLen(len(digest)) {
+			continue
+		}
+		if _, err := hex.Decode(digest[:], []byte(encoded)); err != nil || name != packFilename(digest) {
+			continue
+		}
+		info, err := app.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			inventory = append(inventory, packCandidate{digest, info})
+		}
+	}
+	slices.SortFunc(inventory, func(a, b packCandidate) int {
+		if order := a.info.ModTime().Compare(b.info.ModTime()); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.info.Name(), b.info.Name())
+	})
+	return inventory, ctx.Err()
+}
+
+// removeCandidate runs under the application row lock shared with Stage and Publish.
+func (store packStore) removeCandidate(namespace string, candidate packCandidate) error {
+	packs, app, err := store.openNamespace(namespace, false)
+	if errors.Is(err, errPackMissing) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer packs.Close()
+	defer app.Close()
+	name := packFilename(candidate.digest)
+	info, err := app.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(candidate.info, info) ||
+		info.Size() != candidate.info.Size() || !info.ModTime().Equal(candidate.info.ModTime()) {
+		return nil
+	}
+	err = app.Remove(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
 
 func readStoredPack(root *os.Root, filename string, digest [sha256.Size]byte) ([]byte, error) {
 	info, err := root.Lstat(filename)

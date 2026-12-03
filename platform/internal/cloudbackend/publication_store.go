@@ -285,22 +285,38 @@ func reuploadPublicationPack() publicationSelection {
 	return publicationSelection{Message: "Re-upload the selected ZIP before publishing."}
 }
 
-// packDigestProtected requires the caller to hold the application's row lock
+// protectedPackDigests requires the caller to hold the application's row lock
 // through any removal. All references are checked by the physical ZIP digest.
-func packDigestProtected(ctx context.Context, tx *sql.Tx, namespace string, digest [sha256.Size]byte) (bool, error) {
-	var protected bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM cloud_applications a JOIN cloud_staged_revisions s
+func protectedPackDigests(ctx context.Context, tx *sql.Tx, namespace string) (map[[sha256.Size]byte]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT s.digest FROM cloud_applications a JOIN cloud_staged_revisions s
 			ON s.namespace = a.namespace AND s.revision_id = a.current_staged_revision
-			WHERE a.namespace = $1 AND s.digest = $2
+			WHERE a.namespace = $1
 		UNION ALL
-		SELECT 1 FROM cloud_applications a JOIN cloud_publication_requests p
+		SELECT p.digest FROM cloud_applications a JOIN cloud_publication_requests p
 			ON p.namespace = a.namespace AND p.request_id = a.current_publication_request_id
-			WHERE a.namespace = $1 AND p.digest = $2
+			WHERE a.namespace = $1
 		UNION ALL
-		SELECT 1 FROM cloud_publication_requests
-			WHERE namespace = $1 AND digest = $2 AND `+outstandingPublication+`
-	)`, namespace, hex.EncodeToString(digest[:])).Scan(&protected)
+		SELECT digest FROM cloud_publication_requests
+			WHERE namespace = $1 AND `+outstandingPublication, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	protected := make(map[[sha256.Size]byte]struct{})
+	for rows.Next() {
+		var digest storedDigest
+		if err := rows.Scan(&digest); err != nil {
+			return nil, err
+		}
+		protected[[sha256.Size]byte(digest)] = struct{}{}
+	}
+	return protected, rows.Err()
+}
+
+func packDigestProtected(ctx context.Context, tx *sql.Tx, namespace string, digest [sha256.Size]byte) (bool, error) {
+	digests, err := protectedPackDigests(ctx, tx, namespace)
+	_, protected := digests[digest]
 	return protected, err
 }
 

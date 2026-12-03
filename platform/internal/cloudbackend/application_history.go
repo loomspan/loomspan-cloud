@@ -281,26 +281,60 @@ func (store *applicationHistory) record(ctx context.Context, id string, at time.
 	if err != nil {
 		return err
 	}
+	args := append([]any{id, at.UnixNano(), payload}, fields...)
 	writeCtx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	return store.write(writeCtx, func(writeCtx context.Context) error {
+		_, err := store.db.ExecContext(writeCtx, query, args...)
+		return err
+	})
+}
+
+func (store *applicationHistory) expireBefore(ctx context.Context, id string, cutoff time.Time,
+	commitIfEligible func(context.Context, func() error) error,
+) error {
+	if store == nil || store.db == nil {
+		return errHistoryStorage
+	}
+	if id == "" {
+		return errors.New("application history requires a creation ID")
+	}
+	return store.write(ctx, func(writeCtx context.Context) error {
+		tx, err := store.db.BeginTx(writeCtx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, kind := range []historyKind{invocationsHistory, operationsHistory} {
+			if _, err := tx.ExecContext(writeCtx, "DELETE FROM "+string(kind)+" WHERE application_id = ? AND event_time <= ?",
+				id, cutoff.UnixNano()); err != nil {
+				return err
+			}
+		}
+		return commitIfEligible(writeCtx, tx.Commit)
+	})
+}
+
+func (store *applicationHistory) write(ctx context.Context, attempt func(context.Context) error) error {
+	retryCtx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
 	defer cancel()
 	// SQLite allows one writer. Queue local writers so they do not compete for
 	// the same lock or tie up connections needed for history searches.
 	select {
 	case store.writer <- struct{}{}:
 		defer func() { <-store.writer }()
-	case <-writeCtx.Done():
-		return writeCtx.Err()
+	case <-retryCtx.Done():
+		return retryCtx.Err()
 	}
-	args := append([]any{id, at.UnixNano(), payload}, fields...)
 	for {
-		_, err = store.db.ExecContext(writeCtx, query, args...)
+		err := attempt(ctx)
 		var busy *sqlite.Error
 		const sqliteBusy = 5
 		if !errors.As(err, &busy) || busy.Code()&0xff != sqliteBusy {
 			return err
 		}
-		if !waitFor(writeCtx, historyWriteRetry) {
-			return errors.Join(writeCtx.Err(), err)
+		if !waitFor(retryCtx, historyWriteRetry) {
+			return errors.Join(retryCtx.Err(), err)
 		}
 	}
 }
