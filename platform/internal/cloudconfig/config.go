@@ -16,6 +16,7 @@ const (
 	EngineTrustedCA        = EngineTLSDir + "/ca.crt"
 	EngineSelector         = "app.kubernetes.io/name=execution-engine"
 	PackRoot               = "/var/lib/loomspan/packs"
+	ManualUploadsRoot      = "/var/lib/loomspan/manual-uploads"
 	ApplicationHistoryPath = "/var/lib/loomspan/application-history/history.sqlite"
 	EngineTraceRoot        = "/var/lib/loomspan/engine-traces"
 

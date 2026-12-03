@@ -1,0 +1,232 @@
+package savedupload
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
+	"github.com/loomspan/loomspan-cloud/platform/internal/skillidentity"
+	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
+)
+
+// Namespaces discovers collections with at least one committed original.
+func (store *Store) Namespaces() ([]string, *consolecore.Error) {
+	root, err := store.openRoot()
+	if err != nil {
+		return nil, storageError("", err)
+	}
+	defer root.Close()
+	directories, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, storageError("", err)
+	}
+	namespaces := []string{}
+	for _, directory := range directories {
+		namespace, hasPrefix := strings.CutPrefix(directory.Name(), namespacePrefix)
+		if !hasPrefix || !directory.IsDir() || !skillidentity.ValidNamespace(namespace) {
+			continue
+		}
+		collection, err := openCollection(root, directory.Name())
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, storageError(namespace, err)
+		}
+		names, err := committedFilenames(collection)
+		collection.Close()
+		if err != nil {
+			return nil, storageError(namespace, err)
+		}
+		if len(names) > 0 {
+			namespaces = append(namespaces, namespace)
+		}
+	}
+	return namespaces, nil
+}
+
+func (store *Store) List(namespace string) ([]Entry, *consolecore.Error) {
+	if !skillidentity.ValidNamespace(namespace) {
+		return nil, invalidArgument(namespace)
+	}
+	entries := []Entry{}
+	collection, err := store.openNamespace(namespace, false)
+	if errors.Is(err, errNamespaceMissing) {
+		return entries, nil
+	}
+	if err != nil {
+		return nil, storageError(namespace, err)
+	}
+	defer collection.Close()
+	names, err := committedFilenames(collection)
+	if err != nil {
+		return nil, storageError(namespace, err)
+	}
+	for _, name := range names {
+		file, info, err := openRegular(collection, name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, storageError(namespace, err)
+		}
+		identity, domain := traceanalysis.ReadSavedIdentity(file)
+		file.Close()
+		if domain != nil {
+			return nil, storageError(namespace, domain)
+		}
+		if traceFilename(identity.TraceID) != name {
+			return nil, storageError(namespace, errUnsafeStorage)
+		}
+		entries = append(entries, entryFromInfo(namespace, identity.TraceID, info))
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].TraceID < entries[j].TraceID })
+	return entries, nil
+}
+
+// Usage measures committed originals without consulting the reader version.
+func (store *Store) Usage(namespace string) (int64, *consolecore.Error) {
+	if !skillidentity.ValidNamespace(namespace) {
+		return 0, invalidArgument(namespace)
+	}
+	collection, err := store.openNamespace(namespace, false)
+	if errors.Is(err, errNamespaceMissing) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, storageError(namespace, err)
+	}
+	defer collection.Close()
+	names, err := committedFilenames(collection)
+	if err != nil {
+		return 0, storageError(namespace, err)
+	}
+	var usage int64
+	for _, name := range names {
+		info, err := statRegular(collection, name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, storageError(namespace, err)
+		}
+		usage += info.Size()
+	}
+	return usage, nil
+}
+
+// OpenRaw returns a seekable snapshot with size and confirmation time measured
+// on the selected handle. The caller closes the file.
+func (store *Store) OpenRaw(namespace, traceID string) (io.ReadSeekCloser, Entry, *consolecore.Error) {
+	if !validIdentity(namespace, traceID) {
+		return nil, Entry{}, invalidArgument(namespace)
+	}
+	collection, err := store.openNamespace(namespace, false)
+	if err != nil {
+		return nil, Entry{}, entryError(namespace, err)
+	}
+	defer collection.Close()
+	file, info, err := openRegular(collection, traceFilename(traceID))
+	if err != nil {
+		return nil, Entry{}, entryError(namespace, err)
+	}
+	return file, entryFromInfo(namespace, traceID, info), nil
+}
+
+func (store *Store) Inspect(ctx context.Context, namespace, traceID string) (Upload, *consolecore.Error) {
+	if ctx == nil {
+		return Upload{}, invalidArgument(namespace)
+	}
+	if err := ctx.Err(); err != nil {
+		return Upload{}, canceled(namespace, err)
+	}
+	file, entry, domain := store.OpenRaw(namespace, traceID)
+	if domain != nil {
+		return Upload{}, domain
+	}
+	defer file.Close()
+	metadata, domain := store.validate(ctx, file)
+	if domain != nil {
+		return Upload{}, domain
+	}
+	if metadata.TraceID != traceID {
+		return Upload{}, storageError(namespace, errUnsafeStorage)
+	}
+	metadata.SizeBytes = entry.SizeBytes
+	return Upload{Entry: entry, Metadata: metadata}, nil
+}
+
+func (store *Store) Delete(namespace, traceID string) *consolecore.Error {
+	if !validIdentity(namespace, traceID) {
+		return invalidArgument(namespace)
+	}
+	collection, err := store.openNamespace(namespace, false)
+	if err != nil {
+		return entryError(namespace, err)
+	}
+	defer collection.Close()
+	filename := traceFilename(traceID)
+	if _, err := statRegular(collection, filename); err != nil {
+		return entryError(namespace, err)
+	}
+	if err := collection.Remove(filename); err != nil {
+		return entryError(namespace, err)
+	}
+	return nil
+}
+
+func committedFilenames(collection *os.Root) ([]string, error) {
+	entries, err := fs.ReadDir(collection.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		digest, hasExtension := strings.CutSuffix(entry.Name(), traceExtension)
+		if !hasExtension || len(digest) != 2*sha256.Size || !entry.Type().IsRegular() || digest != strings.ToLower(digest) {
+			continue
+		}
+		if _, err := hex.DecodeString(digest); err == nil {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
+}
+
+func openRegular(root *os.Root, name string) (*os.File, os.FileInfo, error) {
+	for {
+		info, err := statRegular(root, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		file, err := root.Open(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		opened, err := file.Stat()
+		if err == nil && os.SameFile(info, opened) {
+			return file, opened, nil
+		}
+		file.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		// A replacement can win between Lstat and Open. Re-resolve the
+		// selected name before returning a handle.
+	}
+}
+
+func entryError(namespace string, err error) *consolecore.Error {
+	if errors.Is(err, errNamespaceMissing) || errors.Is(err, os.ErrNotExist) {
+		return consolecore.NewError(consolecore.CodeNotFound,
+			"The saved upload was not found.", namespace, consolecore.Details{}, nil)
+	}
+	return storageError(namespace, err)
+}

@@ -13,9 +13,9 @@ Both profiles can use one Go saved-upload workflow to preserve the exact file a 
 
 ## Acceptance criteria
 
-- [ ] Save, restart, list and read an upload byte for byte. Cancel a different-sized replacement and then confirm it. The listed size, saved bytes and upload time describe the current copy. Equal trace IDs in different destinations remain independent.
-- [ ] A rejected new import creates no saved entry. A rejected replacement preserves the previous bytes and metadata. A previously valid file opened with an incompatible reader remains listable, downloadable and deletable.
-- [ ] Interleave two checked first saves and two confirmed overwrites separately. Each pair can succeed, readers see complete files, and the last rename supplies the downloaded bytes. Deleting that entry preserves its original source and other collections.
+- [x] Save, restart, list and read an upload byte for byte. Cancel a different-sized replacement and then confirm it. The listed size, saved bytes and upload time describe the current copy. Equal trace IDs in different destinations remain independent.
+- [x] A rejected new import creates no saved entry. A rejected replacement preserves the previous bytes and metadata. A previously valid file opened with an incompatible reader remains listable, downloadable and deletable.
+- [x] Interleave two checked first saves and two confirmed overwrites separately. Each pair can succeed, readers see complete files, and the last rename supplies the downloaded bytes. Deleting that entry preserves its original source and other collections.
 
 ## Context
 

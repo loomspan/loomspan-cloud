@@ -339,9 +339,7 @@ func (service *Service) copyStream(entry *entry, stream inputStream, file writab
 		n, readErr := stream.Body().Read(buffer)
 		if n > 0 {
 			if rawLimit > 0 && (observed > rawLimit || int64(n) > rawLimit-observed) {
-				return observed, consolecore.NewError(consolecore.CodeLimitExceeded,
-					"The trace file exceeds the import limit.", entry.key.owner.ID(),
-					consolecore.Details{LimitName: "traceImportBytes", LimitValue: rawLimit}, nil)
+				return observed, ImportLimitError(entry.key.owner.ID(), rawLimit)
 			}
 			if knownSize > 0 && (observed > knownSize || int64(n) > knownSize-observed) {
 				available := true

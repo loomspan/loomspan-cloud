@@ -80,6 +80,10 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 			return err
 		}
 	}
+	stage = "manual_uploads"
+	if _, err := ownedProfile.PrepareManualUploadsRoot(workPath); err != nil {
+		return err
+	}
 	stage = "workspace"
 	ownedWorkspace, err := workspace.Open(workPath)
 	if err != nil {

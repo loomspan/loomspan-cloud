@@ -16,6 +16,8 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/pressly/goose/v3"
 )
 
@@ -28,6 +30,7 @@ type RuntimeState struct {
 	DB           *sql.DB
 	Verifier     *cloudauth.Verifier
 	Applications *ApplicationOperations
+	SavedUploads *savedupload.Store
 	staging      *stagingOperations
 	publications *publicationOperations
 	packHistory  retainedPackOperations
@@ -51,6 +54,8 @@ type StartupDependencies struct {
 	IssuerTransport        http.RoundTripper
 	// PackRoot overrides the deployed pack mount for disposable fixtures.
 	PackRoot string
+	// ManualUploadsRoot overrides the deployed upload mount for disposable fixtures.
+	ManualUploadsRoot string
 	// ApplicationHistoryPath overrides the deployed database path for disposable fixtures.
 	ApplicationHistoryPath string
 	// invocationClock controls arrival and retention time in disposable fixtures.
@@ -123,6 +128,11 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	if packRoot == "" {
 		packRoot = cloudconfig.PackRoot
 	}
+	uploadsRoot := loop.deps.ManualUploadsRoot
+	if uploadsRoot == "" {
+		uploadsRoot = cloudconfig.ManualUploadsRoot
+	}
+	state.SavedUploads = savedupload.New(uploadsRoot, traceanalysis.New(), 0)
 	historyPath := loop.deps.ApplicationHistoryPath
 	if historyPath == "" {
 		historyPath = cloudconfig.ApplicationHistoryPath

@@ -23,6 +23,8 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/profile"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/workspace"
@@ -35,6 +37,156 @@ import (
 const javaCompatibleInstanceJSON = `{"instanceId":"11111111-1111-4111-8111-111111111111","consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT","observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":true,"registeredSkillCount":0,"activeExecutionCount":0,"catalogedTraceCount":1,"tracePersistencePolicy":"PERSISTENT","completionGraceTtl":"PT2M","traceCatalogMetadataTtl":"PT168H","namespaces":[]}`
 
 const javaInstanceID = "11111111-1111-4111-8111-111111111111"
+
+func TestSavedUploadsSurviveWorkspaceRestart(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "profile", "console.yaml")
+	workPath := filepath.Join(t.TempDir(), "work")
+	ownedProfile, err := profile.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadsRoot, err := ownedProfile.PrepareManualUploadsRoot(workPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uploadsRoot != filepath.Join(ownedProfile.Directory, "manual-uploads") {
+		t.Fatalf("uploads root = %q, profile = %q", uploadsRoot, ownedProfile.Directory)
+	}
+	work, err := workspace.Open(workPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor := traceanalysis.New()
+	store := savedupload.New(uploadsRoot, processor, 0)
+	data := newArtifactTestServer(t, nil).artifactBody
+	saved, domain := store.Save(t.Context(), savedupload.SaveRequest{
+		Namespace: "default", Raw: bytes.NewReader(data), DeclaredLength: int64(len(data)),
+	})
+	if domain != nil {
+		t.Fatalf("save offline fixture: %v (%v)", domain, domain.Unwrap())
+	}
+	if err := os.WriteFile(filepath.Join(work.Transient, "transient-sentinel"), []byte("temporary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownedProfile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conflicts := []string{uploadsRoot, filepath.Dir(uploadsRoot), filepath.Join(uploadsRoot, "work")}
+	caseVariant := filepath.Join(filepath.Dir(uploadsRoot), "MANUAL-UPLOADS")
+	if _, err := os.Stat(caseVariant); err == nil {
+		conflicts = append(conflicts, caseVariant, filepath.Join(caseVariant, "work"))
+	}
+	link := filepath.Join(t.TempDir(), "work-alias")
+	if err := os.Symlink(uploadsRoot, link); err == nil {
+		conflicts = append(conflicts, filepath.Join(link, "work"))
+	}
+	for _, conflict := range conflicts {
+		err := Run(t.Context(), Options{ConfigPath: configPath, WorkDirectory: conflict}, Dependencies{})
+		if err == nil || !strings.Contains(err.Error(), "overlaps the persistent manual uploads directory") {
+			t.Fatalf("overlapping work path %q = %v", conflict, err)
+		}
+	}
+	reopened, err := profile.Open(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	reopenedRoot, err := reopened.PrepareManualUploadsRoot(workPath)
+	if err != nil || reopenedRoot != uploadsRoot {
+		t.Fatalf("restart uploads root %q, error %v", reopenedRoot, err)
+	}
+	reopenedWork, err := workspace.Open(workPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopenedWork.Close() })
+	if _, err := os.Stat(filepath.Join(reopenedWork.Transient, "transient-sentinel")); !os.IsNotExist(err) {
+		t.Fatalf("workspace cleanup left transient data: %v", err)
+	}
+	offline := savedupload.New(reopenedRoot, processor, 0)
+	entries, domain := offline.List(saved.Namespace)
+	if domain != nil || len(entries) != 1 || entries[0] != saved.Entry {
+		t.Fatalf("offline entries = %+v, diagnostic = %v", entries, domain)
+	}
+	requireSavedBytes(t, offline, saved.Entry, data)
+
+	otherProfile, err := profile.Open(filepath.Join(t.TempDir(), "other", "console.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { otherProfile.Close() })
+	otherRoot, err := otherProfile.PrepareManualUploadsRoot(filepath.Join(t.TempDir(), "other-work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, domain := savedupload.New(otherRoot, processor, 0).List(saved.Namespace); domain != nil || len(entries) != 0 {
+		t.Fatalf("other profile sees entries = %+v, diagnostic = %v", entries, domain)
+	}
+}
+
+func TestSavedUploadCoexistsWithTransientEvidence(t *testing.T) {
+	server := newArtifactTestServer(t, nil)
+	artifacts, _, scope := buildArtifactService(t, server)
+	data := server.artifactBody
+	imported, domain := artifacts.Import(t.Context(), bytes.NewReader(data), int64(len(data)))
+	if domain != nil {
+		t.Fatalf("transient import: %v", domain)
+	}
+	retained, domain := artifacts.Acquire(t.Context(), scope, "single-attempt-success")
+	if domain != nil {
+		t.Fatalf("target trace: %v", domain)
+	}
+	uploadsRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := savedupload.New(uploadsRoot, traceanalysis.New(), artifacts.ImportLimit())
+	save := func() savedupload.Upload {
+		t.Helper()
+		saved, domain := store.Save(t.Context(), savedupload.SaveRequest{
+			Namespace: "default", Raw: bytes.NewReader(data), DeclaredLength: int64(len(data)),
+		})
+		if domain != nil || saved.TraceID != imported.Metadata.TraceID || saved.TraceID != retained.Metadata.TraceID {
+			t.Fatalf("save with same trace ID: %+v, diagnostic = %v", saved, domain)
+		}
+		return saved
+	}
+	saved := save()
+	requireSavedBytes(t, store, saved.Entry, data)
+	if domain := store.Delete(saved.Namespace, saved.TraceID); domain != nil {
+		t.Fatalf("delete saved copy: %v", domain)
+	}
+	for ref, handle := range map[evidence.Reference]artifact.Handle{
+		evidence.ForImported(): imported.Handle, evidence.ForTarget(scope.ID): retained.Handle,
+	} {
+		lease, domain := artifacts.Use(ref, handle)
+		if domain != nil {
+			t.Fatalf("delete affected artifact sibling: %v", domain)
+		}
+		if err := lease.Close(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved = save()
+	artifacts.Close()
+	requireSavedBytes(t, store, saved.Entry, data)
+}
+
+func requireSavedBytes(t *testing.T, store *savedupload.Store, entry savedupload.Entry, want []byte) {
+	t.Helper()
+	raw, current, domain := store.OpenRaw(entry.Namespace, entry.TraceID)
+	if domain != nil {
+		t.Fatalf("open saved copy: %v (%v)", domain, domain.Unwrap())
+	}
+	defer raw.Close()
+	data, err := io.ReadAll(raw)
+	if err != nil || current != entry || !bytes.Equal(data, want) {
+		t.Fatalf("saved copy = %+v, bytes = %d, read error = %v", current, len(data), err)
+	}
+}
 
 // artifactTestServer is a stateful httptest.Server that mimics the Java
 // observability boundary for instance probe, trace metadata, and artifact

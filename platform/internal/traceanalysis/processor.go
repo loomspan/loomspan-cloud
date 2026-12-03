@@ -51,15 +51,11 @@ func newProcessorForVersion(version string) *Processor {
 // canonical start identity and compatibility marker, and returns a byte-exact
 // replay stream for the normal complete processor pass.
 func (processor *Processor) PreflightImport(ctx context.Context, raw io.Reader) (artifact.ImportPreflight, *consolecore.Error) {
-	reader := bufio.NewReaderSize(raw, maxPhysicalLineBytes+2)
-	line, terminator, readErr := readPhysicalLine(reader)
+	reader, line, terminator, readErr, domain := readStartLine(raw)
+	if domain != nil {
+		return artifact.ImportPreflight{}, domain
+	}
 	content := line[:len(line)-int(terminator)]
-	if len(content) == 0 {
-		return artifact.ImportPreflight{}, invalidityError(CategoryMalformedJSON, "")
-	}
-	if len(content) > maxPhysicalLineBytes {
-		return artifact.ImportPreflight{}, invalidityError(CategoryLineTooLarge, "")
-	}
 	record, domain := decodeRecord(content, RawAddress{Length: int64(len(content)), TerminatorLength: terminator})
 	if domain != nil {
 		return artifact.ImportPreflight{}, domain
@@ -84,6 +80,57 @@ func (processor *Processor) PreflightImport(ctx context.Context, raw io.Reader) 
 		Header: artifact.ImportHeader{TraceID: record.TraceID, SessionID: record.SessionID},
 		Raw:    io.MultiReader(bytes.NewReader(line), reader),
 	}, nil
+}
+
+// ReadSavedIdentity reads only the stable identity fields of an already saved
+// file. Current-reader validation is done when the user opens it for inspection.
+func ReadSavedIdentity(raw io.Reader) (artifact.ImportHeader, *consolecore.Error) {
+	_, line, terminator, readErr, domain := readStartLine(raw)
+	if domain != nil {
+		return artifact.ImportHeader{}, domain
+	}
+	if readErr != nil && readErr != io.EOF {
+		return artifact.ImportHeader{}, invalidityErrorWithCause(CategoryTruncatedInput, "", readErr)
+	}
+	var identity struct {
+		TraceID    string `json:"traceId"`
+		SessionID  string `json:"sessionId"`
+		RecordType string `json:"recordType"`
+	}
+	if err := json.Unmarshal(line[:len(line)-int(terminator)], &identity); err != nil {
+		return artifact.ImportHeader{}, invalidityError(CategoryMalformedJSON, "")
+	}
+	if identity.RecordType != string(RecordTraceStarted) || strings.TrimSpace(identity.TraceID) == "" || strings.TrimSpace(identity.SessionID) == "" {
+		return artifact.ImportHeader{}, invalidityError(CategoryInconsistentIdentity, identity.TraceID)
+	}
+	return artifact.ImportHeader{TraceID: identity.TraceID, SessionID: identity.SessionID}, nil
+}
+
+func readStartLine(raw io.Reader) (*bufio.Reader, []byte, int64, error, *consolecore.Error) {
+	const maxFramedLineBytes = maxPhysicalLineBytes + 2 // Allow a CRLF terminator.
+	reader := bufio.NewReader(raw)
+	var line []byte
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		if len(line)+len(fragment) > maxFramedLineBytes {
+			return nil, nil, 0, nil, invalidityError(CategoryLineTooLarge, "")
+		}
+		line = append(line, fragment...)
+		if readErr == bufio.ErrBufferFull {
+			continue
+		}
+		var terminator int64
+		if readErr == nil {
+			terminator = int64(terminatorLength(line))
+		}
+		switch contentLength := len(line) - int(terminator); {
+		case contentLength > maxPhysicalLineBytes:
+			return nil, nil, 0, nil, invalidityError(CategoryLineTooLarge, "")
+		case contentLength == 0:
+			return nil, nil, 0, nil, invalidityError(CategoryMalformedJSON, "")
+		}
+		return reader, line, terminator, readErr, nil
+	}
 }
 
 // Process streams the raw NDJSON, validates and indexes every record,

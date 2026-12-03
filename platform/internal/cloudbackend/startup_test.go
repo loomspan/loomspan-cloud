@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 )
 
 func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { return nil, nil }
@@ -98,6 +100,18 @@ func TestStartupRereadsInvalidPostgresFileSetting(t *testing.T) {
 }
 
 func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "deploy", "k3s", "manifests", "backend.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = bytes.ReplaceAll(manifest, []byte("\r\n"), []byte("\n"))
+	if !bytes.Contains(manifest, []byte("mountPath: "+cloudconfig.ManualUploadsRoot+"\n")) {
+		t.Fatalf("default manual uploads root %q differs from the backend mount", cloudconfig.ManualUploadsRoot)
+	}
+	uploadsRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := `reloadable:
   subscription-permission-check-interval: 40s
   quota-defaults: {manual-upload-bytes: 11, engine-trace-bytes: 12, pack-history-bytes: 13}
@@ -124,10 +138,12 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := StartupDependencies{
-		Connect:               func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return db, nil },
-		Migrate:               func(context.Context, *sql.DB) error { return nil },
-		InitializeVariableKey: fakeVariableKey,
-		ClassifyPublications:  func(context.Context, *sql.DB) error { return nil },
+		Connect:                func(context.Context, cloudconfig.Postgres) (*sql.DB, error) { return db, nil },
+		Migrate:                func(context.Context, *sql.DB) error { return nil },
+		InitializeVariableKey:  fakeVariableKey,
+		ClassifyPublications:   func(context.Context, *sql.DB) error { return nil },
+		ManualUploadsRoot:      uploadsRoot,
+		ApplicationHistoryPath: filepath.Join(t.TempDir(), "history.sqlite"),
 		Wait: func(ctx context.Context, _ time.Duration) bool {
 			select {
 			case <-ctx.Done():
@@ -154,6 +170,25 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	}
 	wait()
 	old := stateOf(t, backend)
+	if old.SavedUploads == nil {
+		t.Fatal("startup omitted saved uploads")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedVersion := `"consoleCompatibilityVersion":` + strconv.Quote(release.ProductVersion())
+	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(encodedVersion), 1)
+	saved, domain := old.SavedUploads.Save(ctx, savedupload.SaveRequest{
+		Namespace: "u1-sales", Raw: bytes.NewReader(raw), DeclaredLength: int64(len(raw)),
+	})
+	if domain != nil {
+		t.Fatalf("save using Cloud startup store: %v (%v)", domain, domain.Unwrap())
+	}
+	files, err := os.ReadDir(filepath.Join(uploadsRoot, "ns-u1-sales"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("overridden upload mount = %v, error = %v", files, err)
+	}
 	quota, ok := old.Reloadable.QuotasFor("u1-sales")
 	if !ok || quota != (cloudconfig.Quotas{ManualUploadBytes: 0, EngineTraceBytes: 12, PackHistoryBytes: 13}) {
 		t.Fatalf("wrong initial quota: %+v, %v", quota, ok)
@@ -173,6 +208,10 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	}
 	if old.Verifier == nil || next.Verifier != old.Verifier || old.Applications == nil || next.Applications != old.Applications {
 		t.Fatal("configuration reload replaced the process-owned verifier or application operations")
+	}
+	entries, domain := next.SavedUploads.List(saved.Namespace)
+	if next.SavedUploads != old.SavedUploads || domain != nil || len(entries) != 1 || entries[0] != saved.Entry {
+		t.Fatalf("reload changed saved uploads: entries = %+v, diagnostic = %v", entries, domain)
 	}
 	for namespace, want := range map[string]cloudconfig.Quotas{
 		"u1-sales": {ManualUploadBytes: 21, EngineTraceBytes: 22, PackHistoryBytes: 23},

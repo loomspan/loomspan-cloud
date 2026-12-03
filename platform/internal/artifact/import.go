@@ -8,7 +8,14 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/diagnostics"
 )
 
-const hardImportLimit int64 = 4 << 30
+// HardImportLimit bounds original trace files in both import workflows.
+const HardImportLimit int64 = 4 << 30
+
+func ImportLimitError(scope string, limit int64) *consolecore.Error {
+	return consolecore.NewError(consolecore.CodeLimitExceeded,
+		"The trace file exceeds the import limit.", scope,
+		consolecore.Details{LimitName: "traceImportBytes", LimitValue: limit}, nil)
+}
 
 // Import admits one untrusted canonical NDJSON stream under the process-local
 // imported-evidence owner. Identity and metadata come only from processor
@@ -32,9 +39,7 @@ func (service *Service) Import(ctx context.Context, reader io.Reader, declaredLe
 	}
 	limit := service.effectiveImportLimit()
 	if declaredLength > limit {
-		return AcquiredArtifact{}, consolecore.NewError(consolecore.CodeLimitExceeded,
-			"The trace file exceeds the import limit.", service.importedOwner.ID(),
-			consolecore.Details{LimitName: "traceImportBytes", LimitValue: limit}, nil)
+		return AcquiredArtifact{}, ImportLimitError(service.importedOwner.ID(), limit)
 	}
 	processor, ok := service.processor.(ImportProcessor)
 	if !ok {
@@ -101,10 +106,10 @@ func (service *Service) Import(ctx context.Context, reader io.Reader, declaredLe
 }
 
 func (service *Service) effectiveImportLimit() int64 {
-	if !service.capacity.unlimited && service.capacity.maxBytes > 0 && service.capacity.maxBytes < hardImportLimit {
+	if !service.capacity.unlimited && service.capacity.maxBytes > 0 && service.capacity.maxBytes < HardImportLimit {
 		return service.capacity.maxBytes
 	}
-	return hardImportLimit
+	return HardImportLimit
 }
 
 func (service *Service) ImportLimit() int64 { return service.effectiveImportLimit() }

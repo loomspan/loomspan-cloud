@@ -216,6 +216,31 @@ func TestImportPreflightReplaysConsumedHeaderBytesExactly(t *testing.T) {
 	}
 }
 
+func TestReadSavedIdentityReadsOnlySmallHeader(t *testing.T) {
+	header, _, _ := strings.Cut(minimalValidTrace, "\n")
+	raw := header + "\n" + strings.Repeat(" ", maxPhysicalLineBytes)
+	reader := strings.NewReader(raw)
+	identity, domain := ReadSavedIdentity(reader)
+	if domain != nil || identity.TraceID != "trace-t" || identity.SessionID != "session-t" {
+		t.Fatalf("saved identity = %+v, diagnostic = %v", identity, domain)
+	}
+	if consumed := len(raw) - reader.Len(); consumed > 8<<10 {
+		t.Fatalf("short header consumed %d bytes from the trace", consumed)
+	}
+
+	atLimit := header + strings.Repeat(" ", maxPhysicalLineBytes-len(header))
+	for _, terminator := range []string{"\n", "\r\n", ""} {
+		_, domain := ReadSavedIdentity(strings.NewReader(atLimit + terminator))
+		if domain != nil {
+			t.Fatalf("maximum header with ending %q failed: %v", terminator, domain)
+		}
+		_, domain = ReadSavedIdentity(strings.NewReader(atLimit + " " + terminator))
+		if category, ok := categoryOf(domain); !ok || category != CategoryLineTooLarge {
+			t.Fatalf("oversized header with ending %q: %v", terminator, domain)
+		}
+	}
+}
+
 // TestProcessorRejectsMalformedNDJSON proves the processor rejects a malformed
 // line with INVALID_ARTIFACT so the service removes the staged bundle.
 func TestProcessorRejectsMalformedNDJSON(t *testing.T) {
