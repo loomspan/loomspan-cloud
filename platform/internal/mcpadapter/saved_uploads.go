@@ -203,13 +203,10 @@ func importTrace(ctx context.Context, options ServerOptions, input importTraceIn
 			stream, err := read()
 			return stream, savedupload.Confirmation{
 				Destination: namespace, Overwrite: input.Overwrite != nil && *input.Overwrite,
-				RecordedFacts: savedupload.RecordedFacts{TraceID: input.TraceID, RecordedNamespace: *input.RecordedNamespace},
+				RecordedFacts: savedupload.RecordedFacts{UploadID: savedupload.IDForTrace(input.TraceID), RecordedNamespace: *input.RecordedNamespace},
 			}, err
 		})
-		outcome = struct {
-			savedupload.UploadResult
-			UploadID string `json:"uploadId"`
-		}{upload.Result(), savedupload.IDForTrace(upload.TraceID)}
+		outcome = upload.Result()
 	} else {
 		err = unavailableInspectionError("")
 	}

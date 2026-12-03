@@ -23,7 +23,7 @@ func (backend *Backend) addSavedUploadMCPTools(server *mcpadapter.CloudServer) {
 				return entries, savedUploadMCPError(state, mcpadapter.ListTracesToolName, err)
 			},
 			Resolve: func(ctx context.Context, namespace, uploadID string) (evidence.Reference, artifact.Handle, savedupload.Entry, error) {
-				resolve, err := state.authorizeSavedUploadAnalysis(ctx, caller, namespace, state.SavedUploads.ResolveAnalysisByID)
+				resolve, err := state.authorizeSavedUploadAnalysis(ctx, caller, namespace)
 				if err != nil {
 					return evidence.Reference{}, "", savedupload.Entry{}, savedUploadMCPError(state, mcpadapter.GetTraceToolName, err)
 				}
@@ -46,7 +46,7 @@ func (backend *Backend) addSavedUploadMCPTools(server *mcpadapter.CloudServer) {
 				return upload, savedUploadMCPError(state, mcpadapter.ImportTraceToolName, err)
 			},
 			Delete: func(ctx context.Context, namespace, uploadID string) error {
-				return savedUploadMCPError(state, mcpadapter.DeleteSavedUploadToolName, state.deleteSavedUpload(ctx, caller, namespace, uploadID, state.SavedUploads.DeleteByID))
+				return savedUploadMCPError(state, mcpadapter.DeleteSavedUploadToolName, state.DeleteSavedUpload(ctx, caller, namespace, uploadID))
 			},
 		}, state.savedAnalysis.queries
 	})

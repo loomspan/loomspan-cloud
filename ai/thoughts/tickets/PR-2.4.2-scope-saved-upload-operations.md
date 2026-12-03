@@ -20,6 +20,8 @@ REST clients and the browser backend can import into the correct destination, in
 
 ## Context
 
+[PR 2.4.4](PR-2.4.4-manage-uploads-in-console.md#developer-decision) supersedes the recorded trace ID in the saved item routes with the destination-scoped `uploadId`.
+
 Builds on [PR 2.4.1](PR-2.4.1-persist-manual-traces.md). [Profile and import contract](../future/roadmap.md#opening-a-trace-file) · [Save-time quota](../future/go-backend-roadmap.md#manual-trace-upload-quota) · [Reloadable settings](PR-2.1.2-backend-readiness.md) · [Membership checks](PR-2.3.1-share-applications-with-members.md). PR 2.4.11 verifies overlap with real Delete admission.
 
 [Phase 4 completion evidence](../phases/go-backend-phase-4-diagnostics-and-deletion.md#completion-evidence) · [Full Cloud interface contract](../future/roadmap.md#internal-apis-and-external-interfaces) · [Phase 3 API conventions](../future/phase-3-api.md)

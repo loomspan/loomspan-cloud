@@ -39,7 +39,7 @@ func savedUploadFixtureBytes(t *testing.T) []byte {
 }
 
 func savedConfirmation(namespace, recordedNamespace, traceID string, overwrite bool) string {
-	query := url.Values{"mode": {"save"}, "destination": {namespace}, "traceId": {traceID}, "recordedNamespace": {recordedNamespace}}
+	query := url.Values{"mode": {"save"}, "destination": {namespace}, "uploadId": {savedupload.IDForTrace(traceID)}, "recordedNamespace": {recordedNamespace}}
 	if overwrite {
 		query.Set("overwrite", "true")
 	}
@@ -67,7 +67,7 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 		StartupDependencies{ManualUploadsRoot: root, Wait: noSavedFixtureReload}, slog.New(slog.DiscardHandler))
 	raw := savedUploadFixtureBytes(t)
 	const traceID = savedFixtureTraceID
-	item := "/" + traceID
+	item := "/" + savedupload.IDForTrace(traceID)
 	call := func(t *testing.T, method, namespace, suffix, bearer string, body []byte) publishHTTPResult {
 		t.Helper()
 		return sendSavedCloud(fixture.ctx, fixture.base, method, namespace, suffix, bearer, bytes.NewReader(body))
@@ -83,8 +83,9 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 		}
 		call(t, http.MethodPost, fixture.namespace, confirmation, fixture.owner, raw).want(t, http.StatusOK)
 		call(t, http.MethodGet, fixture.namespace, "", fixture.owner, nil).
-			want(t, http.StatusOK, traceID, `"sizeBytes":`+strconv.Itoa(len(raw)), "confirmedAt")
-		got := call(t, http.MethodGet, fixture.namespace, "/"+traceID+"/raw", fixture.owner, nil)
+			want(t, http.StatusOK, traceID, `"uploadId":"`+savedupload.IDForTrace(traceID)+`"`, `"sizeBytes":`+strconv.Itoa(len(raw)), "confirmedAt")
+		call(t, http.MethodGet, fixture.namespace, "/"+traceID, fixture.owner, nil).want(t, http.StatusBadRequest)
+		got := call(t, http.MethodGet, fixture.namespace, item+"/raw", fixture.owner, nil)
 		got.want(t, http.StatusOK)
 		if !bytes.Equal(got.body, raw) {
 			t.Fatal("download differs from the uploaded file")
@@ -158,6 +159,7 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 		}
 		call(t, "POST", fixture.namespace, item+"/analysis/records", manager, []byte("{")).want(t, 400)
 		call(t, "POST", fixture.namespace, item+"/analysis/records", manager, []byte(`{"source":"IMPORTED"}`)).want(t, 400)
+		call(t, "POST", fixture.namespace, item+"/analysis/records", manager, []byte(`{"traceId":"`+traceID+`"}`)).want(t, 400)
 		call(t, "POST", fixture.namespace, item+"/analysis/unknown", manager, []byte("{}")).want(t, 404)
 		cache, domain := fixture.backend.runtime.Load().savedAnalysis.artifacts.StorageSnapshot()
 		if domain != nil || cache.ChargedBytes != 0 {
@@ -316,7 +318,7 @@ func TestSavedUploadQuotaReloadAndReplacement(t *testing.T) {
 	larger := bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
 	smaller := bytes.TrimSuffix(raw, []byte("\n"))
 	namespace := fixture.namespace
-	item := "/" + savedFixtureTraceID
+	item := "/" + savedupload.IDForTrace(savedFixtureTraceID)
 	quota := func(limit int64, invalid bool) {
 		t.Helper()
 		override := ""
@@ -476,7 +478,7 @@ func TestSavedUploadConcurrentQuotaAdmission(t *testing.T) {
 		if finish.domain != nil {
 			t.Fatal(finish.domain)
 		}
-		file, _, domain := store.OpenRaw(stageNamespace, finish.result.TraceID)
+		file, _, domain := store.OpenRaw(stageNamespace, finish.result.UploadID)
 		if domain != nil {
 			t.Fatal(domain)
 		}

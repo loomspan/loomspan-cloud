@@ -36,8 +36,8 @@ func (fixture *savedBrowserFixture) SaveUpload(ctx context.Context, namespace st
 	return fixture.ConfirmSave(ctx, namespace, stream, confirmation, nil)
 }
 
-func (fixture *savedBrowserFixture) SelectAnalysis(ctx context.Context, namespace, traceID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
-	return fixture.ResolveAnalysis(ctx, nil, namespace, traceID)
+func (fixture *savedBrowserFixture) SelectAnalysisByID(ctx context.Context, namespace, uploadID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
+	return fixture.ResolveAnalysisByID(ctx, nil, namespace, uploadID)
 }
 
 func (fixture *savedBrowserFixture) DeleteAll() (savedupload.DeleteAllResult, *consolecore.Error) {
@@ -105,10 +105,11 @@ func TestSavedUploadImportLimits(t *testing.T) {
 	fixture := &savedBrowserFixture{Store: savedupload.New(t.TempDir(), traceanalysis.NewServiceForCompatibilityVersion(nil, savedBrowserVersion), int64(len(raw)))}
 	paired := newSavedBrowserRequest(t, fixture)
 	oversize := append(append([]byte{}, raw...), '\n')
-	const query = "?mode=save&destination=default&recordedNamespace=default&traceId=" + savedBrowserTraceID
+	uploadID := savedupload.IDForTrace(savedBrowserTraceID)
+	query := "?mode=save&destination=default&recordedNamespace=default&uploadId=" + uploadID
 	const endpoint = "/default/import"
 	req := paired.request("POST", endpoint+"?mode=preview", raw)
-	paired.serve(t, req, 200, savedBrowserTraceID)
+	paired.serve(t, req, 200, savedBrowserTraceID, `"uploadId":"`+uploadID+`"`)
 	paired.serve(t, paired.request("POST", endpoint+query, oversize), 413, "LIMIT_EXCEEDED")
 	req = paired.request("POST", endpoint+query, oversize)
 	req.ContentLength = -1
@@ -122,13 +123,16 @@ func TestSavedUploadImportLimits(t *testing.T) {
 		{"?mode=preview&mode=save", "application/x-ndjson"},
 		{"?mode=preview&unknown=true", "application/x-ndjson"},
 		{"?mode=preview", "application/x-ndjson; charset=utf-8"},
-		{"?mode=save&destination=default&traceId=x", "application/x-ndjson"},
+		{"?mode=save&destination=default&recordedNamespace=default&traceId=" + savedBrowserTraceID, "application/x-ndjson"},
+		{"?mode=save&destination=default&recordedNamespace=default&uploadId=abc", "application/x-ndjson"},
 		{query + "&overwrite=false", "application/x-ndjson"},
 	} {
 		req := paired.request("POST", endpoint+test.query, raw)
 		req.Header.Set("Content-Type", test.media)
 		paired.serve(t, req, 400)
 	}
+	wrongID := "?mode=save&destination=default&recordedNamespace=default&uploadId=" + savedupload.IDForTrace("different-trace")
+	paired.serve(t, paired.request("POST", endpoint+wrongID, raw), 400, "differs from the confirmed preview")
 	paired.serve(t, paired.request("POST", "/default/list", nil), 200, `"uploads":[]`)
 	paired.serve(t, paired.request("POST", endpoint+query, raw), 200, savedBrowserTraceID)
 }
@@ -163,8 +167,10 @@ func TestLocalSavedUploadRoutes(t *testing.T) {
 	fixture.deleteFailure = consolecore.NewError(consolecore.CodeLocalStorageUnavailable, "Scan failed.", "", consolecore.Details{}, nil)
 	paired.serve(t, paired.request("POST", "/delete-all", []byte(`{"confirmed":true}`)), 503,
 		`"deletedCount":2`, `"failedCount":1`, "LOCAL_STORAGE_UNAVAILABLE")
-	paired.serve(t, paired.request("POST", "/default/import?mode=save&destination=default&recordedNamespace=default&traceId="+savedBrowserTraceID, raw), 200)
-	download := "/default/" + savedBrowserTraceID + "/raw"
+	paired.serve(t, paired.request("POST", "/default/import?mode=save&destination=default&recordedNamespace=default&uploadId="+savedupload.IDForTrace(savedBrowserTraceID), raw), 200)
+	download := "/default/" + savedupload.IDForTrace(savedBrowserTraceID) + "/raw"
+	paired.serve(t, paired.request("POST", "/default/list", nil), 200, `"uploadId":"`+savedupload.IDForTrace(savedBrowserTraceID)+`"`)
+	paired.serve(t, paired.request("POST", "/default/"+savedBrowserTraceID+"/delete", nil), 400)
 	paired.serve(t, unpaired.request("GET", download, nil), 401)
 	req = paired.request("GET", download, nil)
 	req.Header.Set("Sec-Fetch-Site", "same-site")
@@ -176,7 +182,7 @@ func TestLocalSavedUploadRoutes(t *testing.T) {
 	req = paired.request("GET", download, nil)
 	req.Header.Set("Range", "bytes=0-1")
 	paired.serve(t, req, 400)
-	paired.serve(t, paired.request("GET", "/default/..%2Foutside/raw", nil), 404)
+	paired.serve(t, paired.request("GET", "/default/..%2Foutside/raw", nil), 400)
 	res := paired.serve(t, paired.request("GET", download, nil), 200)
 	if !bytes.Equal(res.Body.Bytes(), raw) || res.Header().Get("Content-Disposition") != `attachment; filename="trace.ndjson"` {
 		t.Fatal("raw stream changed bytes or attachment name")

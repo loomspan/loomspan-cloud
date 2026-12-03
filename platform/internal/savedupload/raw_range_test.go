@@ -41,7 +41,7 @@ func TestPersistentRawTraceRangeRejectsSameSizeReplacement(t *testing.T) {
 	if updated.Encoding != traceanalysis.RangeEncodingText || !bytes.Equal(updated.Content, replacement) || updated.HasMore {
 		t.Fatal("fresh range did not return the replacement")
 	}
-	requireSuccess(t, store.Delete(destination, fixtureID))
+	requireSuccess(t, store.DeleteByID(destination, IDForTrace(fixtureID)))
 	_, domain = read(part.NextCursor, 101)
 	requireCode(t, domain, consolecore.CodeNotFound)
 }

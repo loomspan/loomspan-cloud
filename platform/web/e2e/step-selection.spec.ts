@@ -16,7 +16,7 @@ test("step boundaries share a fill and the selected activity owns the outline", 
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(`${consoleProcess.origin}/trace-storage`);
-  await page.getByLabel("Trace files").setInputFiles({ name: "step-selection.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles({ name: "step-selection.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
   await expect(page.getByRole("heading", { name: "Trace explorer" })).toBeVisible();
   await page.getByRole("tab", { name: "Records", exact: true }).click();
   const table = page.getByRole("region", { name: "Record list", exact: true });

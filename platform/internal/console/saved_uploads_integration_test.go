@@ -156,7 +156,7 @@ func TestConsoleSavedUploadsOfflineAndAcrossTargets(t *testing.T) {
 	const jsonMedia = "application/json"
 	path := func(namespace string) string { return "/uploads/" + namespace }
 	save := func(namespace string, overwrite bool) string {
-		query := url.Values{"mode": {"save"}, "destination": {namespace}, "traceId": {traceID}, "recordedNamespace": {"default"}}
+		query := url.Values{"mode": {"save"}, "destination": {namespace}, "uploadId": {savedupload.IDForTrace(traceID)}, "recordedNamespace": {"default"}}
 		if overwrite {
 			query.Set("overwrite", "true")
 		}
@@ -200,7 +200,7 @@ func TestConsoleSavedUploadsOfflineAndAcrossTargets(t *testing.T) {
 	local = startPairedSavedConsole(t, profile, work)
 	local.call(t, "POST", "/uploads/namespaces", nil, jsonMedia, 200, `"namespaces":["alternate","default"]`)
 	local.call(t, "POST", path("default")+"/list", nil, jsonMedia, 200, traceID)
-	item := "/" + traceID
+	item := "/" + savedupload.IDForTrace(traceID)
 	local.call(t, "POST", path("default")+item+"/inspect", nil, jsonMedia, 200, "SAVED_UPLOAD", `"entryNamespace":"default"`)
 	local.call(t, "POST", path("default")+item+"/analysis/records", []byte(`{"pageSize":1}`), jsonMedia, 200, "SAVED_UPLOAD", `"hasMore":true`)
 	local.call(t, "POST", "/traces/analysis/summary", []byte(fmt.Sprintf(`{"source":"IMPORTED","traceId":%q}`, traceID)), jsonMedia, 404)
@@ -317,7 +317,7 @@ func consoleTraceImport(namespace, traceID string, data []byte, overwrite bool) 
 }
 
 func localFixtureSavePath(namespace, traceID string, overwrite bool) string {
-	values := url.Values{"mode": {"save"}, "destination": {namespace}, "traceId": {traceID}, "recordedNamespace": {"default"}}
+	values := url.Values{"mode": {"save"}, "destination": {namespace}, "uploadId": {savedupload.IDForTrace(traceID)}, "recordedNamespace": {"default"}}
 	if overwrite {
 		values.Set("overwrite", "true")
 	}
@@ -333,7 +333,6 @@ type localSavedMCPResult[T any] struct{ Result T }
 type localSavedList struct {
 	Items []struct {
 		EvidenceSources []string
-		UploadID        string
 		savedupload.Entry
 	}
 	Namespaces   []string
@@ -398,7 +397,7 @@ func TestConsoleMCPSavedUploadWorkflow(t *testing.T) {
 	}
 	const ns, id = "alternate", consoleSavedTraceID
 	path := "/uploads/" + ns
-	item := path + "/" + id
+	item := path + "/" + savedupload.IDForTrace(id)
 	selection := consoleTraceSelection(ns, id)
 	raw := consoleSavedFixture(t)
 	larger := bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
@@ -540,7 +539,7 @@ func TestConsoleMCPSavedUploadWorkflow(t *testing.T) {
 	future := consoleTraceSelection(ns, futureID)
 	inspection := call("LOOMSPAN_get_trace", future)
 	checkFailure(inspection, "INCOMPATIBLE_ARTIFACT")
-	_, incompatibleBrowser := local.call(t, "POST", path+"/"+futureID+"/inspect", nil, savedJSON, 409)
+	_, incompatibleBrowser := local.call(t, "POST", path+"/"+savedupload.IDForTrace(futureID)+"/inspect", nil, savedJSON, 409)
 	compareFailures(inspection, incompatibleBrowser)
 	for _, version := range []string{release.ProductVersion(), "future-local-reader"} {
 		if !strings.Contains(string(inspection.Structured), version) {
@@ -606,7 +605,7 @@ func TestConsoleMCPSavedUploadTransportLimit(t *testing.T) {
 	request(io.LimitReader(bytes.NewReader(encoded), int64(len(encoded))))
 	local.call(t, "POST", "/uploads/default/list", nil, savedJSON, 200, "\"uploads\":[]")
 	local.call(t, "POST", localFixtureSavePath(ns, id, false), raw, savedNDJSON, 200, "\"sizeBytes\":"+strconv.Itoa(len(raw)))
-	_, downloaded := local.call(t, "GET", "/uploads/"+ns+"/"+id+"/raw", nil, "", 200)
+	_, downloaded := local.call(t, "GET", "/uploads/"+ns+"/"+savedupload.IDForTrace(id)+"/raw", nil, "", 200)
 	if !bytes.Equal(downloaded, raw) {
 		t.Fatal("browser raw transfer did not preserve the bytes")
 	}

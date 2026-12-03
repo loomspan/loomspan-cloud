@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,10 +25,10 @@ type SavedUploadService interface {
 	Namespaces() ([]string, *consolecore.Error)
 	List(string) ([]savedupload.Entry, *consolecore.Error)
 	Inspect(context.Context, string, string) (savedupload.Upload, *consolecore.Error)
-	OpenRaw(string, string) (io.ReadSeekCloser, savedupload.Entry, *consolecore.Error)
-	Delete(string, string) *consolecore.Error
+	OpenRaw(string, string) (io.ReadSeekCloser, os.FileInfo, *consolecore.Error)
+	DeleteByID(string, string) *consolecore.Error
 	DeleteAll() (savedupload.DeleteAllResult, *consolecore.Error)
-	SelectAnalysis(context.Context, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error)
+	SelectAnalysisByID(context.Context, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error)
 }
 
 type SavedUploadImport struct {
@@ -51,7 +52,7 @@ func ParseSavedUploadImport(request *http.Request) (SavedUploadImport, *consolec
 	}
 	for key, values := range query {
 		switch key {
-		case "mode", "destination", "traceId", "recordedNamespace", "overwrite":
+		case "mode", "destination", "uploadId", "recordedNamespace", "overwrite":
 		default:
 			return input, badRequest
 		}
@@ -66,11 +67,11 @@ func ParseSavedUploadImport(request *http.Request) (SavedUploadImport, *consolec
 		}
 	case "save":
 		overwrite := query.Get("overwrite")
-		if query.Get("destination") != "" && query.Get("traceId") != "" &&
+		if query.Get("destination") != "" && query.Get("uploadId") != "" &&
 			query.Has("recordedNamespace") && (!query.Has("overwrite") || overwrite == "true") {
 			input.Confirmation = savedupload.Confirmation{
 				Destination: query.Get("destination"), Overwrite: overwrite == "true",
-				RecordedFacts: savedupload.RecordedFacts{TraceID: query.Get("traceId"), RecordedNamespace: query.Get("recordedNamespace")},
+				RecordedFacts: savedupload.RecordedFacts{UploadID: query.Get("uploadId"), RecordedNamespace: query.Get("recordedNamespace")},
 			}
 			return input, nil
 		}
@@ -93,17 +94,17 @@ func (router *Router) dispatchSavedUploads(w http.ResponseWriter, r *http.Reques
 		})
 	case len(parts) == 3 && (parts[2] == "inspect" || parts[2] == "delete"):
 		namespace, _ := url.PathUnescape(parts[0])
-		traceID, _ := url.PathUnescape(parts[1])
+		uploadID, _ := url.PathUnescape(parts[1])
 		router.withSession(w, r, parts[2] == "delete", func(w http.ResponseWriter, r *http.Request, _ string) {
-			router.savedUploadItem(w, r, namespace, traceID, parts[2])
+			router.savedUploadItem(w, r, namespace, uploadID, parts[2])
 		})
 	case len(parts) == 4 && parts[2] == "analysis":
 		namespace, _ := url.PathUnescape(parts[0])
-		traceID, _ := url.PathUnescape(parts[1])
+		uploadID, _ := url.PathUnescape(parts[1])
 		router.withSession(w, r, false, func(w http.ResponseWriter, r *http.Request, _ string) {
 			if uploads := router.savedUploads(w); uploads != nil {
-				ServeSavedAnalysis(w, r, parts[3], traceID, router.options.TraceAnalysis, func(w http.ResponseWriter, r *http.Request) (evidence.Reference, artifact.Handle, bool) {
-					ref, handle, _, domain := uploads.SelectAnalysis(r.Context(), namespace, traceID)
+				ServeSavedAnalysis(w, r, parts[3], router.options.TraceAnalysis, func(w http.ResponseWriter, r *http.Request) (evidence.Reference, artifact.Handle, bool) {
+					ref, handle, _, domain := uploads.SelectAnalysisByID(r.Context(), namespace, uploadID)
 					if domain != nil {
 						writeUnscopedDomainError(w, domain)
 					}
@@ -154,17 +155,17 @@ func (router *Router) savedUploadCollection(w http.ResponseWriter, r *http.Reque
 	}
 }
 
-func (router *Router) savedUploadItem(w http.ResponseWriter, r *http.Request, namespace, traceID, operation string) {
+func (router *Router) savedUploadItem(w http.ResponseWriter, r *http.Request, namespace, uploadID, operation string) {
 	uploads := router.savedUploads(w)
 	if uploads == nil {
 		return
 	}
 	if operation == "inspect" {
-		result, domain := uploads.Inspect(r.Context(), namespace, traceID)
+		result, domain := uploads.Inspect(r.Context(), namespace, uploadID)
 		writeSavedUploadResult(w, result.Result(), domain)
 		return
 	}
-	if domain := uploads.Delete(namespace, traceID); domain != nil {
+	if domain := uploads.DeleteByID(namespace, uploadID); domain != nil {
 		writeSavedUploadDomain(w, domain)
 		return
 	}
@@ -208,13 +209,13 @@ func (router *Router) savedRawDownload(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 	namespace, _ := url.PathUnescape(parts[0])
-	traceID, _ := url.PathUnescape(parts[1])
-	file, entry, domain := uploads.OpenRaw(namespace, traceID)
+	uploadID, _ := url.PathUnescape(parts[1])
+	file, info, domain := uploads.OpenRaw(namespace, uploadID)
 	if domain != nil {
 		writeSavedUploadDomain(w, domain)
 		return
 	}
-	StreamSavedRaw(w, r, file, entry.SizeBytes)
+	StreamSavedRaw(w, r, file, info.Size())
 }
 
 func ValidateSavedRawRequest(r *http.Request) *consolecore.Error {

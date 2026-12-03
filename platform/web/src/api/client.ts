@@ -20,26 +20,13 @@ import type {
   Continuity,
   AcquiredArtifact,
   StorageSnapshot,
-  TraceAnalysisSummary,
-  TraceFrame,
-  TraceRecord,
-  TraceAnalysisPage,
-  TraceRange,
-  TraceUsage,
-  TraceAttempt,
-  TraceRetry,
-  TraceFailure,
-  TraceFailureDiagnostic,
-  TraceValidation,
-  TraceGap,
-  TraceUncertainty,
-  TraceSearchPage,
 	TraceSource,
-	PlanSummary,
 	MCPStatus,
 	MCPCredentialResponse,
 } from "./contracts";
+import { createTraceAnalysisClient } from "./traceAnalysis";
 import { openActivityStream as openStream } from "./activityStream";
+import { BrowserDisconnected, isGatewayFailure } from "../app/browserTransport";
 
 export class BrowserAPIError extends Error {
   constructor(
@@ -53,43 +40,64 @@ export class BrowserAPIError extends Error {
   }
 }
 
-type SecurityState = {
+export type SecurityState = {
   tabId: string;
   csrfToken: string;
 };
+
+export async function pairedRequest(path: string, init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> }, security?: SecurityState) {
+  const headers: Record<string, string> = { ...init.headers };
+  if (security) {
+    headers["X-loomspan-Console-Tab"] = security.tabId;
+    headers["X-loomspan-Console-CSRF"] = security.csrfToken;
+  }
+  let response: Response;
+  try {
+    response = await fetch(path, { ...init, headers, credentials: "same-origin", cache: "no-store", redirect: "error" });
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new BrowserDisconnected();
+  }
+  if (isGatewayFailure(response)) throw new BrowserDisconnected();
+  return response;
+}
+
+export async function pairedBody<T>(response: Response, signal?: AbortSignal): Promise<T> {
+  let body: string;
+  try {
+    body = await response.text();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BrowserDisconnected();
+  }
+  return JSON.parse(body) as T;
+}
+
+export async function pairedJSON<T>(response: Response, signal?: AbortSignal): Promise<T> {
+  const parsed = await pairedBody<T | ErrorEnvelope>(response, signal);
+  if (!response.ok) throw pairedError((parsed as ErrorEnvelope).error, response.status);
+  return parsed as T;
+}
+
+export function pairedError(error: ErrorEnvelope["error"], status: number) {
+  return new BrowserAPIError(error.code, error.message, status, error.targetScopeId, error.details);
+}
 
 async function post<T>(
   path: string,
   body: object,
   security?: SecurityState,
   keepalive = false,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (security) {
-    headers["X-loomspan-Console-Tab"] = security.tabId;
-    headers["X-loomspan-Console-CSRF"] = security.csrfToken;
-  }
-  const response = await fetch(path, {
+  const response = await pairedRequest(path, {
     method: "POST",
-    credentials: "same-origin",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    cache: "no-store",
-    redirect: "error",
     keepalive,
-  });
-  const parsed = (await response.json()) as T | ErrorEnvelope;
-  if (!response.ok) {
-    const error = (parsed as ErrorEnvelope).error;
-    throw new BrowserAPIError(
-      error.code,
-      error.message,
-      response.status,
-      error.targetScopeId,
-      error.details,
-    );
-  }
-  return parsed as T;
+    signal,
+  }, security);
+  return pairedJSON<T>(response, signal);
 }
 
 export async function exchangePairing(secret: string): Promise<void> {
@@ -100,8 +108,8 @@ export function requestManualPairing(): Promise<{ challengePrinted: boolean }> {
   return post("/api/console/v1/pairing/challenge", {});
 }
 
-export function bootstrap(tabId?: string): Promise<BootstrapResponse> {
-  return post("/api/console/v1/bootstrap", tabId ? { tabId } : {});
+export function bootstrap(tabId?: string, signal?: AbortSignal): Promise<BootstrapResponse> {
+  return post("/api/console/v1/bootstrap", tabId ? { tabId } : {}, undefined, false, signal);
 }
 
 export function createPairingLink(security: SecurityState): Promise<PairingLinkResponse> {
@@ -213,7 +221,7 @@ export function getStorageSnapshot(security: SecurityState): Promise<StorageSnap
 
 export function removeArtifact(
 	traceId: string,
-	source: TraceSource,
+	source: Exclude<TraceSource, "SAVED_UPLOAD">,
   security: SecurityState,
 ): Promise<{ removed: boolean }> {
 	return post("/api/console/v1/artifacts/remove", { traceId, source }, security);
@@ -253,32 +261,23 @@ export function rawArtifactDownloadURL(traceId: string): string {
   return `/api/console/v1/artifacts/${encodeURIComponent(traceId)}/raw`;
 }
 
-export function getTraceAnalysisSummary(traceId: string, source: TraceSource = "TARGET"): Promise<TraceAnalysisSummary> { return post("/api/console/v1/traces/analysis/summary", { traceId, source }); }
-export type TraceFrameFilter = { frameIds?: string[]; parentFrameId?: string; frameType?: string; route?: string; skillName?: string; outcome?: string; attemptId?: string; retrySequenceId?: string; validationStatus?: string; failureId?: string };
-export function getTraceFrames(traceId: string, cursor?: string, filter: TraceFrameFilter = {}, order = "CANONICAL", source: TraceSource = "TARGET", projection: "COMPACT" | "DETAILED" = "COMPACT", pageSize = 100): Promise<TraceAnalysisPage<TraceFrame>> { return post("/api/console/v1/traces/analysis/frames", { traceId, source, pageSize, cursor: cursor ?? "", filter, order, projection }); }
-export type TraceRecordFilter = { types?: string[]; frameId?: string; route?: string; minSequence?: number; maxSequence?: number; minTimestampMillis?: number; maxTimestampMillis?: number; attemptId?: string; retrySequenceId?: string; validationStatus?: string; failureId?: string };
-export function getTraceRecords(traceId: string, cursor?: string, filter: TraceRecordFilter = {}, source: TraceSource = "TARGET"): Promise<TraceAnalysisPage<TraceRecord>> { return post("/api/console/v1/traces/analysis/records", { traceId, source, pageSize: 1000, cursor: cursor ?? "", filter, representation: "LOGICAL" }); }
-export function getTracePlans(traceId: string, cursor?: string, planId?: string, source: TraceSource = "TARGET"): Promise<TraceAnalysisPage<PlanSummary>> { return post("/api/console/v1/traces/analysis/plans", { traceId, source, pageSize: 100, cursor: cursor ?? "", ...(planId ? { planId } : {}) }); }
-export function getTraceUsage(traceId: string, source: TraceSource = "TARGET"): Promise<TraceUsage> { return post("/api/console/v1/traces/analysis/usage", { traceId, source }); }
-export function getContentRange(traceId: string, contentRef: string, cursor?: string, source: TraceSource = "TARGET"): Promise<TraceRange> { return post("/api/console/v1/traces/analysis/content-range", { traceId, source, contentRef, maxBytes: 65536, continueCursor: cursor ?? "" }); }
-export function getRawRecordRange(traceId: string, recordSequence: number, cursor?: string, source: TraceSource = "TARGET"): Promise<TraceRange> { return post("/api/console/v1/traces/analysis/raw-record-range", { traceId, source, recordSequence, maxBytes: 65536, continueCursor: cursor ?? "" }); }
-function traceFactPage<T>(operation: string, traceId: string, cursor?: string, source: TraceSource = "TARGET"): Promise<TraceAnalysisPage<T>> { return post(`/api/console/v1/traces/analysis/${operation}`, { traceId, source, pageSize: 100, cursor: cursor ?? "" }); }
-export const getTraceAttempts = (traceId: string, cursor?: string, source: TraceSource = "TARGET") => traceFactPage<TraceAttempt>("attempts", traceId, cursor, source);
-export const getTraceRetries = (traceId: string, cursor?: string) => traceFactPage<TraceRetry>("retries", traceId, cursor);
-export async function getTraceFailures(traceId: string, cursor?: string, source: TraceSource = "TARGET"): Promise<TraceAnalysisPage<TraceFailure>> {
-  const page = await traceFactPage<TraceFailure>("failures", traceId, cursor, source);
-  for (const failure of page.items) {
-    if ("kind" in failure && (failure.kind !== "planner_inability" || failure.classification !== "RECOVERABLE")) {
-      throw new Error("Trace failure contained an invalid kind.");
-    }
-  }
-  return page;
-}
-export const getTraceFailureDiagnostic = (traceId: string, failureId: string, ordinal: number, source: TraceSource = "TARGET") => post<TraceFailureDiagnostic>("/api/console/v1/traces/analysis/failure-diagnostic", { traceId, source, failureId, ordinal });
-export const getTraceValidationLinks = (traceId: string, cursor?: string) => traceFactPage<TraceValidation>("validation-links", traceId, cursor);
-export const getTraceGaps = (traceId: string, cursor?: string) => traceFactPage<TraceGap>("gaps", traceId, cursor);
-export const getTraceUncertainties = (traceId: string, cursor?: string) => traceFactPage<TraceUncertainty>("uncertainties", traceId, cursor);
-export function searchTraceEvidence(traceId: string, text: string, cursor?: string, source: TraceSource = "TARGET"): Promise<TraceSearchPage> { return post("/api/console/v1/traces/analysis/search", { traceId, source, text, pageSize: 100, cursor: cursor ?? "" }); }
+export const {
+  getTraceAnalysisSummary,
+  getTraceFrames,
+  getTraceRecords,
+  getTracePlans,
+  getTraceUsage,
+  getContentRange,
+  getRawRecordRange,
+  getTraceAttempts,
+  getTraceRetries,
+  getTraceFailures,
+  getTraceFailureDiagnostic,
+  getTraceValidationLinks,
+  getTraceGaps,
+  getTraceUncertainties,
+  searchTraceEvidence,
+} = createTraceAnalysisClient((operation, body) => post(`/api/console/v1/traces/analysis/${operation}`, body));
 
 export function fetchRecentActivities(
   request?: RecentActivityRequest,

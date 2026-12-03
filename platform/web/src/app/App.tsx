@@ -1,16 +1,16 @@
-import { type ReactNode, useEffect } from "react";
-import { NavLink, Outlet } from "react-router";
+import { createContext, type ReactNode, useCallback, useContext, useEffect } from "react";
+import { NavLink, Outlet, useMatch } from "react-router";
 import { PairingPage } from "../security/PairingPage";
 import { useBrowserSession } from "../security/BrowserSessionProvider";
 import { TargetProvider, useTarget } from "../target/TargetProvider";
 import { ObservabilityProvider, useObservability } from "../observability/ObservabilityProvider";
 import { ActivityProvider } from "../activity/ActivityProvider";
-import type { InstanceStatus } from "../api/contracts";
+import type { BootstrapResponse, InstanceStatus } from "../api/contracts";
 import type { ConsoleModule } from "./modules";
+import { useBrowserReachability } from "./browserReachability";
 import logo from "../assets/loomspan-logo.png";
 
 export function App({ modules }: { modules: readonly ConsoleModule[] }) {
-  const activeExecutionsLink = modules.flatMap((module) => module.navigation).find((item) => item.activeExecutionContext);
   const session = useBrowserSession();
   const brand = (
     <h1 className="brand">
@@ -28,6 +28,21 @@ export function App({ modules }: { modules: readonly ConsoleModule[] }) {
       </main>
     );
   }
+  return <PairedConsole modules={modules} brand={brand} bootstrap={session.bootstrap} revalidate={session.revalidate} />;
+}
+
+function PairedConsole({ modules, brand, bootstrap, revalidate }: {
+  modules: readonly ConsoleModule[];
+  brand: ReactNode;
+  bootstrap: BootstrapResponse;
+  revalidate(signal: AbortSignal): Promise<void>;
+}) {
+  const activeExecutionsLink = modules.flatMap((module) => module.navigation).find((item) => item.activeExecutionContext);
+  const keepRouteOnTargetChange = !!useMatch("/trace-storage/*");
+  const onReachable = useCallback((recovered: boolean, signal: AbortSignal) => {
+    if (recovered) return revalidate(signal);
+  }, [revalidate]);
+  const { disconnected, reportLost } = useBrowserReachability("console-only", onReachable);
   return (
     <div className="app-frame">
       <a className="skip-link" href="#main-content">Skip to content</a>
@@ -42,22 +57,26 @@ export function App({ modules }: { modules: readonly ConsoleModule[] }) {
         <footer className="sidebar-footer">
           <span className="workspace-path">
             <span className="sidebar-footer-label">Verified workspace</span>
-            <code title={session.bootstrap.workspacePath}>{session.bootstrap.workspacePath}</code>
+            <code title={bootstrap.workspacePath}>{bootstrap.workspacePath}</code>
           </span>
           <span className="build-meta">
             <span className="sidebar-footer-label">Console</span>
-            <code data-testid="console-version">{session.bootstrap.consoleVersion}</code>
+            <code data-testid="console-version">{bootstrap.consoleVersion}</code>
           </span>
         </footer>
       </header>
       <main className="shell-main" id="main-content">
-        <TargetProvider initial={session.bootstrap.target} defaults={session.bootstrap.targetFormDefaults}>
-          <ObservabilityProvider>
-            <ActivityProvider>
-              <ConsoleWorkspace activeExecutionsPath={activeExecutionsLink?.to} />
-            </ActivityProvider>
-          </ObservabilityProvider>
-        </TargetProvider>
+        {disconnected ? <p role="status" className="foundation-card cloud-connection-notice">Disconnected</p> :
+          <ReportConsoleLoss.Provider value={reportLost}>
+            <TargetProvider initial={bootstrap.target} defaults={bootstrap.targetFormDefaults}
+              keepRouteOnScopeChange={keepRouteOnTargetChange}>
+              <ObservabilityProvider>
+                <ActivityProvider>
+                  <ConsoleWorkspace activeExecutionsPath={activeExecutionsLink?.to} />
+                </ActivityProvider>
+              </ObservabilityProvider>
+            </TargetProvider>
+          </ReportConsoleLoss.Provider>}
       </main>
     </div>
   );
@@ -81,6 +100,12 @@ function NavItem({ to, end, icon, children }: { to: string; end?: boolean; icon:
       <span>{children}</span>
     </NavLink>
   );
+}
+
+const ReportConsoleLoss = createContext(() => {});
+
+export function useReportConsoleLoss() {
+  return useContext(ReportConsoleLoss);
 }
 
 function ConsoleWorkspace({ activeExecutionsPath }: { activeExecutionsPath?: string }) {

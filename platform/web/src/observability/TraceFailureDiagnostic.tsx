@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { getTraceFailureDiagnostic } from "../api/client";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
+import { useContext, useEffect, useRef, useState } from "react";
+import { getTraceFailureDiagnostic as standaloneRead } from "../api/client";
 import type { TraceFailure, TraceFailureDiagnostic as Diagnostic, TraceSource } from "../api/contracts";
 
 function diagnosticLabel(kind: string) {
@@ -17,6 +18,7 @@ export function TraceFailureDiagnostic({ traceId, source = "TARGET", failure, sc
   verifyScope?: (response: Diagnostic) => Promise<Diagnostic>;
 }) {
 	const evidenceGeneration = source === "TARGET" ? scopeGeneration : 0;
+  const getTraceFailureDiagnostic = useContext(TraceAnalysisContext)?.getTraceFailureDiagnostic ?? standaloneRead;
   const [selected, setSelected] = useState<number>();
   const [loaded, setLoaded] = useState<{ key: string; diagnostic: Diagnostic }>();
   const [wrap, setWrap] = useState(true);

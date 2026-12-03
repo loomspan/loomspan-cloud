@@ -9,6 +9,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/skillidentity"
 )
 
 type Stream struct {
@@ -17,12 +18,13 @@ type Stream struct {
 }
 
 type RecordedFacts struct {
-	TraceID           string `json:"traceId"`
+	UploadID          string `json:"uploadId"`
 	RecordedNamespace string `json:"recordedNamespace"`
 }
 
 type PreviewResult struct {
 	RecordedFacts
+	TraceID               string   `json:"traceId"`
 	ProposedDestination   string   `json:"proposedDestination"`
 	PermittedDestinations []string `json:"permittedDestinations"`
 }
@@ -34,7 +36,7 @@ type Confirmation struct {
 }
 
 func (confirmation Confirmation) Validate(namespace string) *consolecore.Error {
-	if confirmation.Destination != namespace || !validIdentity(namespace, confirmation.TraceID) {
+	if confirmation.Destination != namespace || !skillidentity.ValidNamespace(namespace) || !validUploadID(confirmation.UploadID) {
 		return consolecore.NewError(consolecore.CodeInvalidArgument,
 			"Confirm the selected destination, trace ID, and recorded namespace.", namespace, consolecore.Details{}, nil)
 	}
@@ -42,7 +44,7 @@ func (confirmation Confirmation) Validate(namespace string) *consolecore.Error {
 }
 
 func recordedFacts(metadata artifact.TraceMetadata) RecordedFacts {
-	return RecordedFacts{TraceID: metadata.TraceID, RecordedNamespace: metadata.EntryNamespace}
+	return RecordedFacts{UploadID: IDForTrace(metadata.TraceID), RecordedNamespace: metadata.EntryNamespace}
 }
 
 func (store *Store) ImportLimit() int64 { return store.limit }
@@ -54,6 +56,7 @@ func (store *Store) PreviewFor(ctx context.Context, current string, permitted []
 	}
 	result := PreviewResult{
 		RecordedFacts:         recordedFacts(metadata),
+		TraceID:               metadata.TraceID,
 		PermittedDestinations: append([]string{}, permitted...),
 	}
 	switch {

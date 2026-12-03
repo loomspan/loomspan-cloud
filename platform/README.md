@@ -784,6 +784,38 @@ compatibility only—not authenticity, integrity, or provenance. Imported copies
 handles, indexes, and cursors remain transient and are discarded at shutdown
 or restart.
 
+**Import Trace File** in Trace Storage saves the original bytes after you review
+the recorded namespace and confirm a permitted destination. If a saved copy
+already exists in that destination, choose **Overwrite** to replace it. Each
+tab keeps its own selected destination.
+
+In Console-only, connect a target to import. Previously saved uploads remain
+available after a restart, even with no target. Trace Storage lists their size
+in bytes and offers **Open**, **Download original**, and **Delete**. Use
+**Delete all locally saved uploads** to remove saved copies across all
+namespaces. The result reports deleted and failed counts so you can retry the
+remaining copies after resolving a failure. This action preserves temporary
+trace evidence and the files you opened or imported from disk.
+
+In Full Cloud, Managers and Owners manage saved copies in the destination
+application's **Trace Storage**. Both profiles open saved copies in Trace
+Explorer. When a saved copy requires a different Loomspan version, Console
+shows both versions and still allows original download and deletion.
+
+Preview returns the recorded `traceId`, `recordedNamespace`, and the fixed-length
+`uploadId` derived from the recorded trace ID. For HTTP Save, send the original
+NDJSON with `mode=save`, `destination`, `uploadId`, and `recordedNamespace` in
+the query. Go checks the confirmed facts against the original.
+
+The saved-upload list, successful save, and inspection responses include the
+same `uploadId` for item requests within the destination. For Full Cloud, use
+`GET` or `DELETE` on `/api/cloud/v1/applications/{applicationId}/uploads/{uploadId}`. For paired
+Console-only, use `POST` on
+`/api/console/v1/uploads/{namespace}/{uploadId}/inspect` or
+`/api/console/v1/uploads/{namespace}/{uploadId}/delete`. In both profiles,
+`GET` on the saved item path followed by `/raw` streams the original, and
+`POST` followed by `/analysis/{operation}` runs a scoped analysis query.
+
 ### Trace enrichment
 
 Trace list and detail responses are enriched with `localAvailable` (whether

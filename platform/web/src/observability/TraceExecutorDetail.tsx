@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { getContentRange } from "../api/client";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
+import { useContext, useEffect, useState } from "react";
+import { getContentRange as standaloneRead } from "../api/client";
 import type { TraceFailure, TraceFrame, TraceRange, TraceRecord, TraceSource } from "../api/contracts";
 
 const displayBytes = 1024 * 1024;
@@ -35,6 +36,7 @@ function validate(fields: Fields, notice: boolean) {
 }
 
 export function TraceExecutorDetail({ traceId, source, record, frame, failures, verifyScope, onArtifactUnavailable, onSelectFailure }: Props) {
+  const getContentRange = useContext(TraceAnalysisContext)?.getContentRange ?? standaloneRead;
   const [state, setState] = useState<{ fields?: Fields; raw?: string; error?: string }>({});
   const diagnostic = record.type === "EXECUTOR_DIAGNOSTIC_RECORDED";
   const notice = record.type === "EXECUTOR_DIAGNOSTIC_SYSTEM_NOTICE_RECORDED";

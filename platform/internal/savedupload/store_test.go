@@ -58,7 +58,7 @@ func TestSavedUploadRoundTrip(t *testing.T) {
 	restarted := testStore(root)
 	requireNamespaces(t, restarted, []string{destination, "other"})
 	requireCurrent(t, restarted, saved.Entry, original)
-	inspected, domain := restarted.Inspect(t.Context(), destination, fixtureID)
+	inspected, domain := restarted.Inspect(t.Context(), destination, IDForTrace(fixtureID))
 	requireSuccess(t, domain)
 	if !reflect.DeepEqual(inspected, saved) {
 		t.Fatalf("inspection = %+v, save = %+v", inspected, saved)
@@ -78,7 +78,7 @@ func TestSavedUploadRoundTrip(t *testing.T) {
 		t.Fatalf("replacement = %+v", replaced)
 	}
 	requireCurrent(t, restarted, replaced.Entry, replacement)
-	requireSuccess(t, restarted.Delete(destination, fixtureID))
+	requireSuccess(t, restarted.DeleteByID(destination, IDForTrace(fixtureID)))
 	requireNamespaces(t, restarted, []string{"other"})
 	requireCurrent(t, restarted, other.Entry, original)
 	for path, want := range map[string][]byte{originalPath: original, replacementPath: replacement} {
@@ -121,7 +121,7 @@ func TestSavedUploadRejectionPreservesPreviousCopy(t *testing.T) {
 			requireCurrent(t, store, saved.Entry, data)
 		} else {
 			requireNamespaces(t, store, []string{})
-			_, _, domain := store.OpenRaw(destination, fixtureID)
+			_, _, domain := store.OpenRaw(destination, IDForTrace(fixtureID))
 			requireCode(t, domain, consolecore.CodeNotFound)
 		}
 		requireNoStages(t, root)
@@ -206,13 +206,13 @@ func TestSavedUploadVersionMismatch(t *testing.T) {
 	restarted := New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, nextVersion), 0)
 	requireNamespaces(t, restarted, []string{destination})
 	requireCurrent(t, restarted, saved.Entry, data)
-	_, domain = restarted.Inspect(t.Context(), destination, fixtureID)
+	_, domain = restarted.Inspect(t.Context(), destination, IDForTrace(fixtureID))
 	requireCode(t, domain, consolecore.CodeIncompatibleArtifact)
 	if domain.Details.ObservedCompatibilityVersion != fixtureVersion || domain.Details.ExpectedCompatibilityVersion != nextVersion {
 		t.Fatalf("version diagnostic = %+v", domain.Details)
 	}
 	requireCurrent(t, restarted, saved.Entry, data)
-	requireSuccess(t, restarted.Delete(destination, fixtureID))
+	requireSuccess(t, restarted.DeleteByID(destination, IDForTrace(fixtureID)))
 	requireNamespaces(t, testStore(root), []string{})
 	usage, domain := restarted.Usage(destination)
 	requireSuccess(t, domain)
@@ -309,10 +309,10 @@ func TestSavedUploadConcurrentSaves(t *testing.T) {
 			}
 			first := finish(0)
 			requireCurrent(t, stores[1], first.Entry, original)
-			snapshot, entry, domain := stores[1].OpenRaw(destination, fixtureID)
+			snapshot, entry, domain := stores[1].OpenRaw(destination, IDForTrace(fixtureID))
 			requireSuccess(t, domain)
 			defer snapshot.Close()
-			if entry != first.Entry {
+			if entry.Size() != first.SizeBytes || !entry.ModTime().Equal(first.ConfirmedAt) {
 				t.Fatalf("open descriptor = %+v, want %+v", entry, first.Entry)
 			}
 			second := finish(1)
@@ -358,11 +358,11 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 		if saved.TraceID != traceID {
 			t.Fatalf("saved trace ID = %q, want %q", saved.TraceID, traceID)
 		}
-		raw, entry, domain := store.OpenRaw(namespace, traceID)
+		raw, entry, domain := store.OpenRaw(namespace, saved.UploadID)
 		requireSuccess(t, domain)
 		requireBytes(t, raw, data)
 		raw.Close()
-		expectedUsage += entry.SizeBytes
+		expectedUsage += entry.Size()
 	}
 	for _, file := range []string{".stage-orphan", "record-index.ndjson"} {
 		if err := os.WriteFile(filepath.Join(collectionPath, file), original, 0600); err != nil {
@@ -380,7 +380,7 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 	if usage != expectedUsage {
 		t.Fatalf("usage = %d, want %d", usage, expectedUsage)
 	}
-	requireSuccess(t, store.Delete(namespace, ids[0]))
+	requireSuccess(t, store.DeleteByID(namespace, IDForTrace(ids[0])))
 	for _, path := range []string{sentinel, unrelated, filepath.Join(collectionPath, ".stage-orphan")} {
 		got, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(got, original) {
@@ -405,9 +405,9 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 		if err := os.Symlink(sentinel, linkedFile); err != nil {
 			t.Fatal(err)
 		}
-		_, _, domain = store.OpenRaw(namespace, "file-link")
+		_, _, domain = store.OpenRaw(namespace, IDForTrace("file-link"))
 		requireCode(t, domain, consolecore.CodeLocalStorageUnavailable)
-		requireCode(t, store.Delete(namespace, "file-link"), consolecore.CodeLocalStorageUnavailable)
+		requireCode(t, store.DeleteByID(namespace, IDForTrace("file-link")), consolecore.CodeLocalStorageUnavailable)
 		if got, err := os.ReadFile(sentinel); err != nil || !bytes.Equal(got, original) {
 			t.Fatalf("sentinel changed: %v", err)
 		}
@@ -418,11 +418,14 @@ func TestSavedUploadDeleteAllContinues(t *testing.T) {
 	root := temporaryRoot(t)
 	store := testStore(root)
 	raw := fixture(t)
-	for _, namespace := range []string{"a-first", "c-last"} {
+	for _, namespace := range []string{"a-first", "b-middle"} {
 		_, domain := store.Save(t.Context(), saveRequest(namespace, raw, confirmed))
 		requireSuccess(t, domain)
 	}
 	collection := filepath.Join(root, "ns-c-last")
+	if err := os.Mkdir(collection, 0700); err != nil {
+		t.Fatal(err)
+	}
 	brokenHeader := filepath.Join(collection, traceFilename("broken-header"))
 	paths := []string{
 		filepath.Join(t.TempDir(), "disk-source.ndjson"),
@@ -438,22 +441,35 @@ func TestSavedUploadDeleteAllContinues(t *testing.T) {
 	if err := os.WriteFile(brokenHeader, []byte("unreadable trace header"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var failedPath string
-	var attempts int
-	result, domain := store.deleteAll(func(root *os.Root, name string) error {
-		attempts++
-		if attempts == 2 {
-			failedPath = filepath.Join(root.Name(), name)
+	var attempts []string
+	result, domain := store.deleteAll(func(collection *os.Root, name string) error {
+		relative, err := filepath.Rel(root, collection.Name())
+		if err != nil {
+			return err
+		}
+		attempts = append(attempts, filepath.ToSlash(filepath.Join(relative, name)))
+		if len(attempts) == 2 {
 			return errors.New("test removal failure")
 		}
-		return root.Remove(name)
+		return collection.Remove(name)
 	})
 	requireSuccess(t, domain)
-	if result != (DeleteAllResult{DeletedCount: 2, FailedCount: 1}) || attempts != 3 {
-		t.Fatalf("bulk removal = %+v, attempted %d", result, attempts)
+	wantAttempts := []string{
+		"ns-a-first/" + traceFilename(fixtureID),
+		"ns-b-middle/" + traceFilename(fixtureID),
+		"ns-c-last/" + traceFilename("broken-header"),
 	}
-	if _, err := os.Stat(failedPath); err != nil {
-		t.Fatalf("failed item did not survive: %v", err)
+	if result != (DeleteAllResult{DeletedCount: 2, FailedCount: 1}) || !reflect.DeepEqual(attempts, wantAttempts) {
+		t.Fatalf("bulk removal = %+v, attempted %v", result, attempts)
+	}
+	entries, domain := store.List("b-middle")
+	requireSuccess(t, domain)
+	if len(entries) != 1 || entries[0].TraceID != fixtureID || entries[0].SizeBytes != int64(len(raw)) {
+		t.Fatalf("surviving collection = %+v", entries)
+	}
+	remaining, err := os.ReadFile(filepath.Join(root, wantAttempts[1]))
+	if err != nil || !bytes.Equal(remaining, raw) {
+		t.Fatalf("failed item changed: %v", err)
 	}
 	result, domain = store.DeleteAll()
 	requireSuccess(t, domain)
@@ -573,10 +589,10 @@ func requireCurrent(t *testing.T, store *Store, wanted Entry, wantData []byte) {
 	if usage != wanted.SizeBytes {
 		t.Fatalf("usage = %d, want %d", usage, wanted.SizeBytes)
 	}
-	raw, entry, domain := store.OpenRaw(wanted.Namespace, wanted.TraceID)
+	raw, entry, domain := store.OpenRaw(wanted.Namespace, wanted.UploadID)
 	requireSuccess(t, domain)
 	defer raw.Close()
-	if entry != wanted {
+	if entry.Size() != wanted.SizeBytes || !entry.ModTime().Equal(wanted.ConfirmedAt) {
 		t.Fatalf("raw descriptor = %+v, want %+v", entry, wanted)
 	}
 	requireBytes(t, raw, wantData)

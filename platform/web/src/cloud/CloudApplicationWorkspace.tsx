@@ -5,7 +5,7 @@ import {
 } from "./applicationApi";
 import { CloudSignInPage, CloudSignOut } from "./CloudSignInPage";
 import { useCloudSession } from "./CloudSessionProvider";
-import { useCloudReachability } from "./cloudReachability";
+import { useBrowserReachability } from "../app/browserReachability";
 import { useApplicationResource } from "./useApplicationResource";
 
 const workspacePollMs = 15_000;
@@ -14,6 +14,7 @@ type ApplicationWorkspace = {
   request: CloudRequest;
   discovered: DiscoveredApplication | undefined;
   discoveryResolved: boolean;
+  discoveryAvailable: boolean;
   disconnected: boolean;
   refresh: number;
   recovery: number;
@@ -52,7 +53,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
     if (recovered) setRecovery((old) => old + 1);
     reload();
   }, [reload]);
-  const { disconnected, reportLost } = useCloudReachability(reloadReachableView);
+  const { disconnected, reportLost } = useBrowserReachability("cloud", reloadReachableView);
   const onHistory = !!useMatch("/applications/:applicationId/history");
   const discovery = useApplicationResource(email, discover, !disconnected,
     (signal) => applicationJSON<{ applications: DiscoveredApplication[] }>(authenticatedFetch, applicationListPath, { signal }),
@@ -66,6 +67,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
 
   return <WorkspaceContext.Provider value={{
     request: authenticatedFetch, discovered: selected, discoveryResolved: !!(discovery.data || discovery.error),
+    discoveryAvailable: !!discovery.data,
     disconnected, refresh, recovery, reload, reloadDiscovery, reportLost,
   }}>
     <div className="cloud-workspace">
@@ -103,6 +105,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
             <>
               <NavLink to={browserApplicationPath(selected.applicationId, "management")}>Management</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "history")}>History</NavLink>
+              <NavLink to={browserApplicationPath(selected.applicationId, "trace-storage")}>Trace Storage</NavLink>
             </>}
         </nav>
       </section>

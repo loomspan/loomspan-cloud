@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import * as api from "../api/client";
+import { createTraceAnalysisClient } from "../api/traceAnalysis";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
 import { TraceFailureDiagnostic } from "./TraceFailureDiagnostic";
 
 vi.mock("../api/client", () => ({ getTraceFailureDiagnostic: vi.fn() }));
@@ -11,6 +13,23 @@ beforeEach(() => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });
   URL.createObjectURL = vi.fn(() => "blob:test"); URL.revokeObjectURL = vi.fn();
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+});
+
+test("uses the selected saved analysis client for failure text", async () => {
+  vi.mocked(api.getTraceFailureDiagnostic).mockClear();
+  const request = vi.fn(async (_operation: string, _body: object) => ({
+    source: "SAVED_UPLOAD", failureId: failure.failureId, descriptor: failure.diagnostics[0], text: "saved diagnostic",
+  }));
+  const client = createTraceAnalysisClient(<T,>(operation: string, body: object) => request(operation, body) as Promise<T>);
+  render(<TraceAnalysisContext.Provider value={client}>
+    <TraceFailureDiagnostic traceId="trace-1" source="SAVED_UPLOAD" failure={failure} />
+  </TraceAnalysisContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "Load diagnostic 1" }));
+  expect(await screen.findByText("saved diagnostic")).toBeInTheDocument();
+  expect(request).toHaveBeenCalledExactlyOnceWith("failure-diagnostic", {
+    traceId: "trace-1", source: "SAVED_UPLOAD", failureId: failure.failureId, ordinal: 0,
+  });
+  expect(api.getTraceFailureDiagnostic).not.toHaveBeenCalled();
 });
 
 test("loads a selected diagnostic deliberately and keeps text inert", async () => {

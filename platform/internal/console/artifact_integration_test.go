@@ -156,7 +156,7 @@ func TestSavedUploadCoexistsWithTransientEvidence(t *testing.T) {
 	}
 	saved := save()
 	requireSavedBytes(t, store, saved.Entry, data)
-	if domain := store.Delete(saved.Namespace, saved.TraceID); domain != nil {
+	if domain := store.DeleteByID(saved.Namespace, saved.UploadID); domain != nil {
 		t.Fatalf("delete saved copy: %v", domain)
 	}
 	for ref, handle := range map[evidence.Reference]artifact.Handle{
@@ -177,13 +177,13 @@ func TestSavedUploadCoexistsWithTransientEvidence(t *testing.T) {
 
 func requireSavedBytes(t *testing.T, store *savedupload.Store, entry savedupload.Entry, want []byte) {
 	t.Helper()
-	raw, current, domain := store.OpenRaw(entry.Namespace, entry.TraceID)
+	raw, current, domain := store.OpenRaw(entry.Namespace, entry.UploadID)
 	if domain != nil {
 		t.Fatalf("open saved copy: %v (%v)", domain, domain.Unwrap())
 	}
 	defer raw.Close()
 	data, err := io.ReadAll(raw)
-	if err != nil || current != entry || !bytes.Equal(data, want) {
+	if err != nil || current.Size() != entry.SizeBytes || !current.ModTime().Equal(entry.ConfirmedAt) || !bytes.Equal(data, want) {
 		t.Fatalf("saved copy = %+v, bytes = %d, read error = %v", current, len(data), err)
 	}
 }

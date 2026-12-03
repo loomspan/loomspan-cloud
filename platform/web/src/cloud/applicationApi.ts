@@ -1,4 +1,5 @@
 import { CloudAuthProblem } from "./auth";
+import { BrowserDisconnected, isGatewayFailure } from "../app/browserTransport";
 
 export type ApplicationRole = "Owner" | "Manager" | "Caller";
 export type DiscoveredApplication = {
@@ -56,15 +57,8 @@ export class ApplicationProblem extends Error {
   get accessDenied() { return this.status === 403 || this.status === 404; }
 }
 
-export class CloudDisconnected extends Error {
+export class CloudDisconnected extends BrowserDisconnected {
   constructor() { super("The connection to Loomspan Cloud was lost."); }
-}
-
-export function isGatewayFailure(response: Response) {
-  if (response.status === 502 || response.status === 504) return true;
-  // Go sends application and startup errors as JSON.
-  const contentType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
-  return response.status === 503 && contentType !== "application/json";
 }
 
 export const applicationListPath = "/api/cloud/v1/applications";
@@ -73,7 +67,7 @@ export function applicationPath(applicationId: string, resource: string) {
   return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
 }
 
-export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history") {
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage") {
   return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
 }
 

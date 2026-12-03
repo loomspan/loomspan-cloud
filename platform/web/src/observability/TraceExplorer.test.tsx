@@ -4,7 +4,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   BrowserAPIError: class BrowserAPIError extends Error { constructor(readonly code: string, message: string) { super(message); } },
-  getTraceAnalysisSummary: vi.fn().mockResolvedValue({ source: "TARGET", targetScopeId: "scope-1", traceId: "trace-1", sessionId: "session-1", outcome: "FAILED", terminalFailureId: null, recordCount: 1, frameCount: 1, rootFrameIds: ["f-1"], usageComplete: false }),
+  getTraceAnalysisSummary: vi.fn().mockImplementation(async (traceId: string) => ({ source: "TARGET", targetScopeId: "scope-1", traceId, sessionId: "session-1", outcome: "FAILED", terminalFailureId: null, recordCount: 1, frameCount: 1, rootFrameIds: ["f-1"], usageComplete: false })),
   getTraceFrames: vi.fn().mockResolvedValue({ source: "TARGET", targetScopeId: "scope-1", items: [{ frameId: "f-1", parentFrameId: null, childFrameIds: [], frameType: "SKILL", route: "hello", inclusiveDurationMillis: null, selfDurationMillis: null, directUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, directUsageComplete: true, descendantUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, descendantUsageComplete: true, inclusiveUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, inclusiveUsageComplete: true, outcome: null, attemptIds: [], retrySequenceIds: [], validationStatuses: [], failureIds: [] }], hasMore: false, nextCursor: null }),
   getTraceRecords: vi.fn().mockResolvedValue({ source: "TARGET", targetScopeId: "scope-1", items: [{ sequence: 1, type: "PAYLOAD", frameId: "f-1", route: "hello", timestampMillis: 1, representation: "LOGICAL", content: { role: "RECONSTRUCTED", contentType: "application/json", encoding: "UTF8", retainedBytes: 1, available: true, complete: true, inlineEligibility: true, contentRef: "p-1" } }], hasMore: false, nextCursor: null }),
   getTracePlans: vi.fn().mockResolvedValue({ source: "TARGET", targetScopeId: "scope-1", items: [], hasMore: false, nextCursor: null }),
@@ -24,7 +24,8 @@ const targetState = vi.hoisted(() => ({ target: { status: { source: "TARGET", ta
 vi.mock("../api/client", () => api);
 vi.mock("../target/TargetProvider", () => ({ useTarget: () => targetState }));
 
-import { TraceExplorer } from "./TraceExplorer";
+import { SavedTraceExplorer, TraceExplorer } from "./TraceExplorer";
+import { createTraceAnalysisClient } from "../api/traceAnalysis";
 import plansFixture from "../../../browser-fixtures/trace-analysis/plans.json";
 
 beforeEach(() => {
@@ -32,6 +33,60 @@ beforeEach(() => {
   targetState.target.status.targetScopeId = "scope-1";
 	targetState.scopeGeneration = 0;
 });
+
+test("keeps nested saved upload reads in the selected destination across identical trace IDs", async () => {
+  const traceId = "same-trace";
+  const saved = { source: "SAVED_UPLOAD", hasMore: false, nextCursor: null };
+  const record = { sequence: 7, type: "FRAME_OPENED", frameId: "", route: "fixture" };
+  const raw = (value: string) => {
+    const content = JSON.stringify({ value });
+    return { ...saved, encoding: "TEXT", content, actualStart: 0, actualEnd: content.length,
+      totalLength: content.length, contentType: "application/x-ndjson" };
+  };
+  let resolveOld!: (value: unknown) => void;
+  const oldRange = new Promise((resolve) => { resolveOld = resolve; });
+  const endpoints = (outcome: string) => vi.fn(async (operation: string, _body: object) => {
+    if (operation === "summary") return { ...saved, traceId, entryNamespace: "recorded", outcome, recordCount: 1, frameCount: 0 };
+    if (operation === "records") return { ...saved, items: [record] };
+    if (operation === "raw-record-range") return outcome === "FIRST" ? oldRange : raw("current raw");
+    return { ...saved, items: [] };
+  });
+  const first = endpoints("FIRST");
+  const next = endpoints("NEXT");
+  const analysis = (request: ReturnType<typeof endpoints>) => createTraceAnalysisClient(
+    <T,>(operation: string, body: object) => request(operation, body) as Promise<T>,
+  );
+  const firstClient = analysis(first);
+  const nextClient = analysis(next);
+  const ui = render(<MemoryRouter initialEntries={["/?view=records"]}>
+    <SavedTraceExplorer namespace="first" traceId={traceId} revision={0} analysis={firstClient} />
+  </MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Read raw record" }));
+  await vi.waitFor(() => expect(first).toHaveBeenCalledWith("raw-record-range", {
+    traceId, source: "SAVED_UPLOAD", maxBytes: 65536, continueCursor: "", recordSequence: 7,
+  }));
+  ui.rerender(<MemoryRouter initialEntries={["/?view=records"]}>
+    <SavedTraceExplorer namespace="second" traceId={traceId} revision={0} analysis={nextClient} />
+  </MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name: "Read raw record" }));
+  const region = await screen.findByRole("region", { name: "Raw record 7" });
+  await vi.waitFor(() => expect(region).toHaveTextContent("current raw"));
+  await act(async () => resolveOld(raw("prior raw")));
+  expect(region).not.toHaveTextContent("prior raw");
+  expect(region).toHaveTextContent("current raw");
+  expect(api.getTraceAnalysisSummary).not.toHaveBeenCalled();
+  expect(api.getRawRecordRange).not.toHaveBeenCalled();
+  expect(api.listSkills).not.toHaveBeenCalled();
+});
+
+test.each([{ source: "IMPORTED" }, { source: "SAVED_UPLOAD", targetScopeId: "unexpected" }])(
+  "rejects saved evidence with an unexpected envelope %o", async (envelope) => {
+    const client = createTraceAnalysisClient(async <T,>() => ({ ...envelope, traceId: "same", outcome: "hidden", items: [] }) as T);
+    render(<MemoryRouter><SavedTraceExplorer namespace="destination" traceId="same" revision={0} analysis={client} /></MemoryRouter>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not match the selected source");
+    expect(screen.queryByText(/hidden/)).toBeNull();
+  },
+);
 
 function LocationProbe() { const location = useLocation(); return <output aria-label="location">{location.search}</output>; }
 
@@ -416,9 +471,11 @@ test("response scope mismatch clears explorer selection and refreshes target", a
 
 test("imported evidence does not reset or refetch when the target rotates", async () => {
 	api.getTraceAnalysisSummary.mockResolvedValueOnce({ source: "IMPORTED", traceId: "trace-1", sessionId: "session-1", outcome: "FAILED", terminalFailureId: null, recordCount: 1, frameCount: 1, rootFrameIds: ["f-1"], usageComplete: false });
-	api.getTraceFrames.mockResolvedValueOnce({ source: "IMPORTED", items: [{ frameId: "f-1", parentFrameId: null, childFrameIds: [], frameType: "SKILL", route: "hello", inclusiveDurationMillis: null, selfDurationMillis: null, directUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, directUsageComplete: true, descendantUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, descendantUsageComplete: true, inclusiveUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, inclusiveUsageComplete: true, outcome: null, attemptIds: [], retrySequenceIds: [], validationStatuses: [], failureIds: [] }], hasMore: false, nextCursor: null });
+	const frames = { source: "IMPORTED", items: [{ frameId: "f-1", parentFrameId: null, childFrameIds: [], frameType: "SKILL", route: "hello", inclusiveDurationMillis: null, selfDurationMillis: null, directUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, directUsageComplete: true, descendantUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, descendantUsageComplete: true, inclusiveUsage: { promptUnits: 0, completionUnits: 0, totalUnits: 0 }, inclusiveUsageComplete: true, outcome: null, attemptIds: [], retrySequenceIds: [], validationStatuses: [], failureIds: [] }], hasMore: false, nextCursor: null };
+	api.getTraceFrames.mockResolvedValueOnce(frames).mockResolvedValueOnce(frames);
 	const view = render(<MemoryRouter><TraceExplorer traceId="trace-1" source="IMPORTED" /></MemoryRouter>);
 	await screen.findByText(/FAILED/);
+	await screen.findByRole("treeitem", { name: "hello" });
 	expect(api.getTraceAnalysisSummary).toHaveBeenCalledTimes(1);
 	expect(api.getTraceFrames).toHaveBeenCalledTimes(2);
 
@@ -426,6 +483,7 @@ test("imported evidence does not reset or refetch when the target rotates", asyn
 	targetState.scopeGeneration = 1;
 	view.rerender(<MemoryRouter><TraceExplorer traceId="trace-1" source="IMPORTED" /></MemoryRouter>);
 	await vi.waitFor(() => expect(screen.getByText(/FAILED/)).toBeInTheDocument());
+	expect(screen.getByRole("treeitem", { name: "hello" })).toBeInTheDocument();
 	expect(api.getTraceAnalysisSummary).toHaveBeenCalledTimes(1);
 	expect(api.getTraceFrames).toHaveBeenCalledTimes(2);
 });
@@ -597,7 +655,7 @@ test.each(recordFenceCases)("fences $path record $outcome after $identity change
   let source: "TARGET" | "IMPORTED" = "TARGET";
   const page = (items: unknown[] = [], more = false) => ({ source, targetScopeId: source === "TARGET" ? targetState.target.status.targetScopeId : undefined, items, hasMore: more, nextCursor: more ? "next" : null });
   const record = (note: string, sequence = 7) => ({ sequence, type: "PLAN_UPDATED", frameId: "", route: "", plan: { planId: "plan" }, planUpdate: { previousSequence: 3, availability: "AVAILABLE", changes: [{ field: "note", taskId: "task", before: null, after: note }] } });
-  api.getTraceAnalysisSummary.mockImplementation(async () => ({ ...page(), traceId: "trace-1", outcome: "SUCCEEDED", frameCount: 0, recordCount: 2 }));
+  api.getTraceAnalysisSummary.mockImplementation(async (traceId: string) => ({ ...page(), traceId, outcome: "SUCCEEDED", frameCount: 0, recordCount: 2 }));
   api.getTraceFrames.mockImplementation(async () => page());
   api.getTraceFailures.mockImplementation(async () => page());
   api.getTraceRecords.mockImplementation((_trace, cursor, filter) => {

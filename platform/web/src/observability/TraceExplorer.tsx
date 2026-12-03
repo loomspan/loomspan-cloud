@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { Link, useSearchParams } from "react-router";
 import {
   BrowserAPIError,
-  getContentRange,
-  getTraceAnalysisSummary,
-  getTraceFailures,
-  getTraceFrames,
-  getTracePlans,
-  getTraceRecords,
-  getTraceUsage,
+  getContentRange as readContentRange,
+  getRawRecordRange as standaloneRawRange,
+  getTraceFailureDiagnostic as standaloneFailureDiagnostic,
+  getTraceAnalysisSummary as standaloneGetTraceAnalysisSummary,
+  getTraceFailures as standaloneGetTraceFailures,
+  getTraceFrames as standaloneGetTraceFrames,
+  getTracePlans as standaloneGetTracePlans,
+  getTraceRecords as standaloneGetTraceRecords,
+  getTraceUsage as standaloneGetTraceUsage,
   listSkills,
-  searchTraceEvidence,
+  searchTraceEvidence as standaloneSearchTraceEvidence,
 } from "../api/client";
 import type {
   TraceAnalysisPage,
@@ -25,6 +27,8 @@ import type {
   SkillSummary,
 	TraceSource,
 } from "../api/contracts";
+import type { TraceAnalysisClient } from "../api/traceAnalysis";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
 import { useTarget } from "../target/TargetProvider";
 import { TraceEvidenceDetail } from "./TraceEvidenceDetail";
 import { TraceRecords } from "./TraceRecords";
@@ -85,17 +89,61 @@ function mergeFrames(current: TraceAnalysisPage<TraceFrame> | undefined, added: 
   return { ...current, items: [...items, ...added.filter((frame) => !known.has(frame.frameId))] };
 }
 
-type ExplorerProps = { traceId: string; source?: TraceSource; onArtifactUnavailable?: (error: BrowserAPIError) => void };
+type ExplorerProps = {
+  traceId: string;
+  source?: "TARGET" | "IMPORTED";
+  onArtifactUnavailable?: (error: BrowserAPIError) => void;
+};
+
+type EvidenceProps = Omit<ExplorerProps, "source"> & {
+  source: TraceSource;
+  evidenceKey: string;
+  currentScopeID?: string;
+  scopeGeneration?: number;
+  refreshTarget?: ReturnType<typeof useTarget>["refresh"];
+  analysis?: TraceAnalysisClient;
+};
 
 export function TraceExplorer(props: ExplorerProps) {
-  const { target, scopeGeneration } = useTarget();
-  const source = props.source ?? "TARGET";
-  const identity = JSON.stringify([props.traceId, source, source === "TARGET" ? target.status.targetScopeId : "", source === "TARGET" ? scopeGeneration : 0]);
-  return <TraceExplorerEvidence key={identity} {...props} />;
+  if (props.source === "IMPORTED") {
+    const evidenceKey = JSON.stringify(["IMPORTED", props.traceId]);
+    return <TraceExplorerEvidence key={evidenceKey} evidenceKey={evidenceKey} {...props} source="IMPORTED" />;
+  }
+  return <TargetTraceExplorer {...props} />;
 }
 
-function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailable }: ExplorerProps) {
+function TargetTraceExplorer(props: ExplorerProps) {
   const { target, scopeGeneration, refresh } = useTarget();
+  const currentScopeID = target.status.targetScopeId;
+  const evidenceKey = JSON.stringify(["TARGET", props.traceId, currentScopeID, scopeGeneration]);
+  return <TraceExplorerEvidence key={evidenceKey} evidenceKey={evidenceKey} {...props} source="TARGET"
+    currentScopeID={currentScopeID} scopeGeneration={scopeGeneration} refreshTarget={refresh} />;
+}
+
+export function SavedTraceExplorer({ traceId, namespace, revision, analysis }: {
+  traceId: string; namespace: string; revision: number; analysis: TraceAnalysisClient;
+}) {
+  const evidenceKey = JSON.stringify(["SAVED_UPLOAD", namespace, traceId, revision]);
+  return <TraceExplorerEvidence key={evidenceKey} evidenceKey={evidenceKey} traceId={traceId}
+    source="SAVED_UPLOAD" analysis={analysis} />;
+}
+
+const noTargetRefresh = async () => { throw new Error("Target scope is unavailable."); };
+
+function TraceExplorerEvidence({
+  traceId, source, onArtifactUnavailable, evidenceKey, analysis, currentScopeID,
+  scopeGeneration = 0, refreshTarget = noTargetRefresh,
+}: EvidenceProps) {
+  const { getContentRange, getTraceAnalysisSummary, getTraceFailures, getTraceFrames, getTracePlans, getTraceRecords, getTraceUsage, searchTraceEvidence } = useMemo(() => analysis ?? ({
+    getContentRange: (...args) => readContentRange(...args),
+    getTraceAnalysisSummary: (...args) => standaloneGetTraceAnalysisSummary(...args),
+    getTraceFailures: (...args) => standaloneGetTraceFailures(...args),
+    getTraceFrames: (...args) => standaloneGetTraceFrames(...args),
+    getTracePlans: (...args) => standaloneGetTracePlans(...args),
+    getTraceRecords: (...args) => standaloneGetTraceRecords(...args),
+    getTraceUsage: (...args) => standaloneGetTraceUsage(...args),
+    searchTraceEvidence: (...args) => standaloneSearchTraceEvidence(...args),
+  } satisfies Pick<TraceAnalysisClient, "getContentRange" | "getTraceAnalysisSummary" | "getTraceFailures" | "getTraceFrames" | "getTracePlans" | "getTraceRecords" | "getTraceUsage" | "searchTraceEvidence">), [analysis]);
   const [params, setParams] = useSearchParams();
   const setParamsRef = useRef(setParams);
   setParamsRef.current = setParams;
@@ -125,30 +173,24 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
   const mounted = useRef(true);
   const artifactUnavailable = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const currentScopeID = target.status.targetScopeId;
   const select = useCallback((values: Record<string, string | number | undefined>) => {
     setParamsRef.current((current) => setTraceExplorerSelection(current, values), { replace: true });
   }, []);
-	const verifyImportedResponse = useCallback(async <T extends { source: TraceSource; targetScopeId?: string }>(response: T) => {
-		if (response.source !== "IMPORTED" || response.targetScopeId) {
-			setScopeMismatch(true);
-			select({ frameId: undefined, recordSequence: undefined, failureId: undefined, planId: undefined, transitionSequence: undefined });
-			throw new Error("The trace evidence response did not match the selected source.");
-		}
-		return response;
-	}, [select]);
-	const verifyTargetResponse = useCallback(async <T extends { source: TraceSource; targetScopeId?: string }>(response: T) => {
-		if (response.source !== "TARGET" || !response.targetScopeId || response.targetScopeId !== currentScopeID) {
+  const verifyScope = useCallback(async <T extends { source: TraceSource; targetScopeId?: string; traceId?: string }>(response: T) => {
+    if (!mounted.current) throw new Error("The selected trace evidence changed.");
+    const matchesScope = source === "TARGET"
+      ? !!response.targetScopeId && response.targetScopeId === currentScopeID
+      : !response.targetScopeId;
+    const matchesTrace = response.traceId === undefined || response.traceId === traceId;
+    if (!matchesScope || response.source !== source || !matchesTrace) {
       setScopeMismatch(true);
       select({ frameId: undefined, recordSequence: undefined, failureId: undefined, planId: undefined, transitionSequence: undefined });
+      if (source === "TARGET") await requireCurrentTargetScope(response.targetScopeId ?? "", currentScopeID, refreshTarget);
+      throw new Error("The trace evidence response did not match the selected source.");
     }
-		await requireCurrentTargetScope(response.targetScopeId ?? "", currentScopeID, refresh);
-		if (response.source !== "TARGET") throw new Error("The trace evidence response did not match the selected source.");
     return response;
-	}, [currentScopeID, refresh, select]);
-	const verifyScope = source === "TARGET" ? verifyTargetResponse : verifyImportedResponse;
-	const evidenceScopeKey = source === "TARGET" ? currentScopeID : "";
-  const plansRequestKey = `${traceId}:${source}:${evidenceScopeKey}:${source === "TARGET" ? scopeGeneration : 0}`;
+  }, [source, traceId, currentScopeID, refreshTarget, select]);
+  const plansRequestKey = evidenceKey;
   const plansRequestKeyRef = useRef(plansRequestKey);
   plansRequestKeyRef.current = plansRequestKey;
   const reportError = useCallback((value: unknown, artifactLookup = false) => {
@@ -203,7 +245,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       .then(([summaryResult, framePage]) => { if (!stopped) { setSummary(summaryResult); setFrames(framePage); } })
       .catch((value) => { if (!stopped) reportError(value, true); });
     return () => { stopped = true; };
-	}, [evidenceScopeKey, reportError, source === "TARGET" ? scopeGeneration : 0, state.valid, traceId, verifyScope, source]);
+	}, [currentScopeID, getTraceAnalysisSummary, getTraceFrames, reportError, source, state.valid, traceId, verifyScope]);
 
   // Publication belongs to this keyed evidence component and its artifact epoch.
   const runRecordRequest = useCallback((key: string, work: (current: () => boolean) => Promise<void>) => {
@@ -237,7 +279,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       setRecords(recordPage);
       setFailures(failurePage);
     });
-  }, [pending, recordFilter, records, runRecordRequest, scopeMismatch, source, traceId, verifyRecordScope]);
+  }, [pending, recordFilter, records, runRecordRequest, scopeMismatch, source, traceId, verifyRecordScope, getTraceRecords, getTraceFailures]);
   const loadUsage = useCallback(() => {
     if (!scopeMismatch && !usage && !pending.has("usage")) {
       begin("usage");
@@ -261,7 +303,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
         setUsageResponseRecords(responseRecords);
       }).catch((value) => reportError(value, true)).finally(() => end("usage"));
     }
-  }, [pending, reportError, scopeMismatch, source, traceId, usage, verifyScope]);
+  }, [pending, reportError, scopeMismatch, source, traceId, usage, verifyScope, getTraceFrames, getTraceRecords, getTraceUsage]);
   const loadPlans = useCallback(() => {
     const pendingKey = `plans:${plansRequestKey}`;
     if (scopeMismatch || plans || pending.has(pendingKey)) return;
@@ -286,7 +328,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     void loadAll().catch((value) => {
       if (plansRequestKeyRef.current === plansRequestKey) reportError(value, true);
     }).finally(() => end(pendingKey));
-  }, [pending, plans, plansRequestKey, reportError, scopeMismatch, source, traceId, verifyScope]);
+  }, [pending, plans, plansRequestKey, reportError, scopeMismatch, source, traceId, verifyScope, getTracePlans]);
   useEffect(() => setPlans(undefined), [plansRequestKey]);
   useEffect(() => {
     if (!plans || !state.planId) return;
@@ -321,7 +363,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     };
     void loadAll()
 			.catch((value) => { setTimelineStatus("failed"); reportError(value, true); }).finally(() => end("detailed-frames"));
-	}, [pending, reportError, scopeMismatch, source, timelineStatus, traceId, verifyScope]);
+	}, [pending, reportError, scopeMismatch, source, timelineStatus, traceId, verifyScope, getTraceFrames]);
   useEffect(() => {
     if (!summary) return;
     if (state.view === "records") loadRecords();
@@ -338,7 +380,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     begin("failure-focus");
     void getTraceFailures(traceId, undefined, source).then(verifyScope).then(setFailures)
       .catch((value) => reportError(value, true)).finally(() => end("failure-focus"));
-  }, [effectiveFailureId, failures, reportError, scopeMismatch, state.view, summary, traceId, verifyScope]);
+  }, [effectiveFailureId, failures, reportError, scopeMismatch, state.view, summary, traceId, verifyScope, source, getTraceFailures]);
 
 	const compactSelectedFrame = frames?.items.find((frame) => frame.frameId === state.frameId);
 	const selectedFrame = detailedFrames?.items.find((frame) => frame.frameId === state.frameId)
@@ -358,7 +400,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
 		void getTraceFrames(traceId, undefined, { frameIds: [state.frameId] }, "CANONICAL", source, "DETAILED").then(verifyScope).then((page) => {
 			setDetailedFrames((current) => current ? mergeFrames(current, page.items) : page);
 		}).catch((value) => reportError(value, true)).finally(() => end("selected-frame-detail"));
-	}, [compactSelectedFrame, detailedFrames, pending, reportError, scopeMismatch, source, state.frameId, traceId, verifyScope]);
+	}, [compactSelectedFrame, detailedFrames, pending, reportError, scopeMismatch, source, state.frameId, traceId, verifyScope, getTraceFrames]);
   useEffect(() => {
     if (effectiveFailureId && selectedFailure?.frameId && selectedFailure.frameId !== state.frameId) {
       select({ frameId: selectedFailure.frameId, failureId: effectiveFailureId });
@@ -368,7 +410,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
   useEffect(() => {
 	const names = selectedFrame?.skillNames ?? [];
 	if (names.length === 0 || registeredSkills || scopeMismatch) return;
-	if (source === "IMPORTED") {
+	if (source !== "TARGET") {
 		setRegisteredSkills(new Set());
 		return;
 	}
@@ -378,7 +420,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       let cursor: string | undefined;
       do {
 		const page = await listSkills(cursor, 100);
-		await requireCurrentTargetScope(page.targetScopeId, currentScopeID, refresh);
+		await requireCurrentTargetScope(page.targetScopeId, currentScopeID, refreshTarget);
         for (const skill of page.items as SkillSummary[]) {
           if (names.includes(skill.registeredName)) found.add(skill.registeredName);
         }
@@ -388,7 +430,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     };
     void load().catch((value) => { if (!stopped) reportError(value); });
     return () => { stopped = true; };
-	}, [currentScopeID, refresh, registeredSkills, reportError, scopeMismatch, selectedFrame, source]);
+	}, [currentScopeID, refreshTarget, registeredSkills, reportError, scopeMismatch, selectedFrame, source]);
   const loadAncestry = useCallback(async (startingFrame: TraceFrame) => {
     const known = new Map((frames?.items ?? []).map((frame) => [frame.frameId, frame]));
     known.set(startingFrame.frameId, startingFrame);
@@ -410,7 +452,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     }
     setFrames((value) => mergeFrames(value, added));
     return startingFrame;
-  }, [frames, source, traceId, verifyScope]);
+  }, [frames, source, traceId, verifyScope, getTraceFrames]);
   useEffect(() => {
     if (scopeMismatch || !frames || !state.frameId || selectedFrame || pending.has("deep-frame")) return;
     begin("deep-frame");
@@ -420,7 +462,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       select({ frameId: undefined, failureId: undefined });
       return undefined;
     }).catch((value) => reportError(value, true)).finally(() => end("deep-frame"));
-  }, [frames, loadAncestry, pending, reportError, scopeMismatch, select, selectedFrame, state.frameId, traceId, verifyScope]);
+  }, [frames, loadAncestry, pending, reportError, scopeMismatch, select, selectedFrame, state.frameId, traceId, verifyScope, getTraceFrames]);
   useEffect(() => {
     if (scopeMismatch || !records || !state.recordSequence || records.items.some((record) => record.sequence === state.recordSequence) || pending.has("deep-record")) return;
     runRecordRequest("deep-record", async (current) => {
@@ -431,7 +473,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       if (record) setRecords((previous) => previous ? { ...previous, items: [...previous.items, record] } : page);
       else select({ recordSequence: undefined });
     });
-  }, [pending, records, runRecordRequest, scopeMismatch, select, source, state.recordSequence, traceId, verifyRecordScope]);
+  }, [pending, records, runRecordRequest, scopeMismatch, select, source, state.recordSequence, traceId, verifyRecordScope, getTraceRecords]);
   useEffect(() => {
     if (!records || !state.recordSequence || state.frameId) return;
     const record = records.items.find((candidate) => candidate.sequence === state.recordSequence);
@@ -493,7 +535,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
     if (!failures || !effectiveFailureId || failures.items.some((failure) => failure.failureId === effectiveFailureId) || !failures.hasMore || !failures.nextCursor || pending.has("deep-failure")) return;
     begin("deep-failure");
     void getTraceFailures(traceId, failures.nextCursor, source).then(verifyScope).then((next) => setFailures(appendPage(failures, next))).catch((value) => reportError(value, true)).finally(() => end("deep-failure"));
-  }, [effectiveFailureId, failures, pending, reportError, source, traceId, verifyScope]);
+  }, [effectiveFailureId, failures, pending, reportError, source, traceId, verifyScope, getTraceFailures]);
   const handleTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex: number | undefined;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (index + 1) % views.length;
@@ -542,7 +584,18 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
   }, [failurePanelFocusRequest, selectedFailure]);
   const hasFailurePanel = Boolean(((summary?.outcome === "FAILED" || summary?.outcome === "ABORTED") && summary.terminalFailureId) || selectedFailure);
 
-  return <section className="trace-explorer" aria-labelledby="trace-explorer-title">
+  const nestedAnalysis = useMemo(() => ({
+    getRawRecordRange: (...args: Parameters<TraceAnalysisClient["getRawRecordRange"]>) =>
+      (analysis?.getRawRecordRange ?? standaloneRawRange)(...args).then(verifyScope),
+    getContentRange: (...args: Parameters<TraceAnalysisClient["getContentRange"]>) =>
+      getContentRange(...args).then(verifyScope),
+    getTraceRecords: (...args: Parameters<TraceAnalysisClient["getTraceRecords"]>) =>
+      getTraceRecords(...args).then(verifyScope),
+    getTraceFailureDiagnostic: (...args: Parameters<TraceAnalysisClient["getTraceFailureDiagnostic"]>) =>
+      (analysis?.getTraceFailureDiagnostic ?? standaloneFailureDiagnostic)(...args).then(verifyScope),
+  }), [analysis, getContentRange, getTraceRecords, verifyScope]);
+
+  return <TraceAnalysisContext.Provider value={nestedAnalysis}><section className="trace-explorer" aria-labelledby="trace-explorer-title">
     <h3 id="trace-explorer-title">Trace explorer</h3>
     <div aria-live="polite" aria-atomic="true">{error && <p className="target-error" role="alert">{error}</p>}</div>
     {!summary ? <p role="status">Loading trace evidence&hellip;</p> : <>
@@ -554,7 +607,7 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
         <TraceFailureDiagnostic onSelectFailure={viewFailure} traceId={traceId} source={source} failure={selectedFailure} scopeGeneration={source === "TARGET" ? scopeGeneration : 0} verifyScope={verifyScope} />
       </section>}
       {breadcrumbs.length > 0 && <nav className="trace-breadcrumbs" aria-label="Selected frame breadcrumbs">{breadcrumbs.map((frame, index) => <span key={frame.frameId}>{index > 0 && " / "}<button type="button" onClick={() => selectFrame(frame.frameId)}>{frame.route || frame.frameId}</button></span>)}</nav>}
-      {selectedFrame && <section className="trace-frame-skills" aria-labelledby="selected-frame-skills"><h4 id="selected-frame-skills">Recorded skill names</h4>{(selectedFrame.skillNames?.length ?? 0) === 0 ? <p className="trace-step-note">No recorded skill name is associated with this frame.</p> : <ul>{selectedFrame.skillNames.map((name) => <li key={name}>{registeredSkills?.has(name) ? <Link to={scopeBoundPath(`/skills/${encodeURIComponent(name)}`, currentScopeID)}>{name}</Link> : <><code>{name}</code> <span className="trace-step-note">not in current registered catalog</span></>}</li>)}</ul>}</section>}
+      {selectedFrame && <section className="trace-frame-skills" aria-labelledby="selected-frame-skills"><h4 id="selected-frame-skills">Recorded skill names</h4>{(selectedFrame.skillNames?.length ?? 0) === 0 ? <p className="trace-step-note">No recorded skill name is associated with this frame.</p> : <ul>{selectedFrame.skillNames.map((name) => <li key={name}>{registeredSkills?.has(name) ? <Link to={scopeBoundPath(`/skills/${encodeURIComponent(name)}`, currentScopeID)}>{name}</Link> : <><code>{name}</code> {source === "TARGET" && <span className="trace-step-note">not in current registered catalog</span>}</>}</li>)}</ul>}</section>}
       <div role="tablist" aria-label="Trace evidence views">{views.map((view, index) => <button id={`trace-tab-${view}`} aria-controls={`trace-panel-${view}`} key={view} type="button" role="tab" tabIndex={state.view === view ? 0 : -1} aria-selected={state.view === view} onKeyDown={(event) => handleTabKey(event, index)} onClick={() => select({ view })}>{view[0].toUpperCase() + view.slice(1)}</button>)}</div>
       <div id={`trace-panel-${state.view}`} className="trace-panel" role="tabpanel" aria-labelledby={`trace-tab-${state.view}`} tabIndex={0}>
 		{state.view === "timeline" && (timelineStatus === "loaded"
@@ -586,5 +639,5 @@ function TraceExplorerEvidence({ traceId, source = "TARGET", onArtifactUnavailab
       </div>
       {!rangeBelongsToRecord && <TraceEvidenceDetail range={range} pending={pending.has("range")} error={rangeError} onNext={nextRange} onClear={clearRange} />}
     </>}
-  </section>;
+  </section></TraceAnalysisContext.Provider>;
 }

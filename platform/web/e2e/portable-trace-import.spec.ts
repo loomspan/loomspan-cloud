@@ -16,7 +16,7 @@ test("opens a same-version trace file without a configured target", async ({ pag
   await expect(page.getByRole("heading", { name: "Trace Storage" })).toBeVisible();
 
   const fileChooserPromise = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Import Trace File" }).click();
+  await page.getByRole("button", { name: "Open Trace File" }).click();
   await (await fileChooserPromise).setFiles(portableTrace);
 
   await expect(page).toHaveURL(/\/traces\/imported\/trace-single-attempt-success$/);
@@ -34,12 +34,12 @@ test("rejects a different-version trace without installing it", async ({ page, c
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(`${consoleProcess.origin}/trace-storage`);
 
-  await page.getByLabel("Trace files").setInputFiles({
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles({
     name: "mismatched.ndjson",
     mimeType: "application/x-ndjson",
     buffer: Buffer.from(mismatched),
   });
-  const results = page.getByRole("region", { name: "Trace import results" });
+  const results = page.getByRole("region", { name: "Trace file results" });
   await expect(results).toContainText("incompatible Loomspan version");
   await expect(results).toContainText(version);
   await expect(results).toContainText("9.9.9");

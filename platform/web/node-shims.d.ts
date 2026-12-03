@@ -15,6 +15,10 @@ declare module "node:fs" {
   const fs: {
     readFileSync(path: string, encoding: "utf8"): string;
     readFileSync(path: string): Buffer;
+    writeFileSync(path: string, data: Uint8Array): void;
+    mkdirSync(path: string, options: { recursive: boolean }): string | undefined;
+    existsSync(path: string): boolean;
+    unlinkSync(path: string): void;
     mkdtempSync(prefix: string): string;
     rmSync(path: string, options: { recursive: boolean; force: boolean }): void;
   };
@@ -29,6 +33,7 @@ declare module "node:os" {
 declare module "node:child_process" {
   import type { EventEmitter } from "node:events";
   export type ChildProcessWithoutNullStreams = EventEmitter & {
+    stdin: { end(value: string): void };
     stdout: EventEmitter;
     stderr: EventEmitter;
     exitCode: number | null;
@@ -37,7 +42,7 @@ declare module "node:child_process" {
   export function spawn(
     command: string,
     args: string[],
-    options: { cwd?: string; stdio: string[]; windowsHide: boolean },
+    options: { cwd?: string; env?: Record<string, string | undefined>; stdio: string[]; windowsHide: boolean },
   ): ChildProcessWithoutNullStreams;
 }
 
@@ -70,10 +75,16 @@ declare module "node:http" {
 }
 
 declare module "node:events" {
+  export function once(emitter: EventEmitter, name: string): Promise<unknown[]>;
   export class EventEmitter {
     on(event: string, listener: (...args: any[]) => void): this;
     once(event: string, listener: (...args: any[]) => void): this;
   }
+}
+
+declare module "node:crypto" {
+  type Hash = { update(data: string): Hash; digest(encoding: "hex"): string };
+  export function createHash(algorithm: string): Hash;
 }
 
 declare class Buffer extends Uint8Array {

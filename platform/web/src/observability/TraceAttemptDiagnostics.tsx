@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { getContentRange } from "../api/client";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
+import { useContext, useEffect, useRef, useState } from "react";
+import { getContentRange as standaloneRead } from "../api/client";
 import type { TraceAttemptDiagnosticDescriptor, TraceAttemptDiagnosticPayload, TraceRange, TraceSource } from "../api/contracts";
 
 type Props = {
@@ -88,6 +89,7 @@ export function TraceAttemptDiagnostics({ traceId, source = "TARGET", recordSequ
   const unavailableCallback = useRef(onArtifactUnavailable);
   unavailableCallback.current = onArtifactUnavailable;
   const requestGeneration = useRef(0);
+  const getContentRange = useContext(TraceAnalysisContext)?.getContentRange ?? standaloneRead;
   const [loaded, setLoaded] = useState<LoadedDiagnostics>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();

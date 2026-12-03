@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   BrowserAPIError,
@@ -18,7 +18,7 @@ type ImportResult = {
 	error?: BrowserAPIError;
 };
 
-export function TraceStorage() {
+export function TraceStorage({ children }: { children?: ReactNode }) {
   const session = useBrowserSession();
 	const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<StorageSnapshot | null>(null);
@@ -137,18 +137,18 @@ export function TraceStorage() {
 
   return (
     <section aria-labelledby="trace-storage-title" className="overview-card">
-      <p className="eyebrow">Artifact cache</p>
       <div className="view-header">
         <h2 id="trace-storage-title" ref={heading} tabIndex={-1}>Trace Storage</h2>
         <Link className="view-back-link" to="/traces">Back to Trace Catalog</Link>
       </div>
+      {children}
 
 	  <div className="trace-import">
 		<p className="observability-note">Trace files may contain sensitive diagnostics and application paths. Only complete files from this exact Loomspan version can be opened.</p>
 		<div
 			className={`trace-import-drop-zone${dragActive ? " trace-import-drop-zone-active" : ""}`}
 			role="group"
-			aria-label="Trace file import"
+			aria-label="Temporary trace files"
 			onDragEnter={(event) => { event.preventDefault(); if (!importing) setDragActive(true); }}
 			onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
 			onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false); }}
@@ -159,7 +159,7 @@ export function TraceStorage() {
 			}}
 		>
 			<p>Drag and drop one or more <code>.ndjson</code> trace files here, or</p>
-			<button type="button" disabled={importing} onClick={() => fileInput.current?.click()}>{importing ? "Importing Trace File…" : "Import Trace File"}</button>
+			<button type="button" disabled={importing} onClick={() => fileInput.current?.click()}>{importing ? "Opening Trace File…" : "Open Trace File"}</button>
 			<input
 				ref={fileInput}
 				id="trace-file"
@@ -175,11 +175,11 @@ export function TraceStorage() {
 				}}
 			/>
 		</div>
-		{importProgress && <p className="observability-note" role="status">Importing {importProgress.current} of {importProgress.total}…</p>}
-		{importResults.length > 0 && <section className="import-results" aria-label="Trace import results" aria-live="polite">
-			<h3>Import results</h3>
+		{importProgress && <p className="observability-note" role="status">Opening {importProgress.current} of {importProgress.total}…</p>}
+		{importResults.length > 0 && <section className="import-results" aria-label="Trace file results" aria-live="polite">
+			<h3>Trace file results</h3>
 			<ul className="import-result-list">{importResults.map((result, index) => <li key={`${result.name}-${index}`} className={`import-result import-result-${result.status}`} role={result.status === "failed" ? "alert" : undefined}>
-				<strong className="import-result-name">{result.name}</strong>: {result.status === "waiting" ? "Waiting" : result.status === "importing" ? "Importing…" : result.status === "imported" ? `Imported as ${result.traceId}` : result.error?.message}
+				<strong className="import-result-name">{result.name}</strong>: {result.status === "waiting" ? "Waiting" : result.status === "importing" ? "Opening…" : result.status === "imported" ? `Opened as ${result.traceId}` : result.error?.message}
 				{result.error?.details?.expectedCompatibilityVersion && result.error.details?.observedCompatibilityVersion && <span> Expected {result.error.details.expectedCompatibilityVersion}; observed {result.error.details.observedCompatibilityVersion}.</span>}
 			</li>)}</ul>
 		</section>}

@@ -105,7 +105,7 @@ test("opens the file picker and imports a selected trace immediately", async () 
   render(<TraceStorage />);
   const input = screen.getByLabelText("Trace files");
   const picker = vi.spyOn(input, "click");
-  fireEvent.click(screen.getByRole("button", { name: "Import Trace File" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Trace File" }));
   expect(picker).toHaveBeenCalled();
 
   const file = new File(["{}\n"], "trace.ndjson", { type: "application/x-ndjson" });
@@ -125,15 +125,15 @@ test("imports dropped files sequentially and reports batch results without navig
   const first = new File(["{}\n"], "first.ndjson", { type: "application/x-ndjson" });
   const second = new File(["bad\n"], "second.ndjson", { type: "application/x-ndjson" });
 
-  fireEvent.drop(screen.getByRole("group", { name: "Trace file import" }), { dataTransfer: { files: [first, second] } });
+  fireEvent.drop(screen.getByRole("group", { name: "Temporary trace files" }), { dataTransfer: { files: [first, second] } });
   await vi.waitFor(() => expect(importTraceFile).toHaveBeenCalledTimes(1));
-  expect(screen.getByRole("status")).toHaveTextContent("Importing 1 of 2");
+  expect(screen.getByRole("status")).toHaveTextContent("Opening 1 of 2");
 
   finishFirst?.({ source: "IMPORTED", artifactHandle: "h", traceId: "trace-first", sessionId: "session-import", outcome: "SUCCEEDED", finalizedAt: "2026-08-12T00:00:00Z", localBytes: 12, acquiredAt: "2026-08-12T00:00:01Z", lastUsedAt: "2026-08-12T00:00:01Z", expiresAt: "2026-08-12T01:00:01Z", hasIdleExpiry: true });
   await vi.waitFor(() => expect(importTraceFile).toHaveBeenCalledTimes(2));
   expect(importTraceFile).toHaveBeenNthCalledWith(2, second, { tabId: "test-tab", csrfToken: "test-token" });
-  const results = await screen.findByRole("region", { name: "Trace import results" });
-  await vi.waitFor(() => expect(results).toHaveTextContent("first.ndjson: Imported as trace-first"));
+  const results = await screen.findByRole("region", { name: "Trace file results" });
+  await vi.waitFor(() => expect(results).toHaveTextContent("first.ndjson: Opened as trace-first"));
   expect(results).toHaveTextContent("second.ndjson: Invalid trace file");
   expect(route.navigate).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(getStorageSnapshot).toHaveBeenCalledTimes(2));

@@ -9,7 +9,6 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
-	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceinventory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -64,10 +63,9 @@ func handleSavedTraceList(ctx context.Context, options ServerOptions, input list
 			return fail(err)
 		}
 		for _, entry := range entries {
-			uploadID := savedupload.IDForTrace(entry.TraceID)
-			keys = append(keys, uploadID)
+			keys = append(keys, entry.UploadID)
 			items = append(items, traceInventoryItemDTO{
-				UploadID: uploadID, EvidenceSources: []traceinventory.EvidenceSource{traceinventory.EvidenceSource(savedUploadSource)},
+				UploadID: entry.UploadID, EvidenceSources: []traceinventory.EvidenceSource{traceinventory.EvidenceSource(savedUploadSource)},
 				destinationInput: destinationFields(options.cloud, entry.Namespace), SizeBytes: &entry.SizeBytes, ConfirmedAt: &entry.ConfirmedAt,
 			})
 		}

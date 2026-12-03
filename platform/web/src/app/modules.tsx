@@ -8,7 +8,7 @@ import { ActiveExecutions } from "../observability/ActiveExecutions";
 import { ActiveExecutionDetailView } from "../observability/ActiveExecutionDetail";
 import { Traces } from "../observability/Traces";
 import { TraceDetailView } from "../observability/TraceDetail";
-import { TraceStorage } from "../observability/TraceStorage";
+import { CloudSavedUploadsRoute, LocalSavedUploadRoute, LocalTraceStorage } from "../observability/SavedUploadRoutes";
 import { ImportedTraceView } from "../observability/ImportedTrace";
 import { MCPIntegration } from "../settings/MCPIntegration";
 import { CompanionConsentPage } from "../cloud/CompanionConsentPage";
@@ -101,7 +101,8 @@ export const consoleOnlyModules: readonly ConsoleModule[] = [
       { path: traces.to, element: <Traces /> },
       { path: `${traces.to}/:traceId`, element: <TraceDetailView /> },
       { path: `${traces.to}/imported/:traceId`, element: <ImportedTraceView /> },
-      { path: storage.to, element: <TraceStorage /> },
+      { path: storage.to, element: <LocalTraceStorage /> },
+      { path: `${storage.to}/:namespace/:uploadId`, element: <LocalSavedUploadRoute /> },
     ],
   },
   {
@@ -132,6 +133,8 @@ export const cloudModules: readonly ConsoleModule[] = [
           { path: ":applicationId/documentation", element: <InvocationDocumentationPage /> },
           { path: ":applicationId/management", element: <ApplicationManagementPage /> },
           { path: ":applicationId/history", element: <ApplicationHistoryPage /> },
+          { path: ":applicationId/trace-storage", element: <CloudSavedUploadsRoute /> },
+          { path: ":applicationId/trace-storage/:uploadId", element: <CloudSavedUploadsRoute /> },
         ],
       },
     ],

@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
+import { useContext, Fragment, useEffect, useMemo, useState } from "react";
 import { Focusable, Tooltip, TooltipTrigger } from "react-aria-components";
 import { getContentRange, getRawRecordRange, getTraceRecords } from "../api/client";
 import type { TraceRange, TraceSource } from "../api/contracts";
@@ -196,11 +197,11 @@ function joinBytes(parts: Uint8Array[]): Uint8Array {
   return result;
 }
 
-async function readCompleteRecord(traceId: string, sequence: number, source: TraceSource): Promise<string> {
+async function readCompleteRecord(traceId: string, sequence: number, source: TraceSource, api: RecordAnalysis): Promise<string> {
   const parts: Uint8Array[] = [];
   let cursor: string | undefined;
   do {
-    const range = await getRawRecordRange(traceId, sequence, cursor, source);
+    const range = await api.getRawRecordRange(traceId, sequence, cursor, source);
     parts.push(decodeBytes(range));
     if (!range.hasMore) break;
     if (!range.nextCursor || range.nextCursor === cursor) throw new Error("Content continuation was invalid.");
@@ -209,11 +210,11 @@ async function readCompleteRecord(traceId: string, sequence: number, source: Tra
   return new TextDecoder("utf-8", { fatal: true }).decode(joinBytes(parts)).trim();
 }
 
-async function readCompleteContent(traceId: string, contentRef: string, source: TraceSource, verifyScope?: Props["verifyScope"]): Promise<string> {
+async function readCompleteContent(traceId: string, contentRef: string, source: TraceSource, readRange: typeof getContentRange, verifyScope?: Props["verifyScope"]): Promise<string> {
   const parts: Uint8Array[] = [];
   let cursor: string | undefined;
   do {
-    const response = await getContentRange(traceId, contentRef, cursor, source);
+    const response = await readRange(traceId, contentRef, cursor, source);
     const range = verifyScope ? await verifyScope(response) : response;
     parts.push(decodeBytes(range));
     if (!range.hasMore) break;
@@ -232,6 +233,7 @@ function parseJsonObject(raw: string, label: string): Record<string, unknown> {
 }
 
 function AttachmentDetail({ traceId, record, source, verifyScope, onArtifactUnavailable }: Pick<Props, "traceId" | "verifyScope" | "onArtifactUnavailable"> & { record: TraceRecord; source: TraceSource }) {
+  const readRange = useContext(TraceAnalysisContext)?.getContentRange ?? getContentRange;
   const [state, setState] = useState<{ json?: string; count?: number; absent?: boolean; error?: string }>({});
   const content = record.content;
   useEffect(() => {
@@ -242,7 +244,7 @@ function AttachmentDetail({ traceId, record, source, verifyScope, onArtifactUnav
       if (!content?.available) throw new Error("Attachment content is unavailable.");
       if (!content.complete) throw new Error("Attachment content is incomplete.");
       const raw = content.inlineContent !== undefined ? content.inlineContent
-        : content.contentRef ? await readCompleteContent(traceId, content.contentRef, source, async (response) => {
+        : content.contentRef ? await readCompleteContent(traceId, content.contentRef, source, readRange, async (response) => {
             if (!active) throw new Error("Attachment inspection is no longer active.");
             const verified = verifyScope ? await verifyScope(response) : response;
             if (!active) throw new Error("Attachment inspection is no longer active.");
@@ -526,12 +528,12 @@ function ModelDetailView({ detail }: { detail: ModelDetail }) {
   </section>)}</div>;
 }
 
-async function findProposedAction(traceId: string, record: TraceRecord, source: TraceSource): Promise<{ sequence: number; detail: StepActionDetail } | undefined> {
+async function findProposedAction(traceId: string, record: TraceRecord, source: TraceSource, api: RecordAnalysis): Promise<{ sequence: number; detail: StepActionDetail } | undefined> {
   if (!record.frameId || record.sequence <= 1) return undefined;
   const candidates: TraceRecord[] = [];
   let cursor: string | undefined;
   do {
-    const page = await getTraceRecords(traceId, cursor, {
+    const page = await api.getTraceRecords(traceId, cursor, {
       types: ["STEP_ACTION_PROPOSED"],
       frameId: record.frameId,
       maxSequence: record.sequence - 1,
@@ -543,14 +545,14 @@ async function findProposedAction(traceId: string, record: TraceRecord, source: 
   } while (true);
   const candidate = candidates.sort((left, right) => right.sequence - left.sequence)[0];
   if (!candidate) return undefined;
-  const detail = parseStepActionDetail(await readCompleteRecord(traceId, candidate.sequence, source), candidate.route, "proposed");
+  const detail = parseStepActionDetail(await readCompleteRecord(traceId, candidate.sequence, source, api), candidate.route, "proposed");
   return { sequence: candidate.sequence, detail };
 }
 
-async function readStepActionDetail(traceId: string, record: TraceRecord, kind: StepActionKind, source: TraceSource): Promise<StepActionDetail> {
-  let detail = parseStepActionDetail(await readCompleteRecord(traceId, record.sequence, source), record.route, kind);
+async function readStepActionDetail(traceId: string, record: TraceRecord, kind: StepActionKind, source: TraceSource, api: RecordAnalysis): Promise<StepActionDetail> {
+  let detail = parseStepActionDetail(await readCompleteRecord(traceId, record.sequence, source, api), record.route, kind);
   if (kind !== "proposed" && detail.dispatchOrigin !== "framework") {
-    const proposed = await findProposedAction(traceId, record, source);
+    const proposed = await findProposedAction(traceId, record, source, api);
     if (proposed && proposed.detail.actionType === detail.actionType) {
       detail = {
         ...detail,
@@ -563,8 +565,8 @@ async function readStepActionDetail(traceId: string, record: TraceRecord, kind: 
   return detail;
 }
 
-async function readToolResultDetail(traceId: string, record: TraceRecord, source: TraceSource): Promise<ToolResultDetail> {
-  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source), "Tool result record");
+async function readToolResultDetail(traceId: string, record: TraceRecord, source: TraceSource, api: RecordAnalysis): Promise<ToolResultDetail> {
+  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source, api), "Tool result record");
   const capabilityName = optionalNonemptyString(metadata.capabilityName) ?? optionalNonemptyString(data.capabilityName);
   const taskId = optionalNonemptyString(metadata.linkedTaskId) ?? optionalNonemptyString(data.linkedTaskId);
   const eventId = optionalNonemptyString(data.eventId);
@@ -585,8 +587,8 @@ async function readToolResultDetail(traceId: string, record: TraceRecord, source
   };
 }
 
-async function readToolInputDetail(traceId: string, record: TraceRecord, source: TraceSource): Promise<ToolInputDetail> {
-  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source), "Tool input record");
+async function readToolInputDetail(traceId: string, record: TraceRecord, source: TraceSource, api: RecordAnalysis): Promise<ToolInputDetail> {
+  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source, api), "Tool input record");
   const capabilityName = optionalNonemptyString(metadata.capabilityName) ?? optionalNonemptyString(data.capabilityName);
   const taskId = optionalNonemptyString(metadata.linkedTaskId) ?? optionalNonemptyString(data.linkedTaskId);
   const eventId = optionalNonemptyString(data.eventId);
@@ -649,8 +651,8 @@ function parseStructuredOutputDetail(rawRecord: string): StructuredOutputDetail 
   };
 }
 
-async function readStepCompletedDetail(traceId: string, record: TraceRecord, source: TraceSource): Promise<StepCompletedDetail> {
-  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source), "Completed step record");
+async function readStepCompletedDetail(traceId: string, record: TraceRecord, source: TraceSource, api: RecordAnalysis): Promise<StepCompletedDetail> {
+  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source, api), "Completed step record");
   const route = parseStepRoute(record.route);
   const stepNumber = requiredNonnegativeInteger(metadata.stepNumber, "Completed step number");
   const actionType = optionalNonemptyString(metadata.stepAction);
@@ -668,10 +670,10 @@ async function readStepCompletedDetail(traceId: string, record: TraceRecord, sou
     const candidates: TraceRecord[] = [];
     let cursor: string | undefined;
     do {
-      const page = await getTraceRecords(traceId, cursor, {
+      const page = await api.getTraceRecords(traceId, cursor, {
         types: ["TOOL_CALL_COMPLETED", "TOOL_CALL_FAILED"],
         maxSequence: record.sequence - 1,
-      });
+      }, source);
       candidates.push(...page.items.filter((candidate) => candidate.parentFrameId === record.frameId));
       if (!page.hasMore) break;
       if (!page.nextCursor || page.nextCursor === cursor) throw new Error("Related tool result continuation was invalid.");
@@ -679,7 +681,7 @@ async function readStepCompletedDetail(traceId: string, record: TraceRecord, sou
     } while (true);
     relatedRecord = candidates.sort((left, right) => right.sequence - left.sequence)[0];
   } else if (actionType === "FINAL_RESPONSE") {
-    const page = await getTraceRecords(traceId, undefined, {
+    const page = await api.getTraceRecords(traceId, undefined, {
       types: ["MODEL_RESPONSE_RECEIVED"],
       route: `${record.route}-model`,
       maxSequence: record.sequence - 1,
@@ -700,8 +702,8 @@ async function readStepCompletedDetail(traceId: string, record: TraceRecord, sou
   };
 }
 
-async function readEvidenceDetail(traceId: string, record: TraceRecord, source: TraceSource): Promise<EvidenceDetail> {
-  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source), "Evidence record");
+async function readEvidenceDetail(traceId: string, record: TraceRecord, source: TraceSource, api: RecordAnalysis): Promise<EvidenceDetail> {
+  const { metadata, data } = recordParts(await readCompleteRecord(traceId, record.sequence, source, api), "Evidence record");
   const skillName = optionalNonemptyString(data.successfulSkill);
   const capabilityName = optionalNonemptyString(metadata.capabilityName);
   const taskId = optionalNonemptyString(metadata.linkedTaskId);
@@ -727,7 +729,7 @@ async function readEvidenceDetail(traceId: string, record: TraceRecord, source: 
   const candidates: TraceRecord[] = [];
   let cursor: string | undefined;
   do {
-    const page = await getTraceRecords(traceId, cursor, {
+    const page = await api.getTraceRecords(traceId, cursor, {
       types: ["TOOL_CALL_COMPLETED"],
       maxSequence: record.sequence - 1,
     }, source);
@@ -947,7 +949,15 @@ function RecordDetailView({ detail, onOpenRelated, onSelectFailure }: { detail: 
   </>;
 }
 
+type RecordAnalysis = { getRawRecordRange: typeof getRawRecordRange; getTraceRecords: typeof getTraceRecords };
+
 export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, verifyScope, records, frames = [], failures, selectedRecordSequence, selectedFailureId, activeContentRecordSequence, contentRange, contentPending = false, contentError, onSelectRecord, onSelectFailure, onSelectPlan, onContent, onNextContent = () => {}, onClearContent = () => {}, onArtifactUnavailable }: Props) {
+  const scopedAnalysis = useContext(TraceAnalysisContext);
+  const readRange = scopedAnalysis?.getContentRange ?? getContentRange;
+  const api = useMemo(() => ({
+    getRawRecordRange: scopedAnalysis?.getRawRecordRange ?? ((...args) => getRawRecordRange(...args)),
+    getTraceRecords: scopedAnalysis?.getTraceRecords ?? ((...args) => getTraceRecords(...args)),
+  } satisfies RecordAnalysis), [scopedAnalysis]);
   const framesById = useMemo(() => new Map(frames.map((frame) => [frame.frameId, frame])), [frames]);
   const contextFrames = useMemo(() => {
     const known = new Map<string, RecordFrame>(framesById);
@@ -999,7 +1009,7 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
 	const detailSource = record.content?.inlineContent
       ? Promise.resolve().then(() => JSON.parse(record.content!.inlineContent!) as unknown)
       : record.content?.contentRef
-        ? readCompleteContent(traceId, record.content.contentRef, source, verifyScope).then((raw) => JSON.parse(raw) as unknown)
+        ? readCompleteContent(traceId, record.content.contentRef, source, readRange, verifyScope).then((raw) => JSON.parse(raw) as unknown)
         : Promise.reject(new Error("Model content is unavailable."));
 	void detailSource
       .then((value) => {
@@ -1025,7 +1035,7 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
     const existing = rawCache[key];
     if (existing?.json || existing?.loading) return;
     setRawCache((previous) => ({ ...previous, [key]: { loading: true } }));
-    void readCompleteRecord(traceId, record.sequence, source)
+    void readCompleteRecord(traceId, record.sequence, source, api)
       .then((raw) => {
         const value: unknown = JSON.parse(raw);
         const json = JSON.stringify(value, null, 2);
@@ -1050,7 +1060,7 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
     const existing = stepCache[key];
     if (existing?.detail || existing?.loading) return;
     setStepCache((previous) => ({ ...previous, [key]: { loading: true } }));
-    void readCompleteRecord(traceId, record.sequence, source)
+    void readCompleteRecord(traceId, record.sequence, source, api)
       .then((raw) => {
         const detail = parseStepStartedDetail(raw, record.route);
         setStepCache((previous) => ({ ...previous, [key]: { loading: false, detail } }));
@@ -1074,7 +1084,7 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
     const existing = stepActionCache[key];
     if (existing?.detail || existing?.loading) return;
     setStepActionCache((previous) => ({ ...previous, [key]: { loading: true } }));
-    void readStepActionDetail(traceId, record, kind, source)
+    void readStepActionDetail(traceId, record, kind, source, api)
       .then((detail) => {
         setStepActionCache((previous) => ({ ...previous, [key]: { loading: false, detail } }));
       })
@@ -1098,16 +1108,16 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
     if (existing?.detail || existing?.loading) return;
     setRecordDetailCache((previous) => ({ ...previous, [key]: { loading: true } }));
     const request = record.type === "TOOL_CALL_STARTED"
-      ? readToolInputDetail(traceId, record, source)
+      ? readToolInputDetail(traceId, record, source, api)
       : record.type === "TOOL_CALL_COMPLETED"
-        ? readToolResultDetail(traceId, record, source)
+        ? readToolResultDetail(traceId, record, source, api)
       : record.type === "STRUCTURED_OUTPUT_RECORDED"
-        ? readCompleteRecord(traceId, record.sequence, source).then(parseStructuredOutputDetail)
+        ? readCompleteRecord(traceId, record.sequence, source, api).then(parseStructuredOutputDetail)
         : record.type === "EVIDENCE_RECORDED"
-          ? readEvidenceDetail(traceId, record, source)
+          ? readEvidenceDetail(traceId, record, source, api)
           : record.type === "TRACE_COMPLETED"
-            ? readCompleteRecord(traceId, record.sequence, source).then(parseCompletionDetail)
-            : readStepCompletedDetail(traceId, record, source);
+            ? readCompleteRecord(traceId, record.sequence, source, api).then(parseCompletionDetail)
+            : readStepCompletedDetail(traceId, record, source, api);
     void request
       .then((detail) => setRecordDetailCache((previous) => ({ ...previous, [key]: { loading: false, detail } })))
       .catch((error: unknown) => {

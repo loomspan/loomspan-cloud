@@ -12,9 +12,9 @@ A user can inspect a trace, decide where to save it, and later find or remove it
 
 ## Acceptance criteria
 
-- [ ] In both profiles import differing recorded and destination namespaces, cancel and confirm a duplicate, compare listed size and raw bytes, then open the same trace through shared navigation. Direct links enforce access and standalone omits Cloud management screens.
-- [ ] Open locally with no target, connect and see an empty saved list, then confirm import. Restart offline, inspect and download the saved upload. Reconnect a second target exposing the same namespace, confirm that the existing copy prompts for overwrite, then delete it individually while offline.
-- [ ] Across two local namespaces cancel and then confirm bulk deletion while offline. Force the second of three removals to fail, see two deleted and one failed, retry the survivor, and verify all source files remain intact. An incompatible stored upload shows both versions and still downloads and deletes.
+- [x] In both profiles import differing recorded and destination namespaces, cancel and confirm a duplicate, compare listed size and raw bytes, then open the same trace through shared navigation. Direct links enforce access and standalone omits Cloud management screens.
+- [x] Open locally with no target, connect and see an empty saved list, then confirm import. Restart offline, inspect and download the saved upload. Reconnect a second target exposing the same namespace, confirm that the existing copy prompts for overwrite, then delete it individually while offline.
+- [x] Across two local namespaces cancel and then confirm bulk deletion while offline. Force the second of three removals to fail, see two deleted and one failed, retry the survivor, and verify all source files remain intact. An incompatible stored upload shows both versions and still downloads and deletes.
 
 ## Context
 
@@ -32,3 +32,7 @@ Builds on [PR 2.4.1](PR-2.4.1-persist-manual-traces.md), [PR 2.4.2](PR-2.4.2-sco
 ## Pipeline notes
 
 Development checkout with no deployments. Destructive contract and storage changes are welcome. Use no compatibility shims or compatibility-version increments. Implement in numeric order on the cumulative checkout. Commit each completed ticket locally without syncing. An intermediate commit may break the build across a named handoff. Record the affected check and its downstream owner, and verify the integrated sequence at phase close.
+
+## Developer decision
+
+Use the existing MCP `uploadId` as the destination-scoped item selector in Full Cloud REST, Console-only REST, and both browser profiles. Adopt it for inspection, analysis, raw download, and deletion, and return it with saved-upload list entries and successful saves. This supersedes the item selector in [PR 2.4.2](PR-2.4.2-scope-saved-upload-operations.md). The recorded `traceId` still drives confirmation and duplicate checks and is preserved for display and diagnostics. Reuse the existing stored filename stem under the [upload identifier contract](../future/go-backend-roadmap.md#uploaded-trace-permissions). Verify that both `.` and `..` recorded identifiers can be managed without sending a request to a different route, including the [application deletion route](PR-2.4.14-delete-applications-through-cloud.md).

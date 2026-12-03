@@ -52,7 +52,6 @@ type savedMCPEnvelope[T any] struct {
 
 type savedMCPListItem struct {
 	ApplicationID   string
-	UploadID        string
 	EvidenceSources []string
 	savedupload.Entry
 }
@@ -91,7 +90,7 @@ func TestCloudMCPSavedUploadWorkflow(t *testing.T) {
 		return sendSavedCloud(fixture.ctx, fixture.base, method, namespace, suffix, manager, bytes.NewReader(data))
 	}
 	ns, id := fixture.namespace, savedFixtureTraceID
-	selection, item := cloudSavedSelection(ns, id), "/"+id
+	selection, item := cloudSavedSelection(ns, id), "/"+savedupload.IDForTrace(id)
 	raw := savedUploadFixtureBytes(t)
 	larger := bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
 	preview := mcpDecode[savedupload.PreviewResult](t, call("import_trace", mcpArgs{"applicationId": ns, "mode": "preview", "traceBase64": base64.StdEncoding.EncodeToString(raw)}))
@@ -200,7 +199,7 @@ func TestCloudMCPSavedUploadWorkflow(t *testing.T) {
 	if entries := readList(ns); len(entries) != 1 || entries[0].UploadID != savedupload.IDForTrace(incompatibleID) {
 		t.Fatal("incompatible copy disappeared from the list")
 	}
-	incompatibleREST := rest("GET", ns, "/"+incompatibleID, nil)
+	incompatibleREST := rest("GET", ns, "/"+savedupload.IDForTrace(incompatibleID), nil)
 	incompatibleREST.want(t, 409, release.ProductVersion(), future)
 	verifyCloudTraceFailure(t, call("LOOMSPAN_get_trace", incompatibleSelection), incompatibleREST)
 	mcptest.ReadSavedOriginal(t, fixture.ctx, session, incompatibleSelection, incompatible)
@@ -307,7 +306,7 @@ func TestCloudMCPSavedUploadQuota(t *testing.T) {
 	}
 	quota(0, "")
 	compareDenied(raw, false, 409, "manual_upload_quota_exceeded", manualUploadQuotaError{0, 0, uint64(len(raw))})
-	sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+id, fixture.owner, nil).want(t, 404)
+	sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+savedupload.IDForTrace(id), fixture.owner, nil).want(t, 404)
 	quota(int64(len(raw)), "")
 	mcpDecode[savedupload.UploadResult](t, mcpTool(t, fixture, session, "import_trace", cloudTraceImport(ns, id, raw, false)))
 	list := func() []byte {
@@ -362,9 +361,9 @@ func TestCloudMCPSavedUploadTransportLimit(t *testing.T) {
 	request.Header.Set("MCP-Protocol-Version", "2025-11-25")
 	answer := reviewedPublicationResponse(sendStage(http.DefaultClient, request))
 	answer.want(t, http.StatusRequestEntityTooLarge)
-	sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+id, fixture.owner, nil).want(t, 404)
+	sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+savedupload.IDForTrace(id), fixture.owner, nil).want(t, 404)
 	sendSavedCloud(fixture.ctx, fixture.base, "POST", ns, savedConfirmation(ns, "default", id, false), fixture.owner, bytes.NewReader(raw)).want(t, 200, `"sizeBytes":`+strconv.Itoa(len(raw)))
-	download := sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+id+"/raw", fixture.owner, nil)
+	download := sendSavedCloud(fixture.ctx, fixture.base, "GET", ns, "/"+savedupload.IDForTrace(id)+"/raw", fixture.owner, nil)
 	download.want(t, 200)
 	if !bytes.Equal(download.body, raw) {
 		t.Fatal("raw REST transfer did not preserve the bytes")

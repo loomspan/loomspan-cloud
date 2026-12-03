@@ -2,6 +2,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { getRawRecordRange, getTraceRecords } from "../api/client";
 import type { TraceAnalysisPage, TraceFailure, TraceRange, TraceRecord } from "../api/contracts";
+import { createTraceAnalysisClient } from "../api/traceAnalysis";
+import { TraceAnalysisContext } from "./TraceAnalysisContext";
 import { TraceRecords } from "./TraceRecords";
 
 vi.mock("../api/client", () => ({
@@ -114,6 +116,28 @@ test("summarizes a tool step and links to its authoritative full result", async 
   expect(onSelectRecord).toHaveBeenCalledWith(toolResult);
 });
 
+test("opens a saved tool step and finds its result in the same evidence source", async () => {
+  const step = record(104, "STEP_COMPLETED", "handleBilling#step-1", "step-frame", "skill-frame");
+  const toolResult = record(100, "TOOL_CALL_COMPLETED", "lookupCustomer", "tool-frame", "step-frame");
+  const onSelectRecord = vi.fn();
+  const analysis = createTraceAnalysisClient(async <T,>(operation: string, body: { source: string }) => {
+    if (body.source !== "SAVED_UPLOAD") throw new Error("Select the saved upload identified by the request path.");
+    const result = operation === "raw-record-range"
+      ? { ...range({ metadata: { stepNumber: 1, toolName: "lookupCustomer", stepAction: "CALL_TOOL" }, data: {} }), source: "SAVED_UPLOAD" }
+      : { ...page([toolResult]), source: "SAVED_UPLOAD" };
+    return result as T;
+  });
+  render(<TraceAnalysisContext.Provider value={analysis}>
+    <TraceRecords traceId="trace-1" source="SAVED_UPLOAD" records={[step]} failures={[]} onSelectRecord={onSelectRecord}
+      onSelectFailure={vi.fn()} onContent={vi.fn()} />
+  </TraceAnalysisContext.Provider>);
+
+  fireEvent.click(screen.getByRole("button", { name: "Step result" }));
+  const detail = await screen.findByRole("region", { name: "Step result for record 104" });
+  fireEvent.click(await within(detail).findByRole("button", { name: "View full tool result" }));
+  expect(onSelectRecord).toHaveBeenCalledWith(toolResult);
+});
+
 test("describes a final-response completion without inventing its body", async () => {
   const response = record(193, "MODEL_RESPONSE_RECEIVED", "handleBilling#step-5-model", "model-frame", "step-frame");
   getRawRecordRangeMock.mockResolvedValue(range({ metadata: { stepAction: "FINAL_RESPONSE", stepNumber: 5 }, data: {} }));
@@ -122,8 +146,8 @@ test("describes a final-response completion without inventing its body", async (
 
   fireEvent.click(screen.getByRole("button", { name: "Step result" }));
   const detail = await screen.findByRole("region", { name: "Step result for record 198" });
+  expect(await within(detail).findByRole("button", { name: "View model response record" })).toBeVisible();
   expect(detail).toHaveTextContent("does not contain the response body");
-  expect(within(detail).getByRole("button", { name: "View model response record" })).toBeVisible();
 });
 
 test("explains a recorded evidence source and links to its authoritative tool result", async () => {

@@ -3,8 +3,10 @@
   type ReactNode,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useReducer,
+  useRef,
 } from "react";
 import { useNavigate } from "react-router";
 import { BrowserAPIError } from "../api/client";
@@ -28,14 +30,20 @@ const TargetContext = createContext<TargetContextValue | undefined>(undefined);
 export function TargetProvider({
   initial,
   defaults = { address: "", applicationKey: "" },
+  keepRouteOnScopeChange = false,
   children,
 }: {
   initial: TargetResponse;
   defaults?: { address: string; applicationKey: string };
+  keepRouteOnScopeChange?: boolean;
   children: ReactNode;
 }) {
   const session = useBrowserSession();
   const navigate = useNavigate();
+  const preserveCurrentRoute = useRef(keepRouteOnScopeChange);
+  useLayoutEffect(() => {
+    preserveCurrentRoute.current = keepRouteOnScopeChange;
+  }, [keepRouteOnScopeChange]);
   const [state, dispatch] = useReducer(targetReducer, {
     target: initial,
     generation: 0,
@@ -48,7 +56,7 @@ export function TargetProvider({
       const replacedExistingScope =
         Boolean(state.target.status.targetScopeId) && changed;
       dispatch({ type: "replace", target: next, preserveError });
-      if (changed) {
+      if (changed && !preserveCurrentRoute.current) {
         navigate("/", {
           replace: true,
           state: replacedExistingScope ? { staleTargetScope: true } : undefined,
@@ -66,7 +74,7 @@ export function TargetProvider({
       } catch (error) {
         if (error instanceof BrowserAPIError) {
           dispatch({ type: "error", error });
-          if (error.code === "TARGET_CHANGED") {
+          if (error.code === "TARGET_CHANGED" && !preserveCurrentRoute.current) {
             navigate("/", {
               replace: true,
               state: { staleTargetScope: true },

@@ -14,7 +14,7 @@ import (
 
 const (
 	savedUploadsPath        = createApplicationPath + "/{applicationId}/uploads"
-	savedUploadItemPath     = savedUploadsPath + "/{traceId}"
+	savedUploadItemPath     = savedUploadsPath + "/{uploadId}"
 	savedUploadRawPath      = savedUploadItemPath + "/raw"
 	savedUploadAnalysisPath = savedUploadItemPath + "/analysis/{operation}"
 )
@@ -59,7 +59,7 @@ func (backend *Backend) inspectSavedUpload(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	result, err := state.InspectSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("traceId"))
+	result, err := state.InspectSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("uploadId"))
 	writeSavedUploadRESTResult(w, state.logger, result.Result(), err)
 }
 
@@ -68,7 +68,7 @@ func (backend *Backend) downloadSavedUpload(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	file, entry, err := state.OpenSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("traceId"))
+	file, info, err := state.OpenSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("uploadId"))
 	if err != nil {
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
@@ -78,7 +78,7 @@ func (backend *Backend) downloadSavedUpload(w http.ResponseWriter, r *http.Reque
 		writeSavedUploadRESTError(w, state.logger, domain)
 		return
 	}
-	browserapi.StreamSavedRaw(w, r, file, entry.SizeBytes)
+	browserapi.StreamSavedRaw(w, r, file, info.Size())
 }
 
 func (backend *Backend) deleteSavedUpload(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +86,7 @@ func (backend *Backend) deleteSavedUpload(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if err := state.DeleteSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("traceId")); err != nil {
+	if err := state.DeleteSavedUpload(r.Context(), caller, r.PathValue("applicationId"), r.PathValue("uploadId")); err != nil {
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
 	}
@@ -99,15 +99,15 @@ func (backend *Backend) savedUploadAnalysis(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	namespace, traceID := r.PathValue("applicationId"), r.PathValue("traceId")
-	resolve, err := state.authorizeSavedUploadAnalysis(r.Context(), caller, namespace, state.SavedUploads.ResolveAnalysis)
+	namespace, uploadID := r.PathValue("applicationId"), r.PathValue("uploadId")
+	resolve, err := state.authorizeSavedUploadAnalysis(r.Context(), caller, namespace)
 	if err != nil {
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
 	}
-	browserapi.ServeSavedAnalysis(w, r, r.PathValue("operation"), traceID, state.savedAnalysis.queries,
+	browserapi.ServeSavedAnalysis(w, r, r.PathValue("operation"), state.savedAnalysis.queries,
 		func(w http.ResponseWriter, _ *http.Request) (evidence.Reference, artifact.Handle, bool) {
-			ref, handle, _, domain := resolve(traceID)
+			ref, handle, _, domain := resolve(uploadID)
 			if domain != nil {
 				writeSavedUploadRESTError(w, state.logger, domain)
 			}

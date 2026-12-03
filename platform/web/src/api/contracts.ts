@@ -217,11 +217,39 @@ export type Trace = {
   applicationAvailability?: string;
 };
 
-export type TraceSource = "TARGET" | "IMPORTED";
+export type TraceSource = "TARGET" | "IMPORTED" | "SAVED_UPLOAD";
 export type EvidenceEnvelope = { source: TraceSource; targetScopeId?: string };
 
+export type SavedUploadEntry = {
+  namespace: string;
+  uploadId: string;
+  traceId: string;
+  sizeBytes: number;
+  confirmedAt: string;
+};
+
+export type SavedUploadPreview = {
+  uploadId: string;
+  traceId: string;
+  recordedNamespace: string;
+  proposedDestination: string;
+  permittedDestinations: string[];
+};
+
+export type SavedUploadConfirmation = Pick<SavedUploadPreview, "uploadId" | "recordedNamespace"> & {
+  destination: string;
+  overwrite?: boolean;
+};
+
+export type SavedUploadInspection = SavedUploadEntry & {
+  source: "SAVED_UPLOAD";
+  metadata: Omit<Trace, "targetScopeId" | "localAvailable" | "artifactHandle" | "applicationAvailability">;
+};
+
+export type SavedUploadBulkResult = { deletedCount: number; failedCount: number; error?: ErrorEnvelope["error"] };
+
 export type AcquiredArtifact = {
-	 source: TraceSource;
+	 source: Exclude<TraceSource, "SAVED_UPLOAD">;
 	 targetScopeId?: string;
   artifactHandle: string;
   traceId: string;
@@ -236,7 +264,7 @@ export type AcquiredArtifact = {
 };
 
 export type StoredEntry = {
-	 source: TraceSource;
+	 source: Exclude<TraceSource, "SAVED_UPLOAD">;
 	 targetScopeId?: string;
   traceId: string;
   sessionId: string;

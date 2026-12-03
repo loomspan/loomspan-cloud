@@ -5,10 +5,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as base } from "@playwright/test";
 
-type ConsoleProcess = {
+export type ConsoleProcess = {
   origin: string;
   pairingUrl: string;
   profileDirectory: string;
+  stop(): Promise<void>;
+  restart(): Promise<void>;
 };
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -48,27 +50,35 @@ async function waitForPairing(child: ChildProcessWithoutNullStreams): Promise<st
 export const test = base.extend<{ consoleProcess: ConsoleProcess }>({
   consoleProcess: async ({}, use) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "loomspan-console-e2e-"));
-    const child = spawn(
-      binary,
-      [
-        "--config",
-        path.join(root, "profile", "config.yaml"),
-        "--work-dir",
-        path.join(root, "work"),
-        "--listen",
-        "127.0.0.1:0",
-        "--no-open-browser",
-      ],
-      { cwd: root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
-    );
-    const closed = new Promise<void>((resolve) => child.once("close", resolve));
+    const profileDirectory = path.join(root, "profile");
+    let running: { child: ChildProcessWithoutNullStreams; closed: Promise<void> } | undefined;
+    async function stop() {
+      if (!running) return;
+      running.child.kill();
+      await running.closed;
+      running = undefined;
+    }
+    const fixture: ConsoleProcess = {
+      origin: "",
+      pairingUrl: "",
+      profileDirectory,
+      stop,
+      async restart() {
+        await stop();
+        const child = spawn(binary, [
+          "--config", path.join(profileDirectory, "config.yaml"), "--work-dir", path.join(root, "work"),
+          "--listen", "127.0.0.1:0", "--no-open-browser",
+        ], { cwd: root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        running = { child, closed: new Promise<void>((resolve) => child.once("close", resolve)) };
+        fixture.pairingUrl = await waitForPairing(child);
+        fixture.origin = new URL(fixture.pairingUrl).origin;
+      },
+    };
     try {
-      const pairingUrl = await waitForPairing(child);
-      const parsed = new URL(pairingUrl);
-      await use({ origin: parsed.origin, pairingUrl, profileDirectory: path.join(root, "profile") });
+      await fixture.restart();
+      await use(fixture);
     } finally {
-      child.kill();
-      await closed;
+      await stop();
       fs.rmSync(root, { recursive: true, force: true });
     }
   },

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
@@ -130,22 +131,22 @@ func (state *RuntimeState) ListSavedUploads(ctx context.Context, caller cloudaut
 	return result, uploadDomain(domain)
 }
 
-func (state *RuntimeState) InspectSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, traceID string) (savedupload.Upload, error) {
+func (state *RuntimeState) InspectSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (savedupload.Upload, error) {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return savedupload.Upload{}, err
 	}
-	result, domain := state.SavedUploads.Inspect(ctx, app.Namespace, traceID)
+	result, domain := state.SavedUploads.Inspect(ctx, app.Namespace, uploadID)
 	return result, uploadDomain(domain)
 }
 
-func (state *RuntimeState) OpenSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, traceID string) (io.ReadSeekCloser, savedupload.Entry, error) {
+func (state *RuntimeState) OpenSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (io.ReadSeekCloser, os.FileInfo, error) {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
-		return nil, savedupload.Entry{}, err
+		return nil, nil, err
 	}
-	file, entry, domain := state.SavedUploads.OpenRaw(app.Namespace, traceID)
-	return file, entry, uploadDomain(domain)
+	file, info, domain := state.SavedUploads.OpenRaw(app.Namespace, uploadID)
+	return file, info, uploadDomain(domain)
 }
 
 func (state *RuntimeState) openSavedUploadRange(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (traceanalysis.RawSnapshot, error) {
@@ -157,29 +158,23 @@ func (state *RuntimeState) openSavedUploadRange(ctx context.Context, caller clou
 	return snapshot, uploadDomain(domain)
 }
 
-func (state *RuntimeState) DeleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, traceID string) error {
-	return state.deleteSavedUpload(ctx, caller, namespace, traceID, state.SavedUploads.Delete)
-}
-
-func (state *RuntimeState) deleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, id string, remove func(string, string) *consolecore.Error) error {
+func (state *RuntimeState) DeleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) error {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
-	return uploadDomain(remove(app.Namespace, id))
+	return uploadDomain(state.SavedUploads.DeleteByID(app.Namespace, uploadID))
 }
 
-func (state *RuntimeState) authorizeSavedUploadAnalysis(ctx context.Context, caller cloudauth.Caller, namespace string,
-	resolve func(context.Context, *artifact.Service, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error),
-) (
+func (state *RuntimeState) authorizeSavedUploadAnalysis(ctx context.Context, caller cloudauth.Caller, namespace string) (
 	func(string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error), error,
 ) {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return nil, err
 	}
-	return func(id string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
-		return resolve(ctx, state.savedAnalysis.artifacts, app.Namespace, id)
+	return func(uploadID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
+		return state.SavedUploads.ResolveAnalysisByID(ctx, state.savedAnalysis.artifacts, app.Namespace, uploadID)
 	}, nil
 }
 

@@ -12,7 +12,7 @@ test("record context and expanded responses stay readable with long nested skill
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(`${consoleProcess.origin}/trace-storage`);
-  await page.getByLabel("Trace files").setInputFiles({ name: "context.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles({ name: "context.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
   await expect(page.getByRole("heading", { name: "Trace explorer" })).toBeVisible();
   await page.getByRole("tab", { name: "Records", exact: true }).click();
   const table = page.getByRole("region", { name: "Record list", exact: true });

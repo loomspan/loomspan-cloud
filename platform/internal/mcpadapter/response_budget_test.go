@@ -220,7 +220,7 @@ func TestFullHTTPDefaultTraceResponsesMeetCommittedBudgetsAndFallbacksMatch(t *t
 	}
 	saved := budgetSavedUploads{t: t, path: path}
 	for _, item := range inventory.result.Items {
-		saved.items = append(saved.items, savedupload.Entry{Namespace: "default", TraceID: item.TraceID, SizeBytes: 16 << 20, ConfirmedAt: now})
+		saved.items = append(saved.items, savedupload.Entry{Namespace: "default", UploadID: savedupload.IDForTrace(item.TraceID), TraceID: item.TraceID, SizeBytes: 16 << 20, ConfirmedAt: now})
 	}
 	options.SavedUploads = saved
 	httpServer := httptest.NewServer(NewServer(options).Handler())

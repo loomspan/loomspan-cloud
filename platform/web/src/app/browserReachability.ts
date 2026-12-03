@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isGatewayFailure } from "./applicationApi";
 
-export function useCloudReachability(reload: (recovered: boolean) => void) {
+export function useBrowserReachability(expectedProfile: "cloud" | "console-only",
+  reload: (recovered: boolean, signal: AbortSignal) => void | Promise<void>,
+) {
   const [disconnected, setDisconnected] = useState(false);
   const lost = useRef(false);
   const lossGeneration = useRef(0);
@@ -26,25 +27,26 @@ export function useCloudReachability(reload: (recovered: boolean) => void) {
       window.clearTimeout(timer);
       running = true;
       const generation = lossGeneration.current;
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
       try {
         const response = await fetch("/api/browser/profile", {
           cache: "no-store",
           redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+          signal: attempt,
         });
-        if (isGatewayFailure(response)) throw new Error("Gateway unavailable");
-        if (response.ok) {
-          const profile: unknown = await response.json();
-          if (!signal.aborted && generation === lossGeneration.current &&
-              profile && typeof profile === "object" && "profile" in profile && profile.profile === "cloud") {
-            const recovered = lost.current;
-            const shouldReload = recovered || focused;
-            focused = false;
-            lost.current = false;
-            setDisconnected(false);
-            if (shouldReload) reload(recovered);
-          }
+        if (!response.ok) throw new Error("Browser profile unavailable");
+        const profile: unknown = await response.json();
+        if (!profile || typeof profile !== "object" || !("profile" in profile) || profile.profile !== expectedProfile) {
+          throw new Error("Unexpected browser profile");
         }
+        if (signal.aborted || generation !== lossGeneration.current) return;
+        const recovered = lost.current;
+        const shouldReload = recovered || focused;
+        focused = false;
+        if (shouldReload) await reload(recovered, attempt);
+        if (signal.aborted || generation !== lossGeneration.current) return;
+        lost.current = false;
+        setDisconnected(false);
       } catch {
         if (!signal.aborted) {
           lost.current = true;
@@ -71,7 +73,7 @@ export function useCloudReachability(reload: (recovered: boolean) => void) {
       window.removeEventListener("online", onFocus);
       schedule.current = () => undefined;
     };
-  }, [reload]);
+  }, [expectedProfile, reload]);
 
   return { disconnected, reportLost };
 }

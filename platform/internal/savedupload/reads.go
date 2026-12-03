@@ -128,12 +128,12 @@ func (store *Store) Usage(namespace string) (int64, *consolecore.Error) {
 
 // OpenRaw returns a seekable snapshot with size and confirmation time measured
 // on the selected handle. The caller closes the file.
-func (store *Store) OpenRaw(namespace, traceID string) (io.ReadSeekCloser, Entry, *consolecore.Error) {
-	file, snapshot, domain := store.openSnapshot(namespace, traceID)
+func (store *Store) OpenRaw(namespace, uploadID string) (io.ReadSeekCloser, os.FileInfo, *consolecore.Error) {
+	file, info, domain := store.openSnapshotByID(namespace, uploadID)
 	if domain != nil {
-		return nil, Entry{}, domain
+		return nil, nil, domain
 	}
-	return file, entryFromInfo(namespace, traceID, snapshot), nil
+	return file, info, nil
 }
 
 // OpenRawRange returns the opened original and the identity of that copy.
@@ -148,13 +148,6 @@ func (store *Store) OpenRawRange(namespace, uploadID string) (traceanalysis.RawS
 		return traceanalysis.RawSnapshot{}, storageError(namespace, err)
 	}
 	return traceanalysis.NewRawSnapshot(file, identity, info), nil
-}
-
-func (store *Store) openSnapshot(namespace, traceID string) (*os.File, os.FileInfo, *consolecore.Error) {
-	if !validIdentity(namespace, traceID) {
-		return nil, nil, invalidArgument(namespace)
-	}
-	return store.openSnapshotByID(namespace, IDForTrace(traceID))
 }
 
 func validUploadID(uploadID string) bool {
@@ -181,14 +174,14 @@ func (store *Store) openSnapshotByID(namespace, uploadID string) (*os.File, os.F
 	return file, info, nil
 }
 
-func (store *Store) Inspect(ctx context.Context, namespace, traceID string) (Upload, *consolecore.Error) {
+func (store *Store) Inspect(ctx context.Context, namespace, uploadID string) (Upload, *consolecore.Error) {
 	if ctx == nil {
 		return Upload{}, invalidArgument(namespace)
 	}
 	if err := ctx.Err(); err != nil {
 		return Upload{}, canceled(namespace, err)
 	}
-	file, entry, domain := store.OpenRaw(namespace, traceID)
+	file, info, domain := store.OpenRaw(namespace, uploadID)
 	if domain != nil {
 		return Upload{}, domain
 	}
@@ -197,18 +190,12 @@ func (store *Store) Inspect(ctx context.Context, namespace, traceID string) (Upl
 	if domain != nil {
 		return Upload{}, domain
 	}
-	if metadata.TraceID != traceID {
+	if IDForTrace(metadata.TraceID) != uploadID {
 		return Upload{}, storageError(namespace, errUnsafeStorage)
 	}
+	entry := entryFromInfo(namespace, metadata.TraceID, info)
 	metadata.SizeBytes = entry.SizeBytes
 	return Upload{Entry: entry, Metadata: metadata}, nil
-}
-
-func (store *Store) Delete(namespace, traceID string) *consolecore.Error {
-	if !validIdentity(namespace, traceID) {
-		return invalidArgument(namespace)
-	}
-	return store.DeleteByID(namespace, IDForTrace(traceID))
 }
 
 func (store *Store) DeleteByID(namespace, uploadID string) *consolecore.Error {

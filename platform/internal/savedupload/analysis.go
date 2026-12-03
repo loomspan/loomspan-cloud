@@ -11,17 +11,6 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
-func (store *Store) ResolveAnalysis(ctx context.Context, artifacts *artifact.Service, namespace, traceID string) (evidence.Reference, artifact.Handle, Entry, *consolecore.Error) {
-	if artifacts == nil {
-		return unavailableAnalysisCache()
-	}
-	file, info, domain := store.openSnapshot(namespace, traceID)
-	if domain != nil {
-		return evidence.Reference{}, "", Entry{}, domain
-	}
-	return resolveAnalysis(ctx, artifacts, namespace, traceID, file, info)
-}
-
 func (store *Store) ResolveAnalysisByID(ctx context.Context, artifacts *artifact.Service, namespace, uploadID string) (evidence.Reference, artifact.Handle, Entry, *consolecore.Error) {
 	if artifacts == nil {
 		return unavailableAnalysisCache()

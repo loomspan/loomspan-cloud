@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { ApplicationProblem, CloudDisconnected } from "./applicationApi";
+import { ApplicationProblem } from "./applicationApi";
+import { BrowserDisconnected } from "../app/browserTransport";
 
 type ReadResult<T> = { data: T; error?: never } | { data?: T; error: unknown };
 
@@ -23,7 +24,7 @@ export function useApplicationResource<T>(
         if (!signal.aborted) setRead({ scope, refresh, result: { data } });
       } catch (error) {
         if (!signal.aborted) {
-          if (error instanceof CloudDisconnected) disconnect();
+          if (error instanceof BrowserDisconnected) disconnect();
           else {
             const retain = keepLastSuccess(error);
             setRead((prior) => ({

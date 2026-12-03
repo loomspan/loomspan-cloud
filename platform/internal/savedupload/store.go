@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
@@ -53,6 +52,7 @@ type SaveObservation struct {
 
 type Entry struct {
 	Namespace   string    `json:"namespace"`
+	UploadID    string    `json:"uploadId"`
 	TraceID     string    `json:"traceId"`
 	SizeBytes   int64     `json:"sizeBytes"`
 	ConfirmedAt time.Time `json:"confirmedAt"`
@@ -268,11 +268,7 @@ func statRegular(root *os.Root, name string) (os.FileInfo, error) {
 }
 
 func entryFromInfo(namespace, traceID string, info os.FileInfo) Entry {
-	return Entry{Namespace: namespace, TraceID: traceID, SizeBytes: info.Size(), ConfirmedAt: info.ModTime().UTC()}
-}
-
-func validIdentity(namespace, traceID string) bool {
-	return skillidentity.ValidNamespace(namespace) && strings.TrimSpace(traceID) != ""
+	return Entry{Namespace: namespace, UploadID: IDForTrace(traceID), TraceID: traceID, SizeBytes: info.Size(), ConfirmedAt: info.ModTime().UTC()}
 }
 
 func invalidArgument(scope string) *consolecore.Error {

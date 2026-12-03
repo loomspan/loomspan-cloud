@@ -10,7 +10,7 @@ test("shows explicit classification, exact messages and recorded cause through t
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(`${consoleProcess.origin}/trace-storage`);
-  await page.getByLabel("Trace files").setInputFiles(traceFixture("terminal-wrapper-recorded-cause"));
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles(traceFixture("terminal-wrapper-recorded-cause"));
   await expect(page.getByRole("heading", { name: "Trace explorer" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Terminal failure", exact: true })).toBeVisible();
   await expect(page.getByText("Selected as the completion failure.")).toBeVisible();
@@ -39,7 +39,7 @@ test("inspects a completion-linked inability and downloads its retained signal",
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(consoleProcess.origin + "/trace-storage");
-  await page.getByLabel("Trace files").setInputFiles(traceFixture("assigned-planner-inability"));
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles(traceFixture("assigned-planner-inability"));
 
   const panel = page.getByRole("region", { name: "Trace failure details" });
   await expect(panel.getByRole("heading", { name: "Planner inability evidence" })).toBeVisible();
@@ -69,7 +69,7 @@ test("selects nested synthesis inability after root success and inspects the par
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(consoleProcess.origin + "/trace-storage");
-  await page.getByLabel("Trace files").setInputFiles(traceFixture("nested-synthesis-planner-inability"));
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles(traceFixture("nested-synthesis-planner-inability"));
   await expect(page.locator(".trace-explorer-summary")).toContainText("SUCCEEDED");
   await page.getByRole("tab", { name: "Records" }).click();
   await page.getByRole("row", { name: /ERROR_RECORDED/ }).getByRole("button", { name: "View error" }).click();

@@ -17,7 +17,7 @@ test("plan update diff remains usable with keyboard, narrow viewport and forced 
   await page.goto(consoleProcess.pairingUrl);
   await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
   await page.goto(`${consoleProcess.origin}/trace-storage`);
-  await page.getByLabel("Trace files").setInputFiles({ name: "plan-updates.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
+  await page.getByLabel("Trace files", { exact: true }).setInputFiles({ name: "plan-updates.ndjson", mimeType: "application/x-ndjson", buffer: Buffer.from(trace) });
   await expect(page.getByRole("heading", { name: "Trace explorer" })).toBeVisible();
   await page.getByRole("tab", { name: "Records" }).click();
   const toggle = page.getByRole("button", { name: "View diff", exact: true }).first();

@@ -40,6 +40,7 @@ type BrowserSessionContextValue = BrowserSessionState & {
   connectTarget(address: string, key: string): Promise<TargetResponse>;
   supplyTargetCredential(key: string): Promise<TargetResponse>;
   recheckTarget(): Promise<TargetResponse>;
+  revalidate(recoverySignal?: AbortSignal): Promise<void>;
   getSecurity(): SecurityState | undefined;
 };
 
@@ -71,6 +72,7 @@ const BrowserSessionContext = createContext<BrowserSessionContextValue>({
   async connectTarget() { return this.bootstrap.target; },
   async supplyTargetCredential() { return this.bootstrap.target; },
   async recheckTarget() { return this.bootstrap.target; },
+  async revalidate() {},
   getSecurity() { return { tabId: this.bootstrap.tabId, csrfToken: this.bootstrap.csrfToken }; },
 });
 
@@ -89,10 +91,10 @@ export function BrowserSessionProvider({
   const heartbeatRunning = useRef(false);
   const pageActive = useRef(true);
 
-  const load = useCallback(async (secret?: string) => {
+  const load = useCallback(async (secret?: string, recoverySignal?: AbortSignal) => {
     const pairingAttempt = Boolean(secret);
     let pairingRejected = false;
-    dispatch({ type: "loading" });
+    if (!recoverySignal) dispatch({ type: "loading" });
     try {
       if (secret) {
         try {
@@ -102,10 +104,17 @@ export function BrowserSessionProvider({
         }
       }
       secret = undefined;
-      const next = await bootstrap(currentSecurity.current?.tabId);
+      const next = await bootstrap(currentSecurity.current?.tabId, recoverySignal);
+      recoverySignal?.throwIfAborted();
       currentSecurity.current = { tabId: next.tabId, csrfToken: next.csrfToken };
       dispatch({ type: "paired", bootstrap: next });
     } catch (error) {
+      if (recoverySignal) {
+        recoverySignal.throwIfAborted();
+        // A failed recovery request does not establish that the session has ended.
+        if (!(error instanceof BrowserAPIError) ||
+            (error.code !== "SESSION_REQUIRED" && error.code !== "LIMIT_EXCEEDED")) throw error;
+      }
       currentSecurity.current = undefined;
       const message =
         error instanceof BrowserAPIError && error.code === "LIMIT_EXCEEDED"
@@ -176,6 +185,8 @@ export function BrowserSessionProvider({
     return () => window.removeEventListener("pagehide", dispose);
   }, []);
 
+  const revalidate = useCallback((recoverySignal?: AbortSignal) => load(undefined, recoverySignal), [load]);
+
   const value = useMemo<BrowserSessionContextValue>(
     () => ({
       ...state,
@@ -201,9 +212,10 @@ export function BrowserSessionProvider({
         if (!security) throw new BrowserAPIError("SESSION_REQUIRED", "Pairing is required.", 401);
         return recheckTarget(security);
       },
+      revalidate,
       getSecurity: () => currentSecurity.current,
     }),
-    [load, state],
+    [load, revalidate, state],
   );
   return (
     <BrowserSessionContext.Provider value={value}>
