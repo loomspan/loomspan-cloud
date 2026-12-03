@@ -301,6 +301,12 @@ func assertCount(t *testing.T, db *sql.DB, statement string, want int) {
 
 func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger, issuer ...string) (string, func()) {
 	t.Helper()
+	address, stop, _ := serveFixtureWithConfigPath(t, ctx, backend, settings, deps, logger, issuer...)
+	return address, stop
+}
+
+func serveFixtureWithConfigPath(t *testing.T, ctx context.Context, backend *Backend, settings cloudconfig.Postgres, deps StartupDependencies, logger *slog.Logger, issuer ...string) (string, func(), string) {
+	t.Helper()
 	if deps.PublicOrigin == "" {
 		deps.PublicOrigin = "https://cloud.example.test"
 	}
@@ -338,7 +344,7 @@ func serveFixture(t *testing.T, ctx context.Context, backend *Backend, settings 
 		}
 	})
 	t.Cleanup(stop)
-	return "http://" + listener.Addr().String() + ReadinessPath, stop
+	return "http://" + listener.Addr().String() + ReadinessPath, stop, path
 }
 
 // servePostgresGate relays real PostgreSQL traffic once enabled. When a TLS test

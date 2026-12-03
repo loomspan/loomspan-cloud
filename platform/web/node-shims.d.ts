@@ -53,10 +53,13 @@ declare module "node:http" {
     headers: Record<string, string | string[] | undefined>;
     on(event: string, listener: (...args: any[]) => void): IncomingMessage;
   };
-  type ServerResponse = {
+  export type ServerResponse = {
+    readonly destroyed: boolean;
+    on(event: "close", listener: () => void): ServerResponse;
     writeHead(status: number, headers?: Record<string, string>): ServerResponse;
     write(body: string | Uint8Array): boolean;
     end(body?: string | Uint8Array): void;
+    destroy(): void;
   };
   type AddressInfo = { port: number };
   type Server = {

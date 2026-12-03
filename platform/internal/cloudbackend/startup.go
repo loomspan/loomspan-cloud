@@ -31,6 +31,7 @@ type RuntimeState struct {
 	mcpResource   string
 	mcpMetadata   string
 	Reloadable    *cloudconfig.Reloadable
+	reloadChanged chan struct{}
 	DB            *sql.DB
 	Verifier      *cloudauth.Verifier
 	Applications  *ApplicationOperations
@@ -174,7 +175,9 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		controller: loop.controller}
 	state.logger = loop.logger
 	state.publications.workers.Go(recovery.run)
+	state.reloadChanged = make(chan struct{})
 	current.Store(state)
+	published := state
 	for loop.deps.Wait(ctx, configPollInterval) {
 		reloadable, err := cloudconfig.ReadReloadable(loop.path)
 		if err != nil {
@@ -184,7 +187,15 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		loop.logInvalid(reloadable)
 		next := *state
 		next.Reloadable = reloadable
+		next.reloadChanged = published.reloadChanged
+		if next.Reloadable.SubscriptionPermissionCheckInterval() != published.Reloadable.SubscriptionPermissionCheckInterval() {
+			next.reloadChanged = make(chan struct{})
+		}
 		current.Store(&next)
+		if next.reloadChanged != published.reloadChanged {
+			close(published.reloadChanged)
+		}
+		published = &next
 	}
 }
 

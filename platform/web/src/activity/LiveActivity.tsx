@@ -12,7 +12,7 @@ import { ActivityNarrative } from "./ActivityNarrative";
 import { formatDateTime } from "./activityPresentation";
 import { formatDuration } from "../duration";
 
-export function LiveActivity() {
+export function LiveActivity({ applicationScoped = false }: { applicationScoped?: boolean }) {
   const observability = useOptionalObservability();
   const activeExecutions = observability?.activeExecutions;
   const loadActiveExecutions = observability?.loadActiveExecutions;
@@ -31,6 +31,7 @@ export function LiveActivity() {
 
   useEffect(() => {
     if (
+      !applicationScoped &&
       activeExecutions &&
       !activeExecutions.loaded &&
       !activeExecutions.loading &&
@@ -38,18 +39,18 @@ export function LiveActivity() {
     ) {
       void loadActiveExecutions?.();
     }
-  }, [activeExecutions, loadActiveExecutions]);
+  }, [activeExecutions, applicationScoped, loadActiveExecutions]);
 
   useEffect(() => {
     if (
-      activeExecutions?.loaded &&
+      !applicationScoped && activeExecutions?.loaded &&
       activeExecutions.hasMore &&
       activeExecutions.nextCursor &&
       !activeExecutions.loading
     ) {
       void loadActiveExecutions?.(activeExecutions.nextCursor);
     }
-  }, [activeExecutions, loadActiveExecutions]);
+  }, [activeExecutions, applicationScoped, loadActiveExecutions]);
 
   useEffect(() => {
     if (!connected || (activeExecutions?.items.length ?? 0) === 0) return;
@@ -84,7 +85,7 @@ export function LiveActivity() {
           className={`connection-dot ${connected ? "connected" : "disconnected"}`}
           aria-hidden="true"
         />
-        {connected ? "Connected" : connectionFact?.reason ? `Disconnected: ${connectionFact.reason}` : "Disconnected"}
+        {connected ? "Connected" : !applicationScoped && connectionFact?.reason ? `Disconnected: ${connectionFact.reason}` : "Disconnected"}
       </div>
       <p className="observability-note">
         {connectionFact?.at
@@ -126,7 +127,7 @@ export function LiveActivity() {
         coverage.sessionEvictedThroughCursor || coverage.sessionRetainedCursorRange) && (
         <div className="activity-notice" role="status">
           {coverage.globalEvictedThroughCursor && (
-            <div>Global ring evicted through cursor {coverage.globalEvictedThroughCursor}.</div>
+            <div>{applicationScoped ? "Application history" : "Global ring"} evicted through cursor {coverage.globalEvictedThroughCursor}.</div>
           )}
           {coverage.sessionStartCursor && (
             <div>Selected session start cursor {coverage.sessionStartCursor}.</div>
@@ -160,7 +161,16 @@ export function LiveActivity() {
         <p className="empty-state">No activity yet. Events will appear here as they occur.</p>
       )}
 
-      {executions.length > 0 && (
+      {applicationScoped && (
+        <>
+          <div className="view-actions">
+            <button type="button" disabled={loading} onClick={() => void loadRecent()}>Load recent activity</button>
+          </div>
+          <ActivityNarrative activities={activities} gaps={continuity?.gaps} isLive={connected} />
+        </>
+      )}
+
+      {!applicationScoped && executions.length > 0 && (
         <div className="live-execution-feeds" aria-label="Active execution activity feeds">
           {executions.map((execution) => {
             const executionActivities = activityBySession.get(execution.sessionId) ?? [];

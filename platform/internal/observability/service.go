@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/skillidentity"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
@@ -41,7 +42,7 @@ func (service *Service) GetInstance(ctx context.Context, scope target.Scope) (In
 		return InstanceStatus{}, consolecore.NewError(consolecore.CodeConsoleError, "The instance status response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "instance"}))
 	}
 	if err := validateInstanceStatus(status, scope.InstanceID); err != nil {
-		return InstanceStatus{}, invalidUpstreamResponse(scope, "instance", "instance status", err)
+		return InstanceStatus{}, invalidUpstreamResponse(scope.ObservationScopeID(), "instance", "instance status", err)
 	}
 	status.TargetScopeID = string(scope.ID)
 	if domain := scope.RequireCurrent(); domain != nil {
@@ -65,7 +66,7 @@ func (service *Service) ListSkills(ctx context.Context, scope target.Scope, requ
 		return Page[SkillSummary]{}, consolecore.NewError(consolecore.CodeConsoleError, "The skills response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "skills.list"}))
 	}
 	if err := validatePage(page, validateSkillSummary); err != nil {
-		return Page[SkillSummary]{}, invalidUpstreamResponse(scope, "skills.list", "skills", err)
+		return Page[SkillSummary]{}, invalidUpstreamResponse(scope.ObservationScopeID(), "skills.list", "skills", err)
 	}
 	page.TargetScopeID = string(scope.ID)
 	if domain := scope.RequireCurrent(); domain != nil {
@@ -88,7 +89,7 @@ func (service *Service) GetSkill(ctx context.Context, scope target.Scope, regist
 		return SkillDetail{}, consolecore.NewError(consolecore.CodeConsoleError, "The skill detail response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "skills.get"}))
 	}
 	if err := validateSkillDetail(detail, registeredName); err != nil {
-		return SkillDetail{}, invalidUpstreamResponse(scope, "skills.get", "skill detail", err)
+		return SkillDetail{}, invalidUpstreamResponse(scope.ObservationScopeID(), "skills.get", "skill detail", err)
 	}
 	detail.TargetScopeID = string(scope.ID)
 	if domain := scope.RequireCurrent(); domain != nil {
@@ -97,29 +98,36 @@ func (service *Service) GetSkill(ctx context.Context, scope target.Scope, regist
 	return detail, nil
 }
 
-func (service *Service) ListActiveExecutions(ctx context.Context, scope target.Scope, request ListRequest) (ActivePage, *consolecore.Error) {
+type ExecutionObservation interface {
+	ObservationAddress() applicationclient.Address
+	ObservationScopeID() string
+	Upstream(context.Context, string, int64) ([]byte, *consolecore.Error)
+	RequireCurrent() *consolecore.Error
+}
+
+func (service *Service) ListActiveExecutions(ctx context.Context, scope ExecutionObservation, request ListRequest) (ActivePage, *consolecore.Error) {
 	pageSize, domain := clampPageSize(request.PageSize)
 	if domain != nil {
 		return ActivePage{}, domain
 	}
-	endpoint := buildCollectionURL(scope.Target.ActiveExecutionsEndpoint(), request.Cursor, pageSize)
+	endpoint := buildCollectionURL(scope.ObservationAddress().ActiveExecutionsEndpoint(), request.Cursor, pageSize)
 	body, domain := scope.Upstream(ctx, endpoint, collectionMaxBytes)
 	if domain != nil {
 		return ActivePage{}, domain
 	}
 	if err := validateActivePageJSON(body); err != nil {
-		return ActivePage{}, invalidUpstreamResponse(scope, "executions.list", "active executions", err)
+		return ActivePage{}, invalidUpstreamResponse(scope.ObservationScopeID(), "executions.list", "active executions", err)
 	}
 	var page ActivePage
 	if err := json.Unmarshal(body, &page); err != nil {
-		return ActivePage{}, consolecore.NewError(consolecore.CodeConsoleError, "The active executions response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "executions.list"}))
+		return ActivePage{}, consolecore.NewError(consolecore.CodeConsoleError, "The active executions response could not be read.", scope.ObservationScopeID(), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "executions.list"}))
 	}
 	if err := validatePage(page.Page, validateActiveExecution); err != nil {
-		return ActivePage{}, invalidUpstreamResponse(scope, "executions.list", "active executions", err)
+		return ActivePage{}, invalidUpstreamResponse(scope.ObservationScopeID(), "executions.list", "active executions", err)
 	}
-	page.TargetScopeID = string(scope.ID)
+	page.TargetScopeID = scope.ObservationScopeID()
 	for index := range page.Items {
-		page.Items[index].TargetScopeID = string(scope.ID)
+		page.Items[index].TargetScopeID = page.TargetScopeID
 	}
 	if domain := scope.RequireCurrent(); domain != nil {
 		return ActivePage{}, domain
@@ -127,29 +135,29 @@ func (service *Service) ListActiveExecutions(ctx context.Context, scope target.S
 	return page, nil
 }
 
-func (service *Service) GetActiveExecution(ctx context.Context, scope target.Scope, sessionId string) (ActiveExecution, *consolecore.Error) {
+func (service *Service) GetActiveExecution(ctx context.Context, scope ExecutionObservation, sessionId string) (ActiveExecution, *consolecore.Error) {
 	if sessionId == "" {
-		return ActiveExecution{}, consolecore.NewError(consolecore.CodeInvalidArgument, "A session ID is required.", string(scope.ID), consolecore.Details{}, nil)
+		return ActiveExecution{}, consolecore.NewError(consolecore.CodeInvalidArgument, "A session ID is required.", scope.ObservationScopeID(), consolecore.Details{}, nil)
 	}
-	endpoint := scope.Target.ActiveExecutionEndpoint(sessionId)
+	endpoint := scope.ObservationAddress().ActiveExecutionEndpoint(sessionId)
 	body, domain := scope.Upstream(ctx, endpoint, activeExecutionDetailMaxBytes)
 	if domain != nil {
 		return ActiveExecution{}, domain
 	}
 	if err := validateActiveExecutionJSON(body); err != nil {
-		return ActiveExecution{}, invalidUpstreamResponse(scope, "executions.get", "active execution detail", err)
+		return ActiveExecution{}, invalidUpstreamResponse(scope.ObservationScopeID(), "executions.get", "active execution detail", err)
 	}
 	var execution ActiveExecution
 	if err := json.Unmarshal(body, &execution); err != nil {
-		return ActiveExecution{}, consolecore.NewError(consolecore.CodeConsoleError, "The active execution detail response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "executions.get"}))
+		return ActiveExecution{}, consolecore.NewError(consolecore.CodeConsoleError, "The active execution detail response could not be read.", scope.ObservationScopeID(), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "executions.get"}))
 	}
 	if err := validateActiveExecution(execution); err != nil || execution.SessionID != sessionId {
 		if err == nil {
 			err = errors.New("session ID does not match the requested resource")
 		}
-		return ActiveExecution{}, invalidUpstreamResponse(scope, "executions.get", "active execution detail", err)
+		return ActiveExecution{}, invalidUpstreamResponse(scope.ObservationScopeID(), "executions.get", "active execution detail", err)
 	}
-	execution.TargetScopeID = string(scope.ID)
+	execution.TargetScopeID = scope.ObservationScopeID()
 	if domain := scope.RequireCurrent(); domain != nil {
 		return ActiveExecution{}, domain
 	}
@@ -171,7 +179,7 @@ func (service *Service) ListTraces(ctx context.Context, scope target.Scope, requ
 		return Page[Trace]{}, consolecore.NewError(consolecore.CodeConsoleError, "The traces response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "traces.list"}))
 	}
 	if err := validatePage(page, validateTrace); err != nil {
-		return Page[Trace]{}, invalidUpstreamResponse(scope, "traces.list", "traces", err)
+		return Page[Trace]{}, invalidUpstreamResponse(scope.ObservationScopeID(), "traces.list", "traces", err)
 	}
 	page.TargetScopeID = string(scope.ID)
 	for index := range page.Items {
@@ -200,7 +208,7 @@ func (service *Service) GetTrace(ctx context.Context, scope target.Scope, traceI
 		if err == nil {
 			err = errors.New("trace ID does not match the requested resource")
 		}
-		return Trace{}, invalidUpstreamResponse(scope, "traces.get", "trace detail", err)
+		return Trace{}, invalidUpstreamResponse(scope.ObservationScopeID(), "traces.get", "trace detail", err)
 	}
 	trace.TargetScopeID = string(scope.ID)
 	if domain := scope.RequireCurrent(); domain != nil {
@@ -234,11 +242,11 @@ func buildCollectionURL(base, cursor string, pageSize int) string {
 	return base + "?" + params.Encode()
 }
 
-func invalidUpstreamResponse(scope target.Scope, endpoint, resource string, err error) *consolecore.Error {
+func invalidUpstreamResponse(scopeID string, endpoint, resource string, err error) *consolecore.Error {
 	return consolecore.NewError(
 		consolecore.CodeConsoleError,
 		"The "+resource+" response was invalid.",
-		string(scope.ID),
+		scopeID,
 		consolecore.Details{},
 		diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: endpoint}),
 	)

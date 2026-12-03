@@ -230,6 +230,16 @@ func activityOutputSchema() *jsonschema.Schema {
 	return compactEnvelopeSchema(result)
 }
 
+func applicationActivityOutputSchema() *jsonschema.Schema {
+	schema := activityOutputSchema()
+	schema.Properties["result"].Properties["continuity"].Properties["gaps"] = compactArray(compactObject(
+		[]string{"afterCursor", "unavailableAt"},
+		map[string]*jsonschema.Schema{"afterCursor": compactString(), "unavailableAt": compactString(), "resumedAt": compactString()},
+		false,
+	))
+	return schema
+}
+
 func compactExecutionListItemSchema() *jsonschema.Schema {
 	return compactObject([]string{"sessionId", "traceId", "status", "phase", "updatedAt", "activeBranchCount"}, map[string]*jsonschema.Schema{"sessionId": compactString(), "traceId": compactString(), "status": compactString(), "phase": compactString(), "updatedAt": compactString(), "activeBranchCount": compactInteger()}, false)
 }

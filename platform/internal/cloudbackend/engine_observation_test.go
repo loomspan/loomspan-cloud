@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/live"
 )
 
 const (
@@ -22,6 +24,164 @@ const (
 	jvmTwo    = "22222222-2222-4222-8222-222222222222"
 	wireStamp = "2026-11-28T12:00:00Z"
 )
+
+func TestCloudActivityObserverProvenanceAndReconnect(t *testing.T) {
+	backend := New()
+	raw := diagnosticExecutionFixture(t)
+	const root = "/_loomspan/observability/v1"
+	var connects atomic.Int32
+	var baseline atomic.Int64
+	baseline.Store(9)
+	var replacement, removed, moved atomic.Bool
+	held, cancelled := make(chan struct{}), make(chan struct{})
+	type engineFeed struct {
+		after string
+		items chan live.Activity
+	}
+	streams := make(chan engineFeed, 4)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(applicationclient.APIKeyHeader) != stageKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		instance := jvmOne
+		if replacement.Load() {
+			instance = jvmTwo
+		}
+		w.Header().Set(applicationclient.InstanceIDHeader, instance)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case root + "/instance":
+			writeInstance(w, backend.proxy.expectedVersion, instance, "[]")
+		case root + "/active-executions":
+			fmt.Fprintf(w, `{"resumeCursor":%q}`, strconv.FormatInt(baseline.Load(), 10))
+		case root + "/activity":
+			after := r.URL.Query().Get("afterCursor")
+			writeHandshake(w, instance, after)
+			feed := engineFeed{after: after, items: make(chan live.Activity, 16)}
+			streams <- feed
+			for {
+				select {
+				case item, open := <-feed.items:
+					if !open {
+						return
+					}
+					writeDiagnosticEngineEvent(w, item)
+				case <-r.Context().Done():
+					return
+				}
+			}
+		default:
+			session := strings.TrimPrefix(r.URL.Path, root+"/active-executions/")
+			namespace := "u1-sales"
+			switch session {
+			case "session-a1":
+				if moved.Load() {
+					namespace = "u1-support"
+				} else if removed.Load() {
+					w.WriteHeader(404)
+					fmt.Fprint(w, `{"status":404,"code":"NOT_FOUND","message":"Not active."}`)
+					return
+				}
+			case "session-b1":
+				namespace = "u1-support"
+			case "wrong-header":
+				w.Header().Set(applicationclient.InstanceIDHeader, jvmTwo)
+			case "held":
+				close(held)
+				<-r.Context().Done()
+				close(cancelled)
+				return
+			default:
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"status":404,"code":"NOT_FOUND","message":"Not active."}`)
+				return
+			}
+			w.Write(diagnosticFixtureRow(raw, namespace, session, "trace-"+session))
+		}
+	}))
+	t.Cleanup(peer.Close)
+	source := controlledStagePodSource()
+	observeWithPeer(t, backend, source.run, peer.URL, &connects)
+	source.update(t, true)
+	nextStream := func(expected string) engineFeed {
+		t.Helper()
+		select {
+		case feed := <-streams:
+			if feed.after != expected {
+				t.Fatalf("upstream request used position %s, want %s", feed.after, expected)
+			}
+			return feed
+		case <-time.After(5 * time.Second):
+			t.Fatal("engine stream did not open")
+			return engineFeed{}
+		}
+	}
+	diagnostics := &backend.proxy.observer.diagnostics
+	a := diagnostics.window("u1-sales", time.Now())
+	b := diagnostics.window("u1-support", time.Now())
+	recent := func(window *live.Window) live.RecentResponse {
+		items, domain := window.Recent(live.RecentRequest{})
+		if domain != nil {
+			t.Fatal(domain)
+		}
+		return items
+	}
+	first := nextStream("9")
+	item := diagnosticTestActivity(jvmOne, "10", "session-a1")
+	item.Details = json.RawMessage(`{"executingNamespace":"u1-support"}`)
+	first.items <- item
+	first.items <- diagnosticTestActivity(jvmOne, "11", "session-b1")
+	first.items <- item
+	first.items <- diagnosticTestActivity(jvmOne, "12", "unknown")
+	first.items <- diagnosticTestActivity(jvmOne, "13", "wrong-header")
+	spoofed := diagnosticTestActivity(jvmOne, "14", "session-a1")
+	spoofed.TraceID = "some-other-trace"
+	first.items <- spoofed
+	eventually(t, "current attempt admits both verified roots", func() bool {
+		return len(recent(a).Items) == 1 && len(recent(b).Items) == 1
+	})
+	removed.Store(true)
+	terminal := diagnosticTestActivity(jvmOne, "15", "session-a1")
+	terminal.Kind = live.KindTraceCompleted
+	first.items <- terminal
+	eventually(t, "verified root survives active registry removal", func() bool {
+		return len(recent(a).Items) == 2
+	})
+	before := recent(a)
+	if before.Items[0].Cursor == "10" || before.Items[0].InstanceID == jvmOne ||
+		string(before.Items[0].Details) != string(item.Details) || before.Items[1].Kind != live.KindTraceCompleted {
+		t.Fatal("scope projection leaked the engine position or changed activity contents")
+	}
+	first.items <- diagnosticTestActivity(jvmOne, "16", "held")
+	awaitSignal(t, held)
+	baseline.Store(90)
+	moved.Store(true)
+	close(first.items)
+	awaitSignal(t, cancelled)
+	second := nextStream("90")
+	second.items <- diagnosticTestActivity(jvmOne, "91", "session-a1")
+	eventually(t, "new attempt establishes ownership independently", func() bool {
+		return len(recent(b).Items) == 2
+	})
+	after := recent(a)
+	if len(after.Items) != 2 || before.ResumeCursor != after.ResumeCursor || len(after.Continuity.Gaps) != 1 ||
+		after.Continuity.Gaps[0].AfterCursor != before.ResumeCursor || after.Continuity.Gaps[0].ResumedAt == nil ||
+		recent(b).Items[1].SessionID != "session-a1" {
+		t.Fatal("reconnect changed a foreign window or failed to retain the scoped gap")
+	}
+	source.update(t, false)
+	eventually(t, "old observation retired", func() bool { return !a.Connection().Connected })
+	replacement.Store(true)
+	baseline.Store(100)
+	source.update(t, true)
+	third := nextStream("100")
+	third.items <- diagnosticTestActivity(jvmTwo, "101", "session-b1")
+	eventually(t, "replacement delivers from its current point", func() bool { return len(recent(b).Items) == 3 })
+	if got := recent(a); len(got.Items) != 2 || len(got.Continuity.Gaps) != 2 || got.ResumeCursor != before.ResumeCursor {
+		t.Fatal("engine replacement exposed a global cursor or reset app history")
+	}
+}
 
 func TestEngineDispatchPausesDuringWatchLoss(t *testing.T) {
 	listAgain := make(chan struct{})

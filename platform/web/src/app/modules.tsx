@@ -16,6 +16,7 @@ import { CloudApplicationWorkspace } from "../cloud/CloudApplicationWorkspace";
 import { InvocationDocumentationPage } from "../cloud/InvocationDocumentationPage";
 import { ApplicationManagementPage } from "../cloud/ApplicationManagementPage";
 import { ApplicationHistoryPage } from "../cloud/ApplicationHistoryPage";
+import { CloudActiveExecutionDetail, CloudActiveExecutions, CloudLiveDiagnosticsRoute } from "../cloud/CloudLiveDiagnosticsRoute";
 
 type NavigationItem = {
   to: string;
@@ -133,6 +134,14 @@ export const cloudModules: readonly ConsoleModule[] = [
           { path: ":applicationId/documentation", element: <InvocationDocumentationPage /> },
           { path: ":applicationId/management", element: <ApplicationManagementPage /> },
           { path: ":applicationId/history", element: <ApplicationHistoryPage /> },
+          {
+            path: ":applicationId/active-executions",
+            element: <CloudLiveDiagnosticsRoute />,
+            children: [
+              { index: true, element: <CloudActiveExecutions /> },
+              { path: ":sessionId", element: <CloudActiveExecutionDetail /> },
+            ],
+          },
           { path: ":applicationId/trace-storage", element: <CloudSavedUploadsRoute /> },
           { path: ":applicationId/trace-storage/:uploadId", element: <CloudSavedUploadsRoute /> },
         ],

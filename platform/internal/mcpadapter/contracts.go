@@ -182,11 +182,12 @@ type cursorRangeDTO struct {
 }
 
 type continuityDTO struct {
-	IntervalID  string          `json:"intervalId"`
-	FirstCursor string          `json:"firstCursor,omitempty"`
-	LastCursor  string          `json:"lastCursor,omitempty"`
-	ObservedAt  time.Time       `json:"observedAt,omitempty"`
-	Reset       *live.ResetFact `json:"reset,omitempty"`
+	IntervalID  string             `json:"intervalId"`
+	FirstCursor string             `json:"firstCursor,omitempty"`
+	LastCursor  string             `json:"lastCursor,omitempty"`
+	ObservedAt  time.Time          `json:"observedAt,omitempty"`
+	Reset       *live.ResetFact    `json:"reset,omitempty"`
+	Gaps        []live.UpstreamGap `json:"gaps,omitempty"`
 }
 
 type coverageDTO struct {

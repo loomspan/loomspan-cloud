@@ -58,21 +58,37 @@ func handleGetExecutionActivity(ctx context.Context, options ServerOptions, inpu
 		}
 		return checkedDomainFailure[activityResult](ctx, options, domain)
 	}
+	result, domain := projectActivity(recent, string(scope.ID), input.SessionID)
+	if domain != nil {
+		return checkedDomainFailure[activityResult](ctx, options, domain)
+	}
+	if domain := publicationDomain(options, scope); domain != nil {
+		return checkedDomainFailure[activityResult](ctx, options, domain)
+	}
+	if err := authenticationGenerationError(ctx, options); err != nil {
+		return nil, toolEnvelope[activityResult]{}, err
+	}
+	return successResult(result, activityText(result))
+}
+
+func projectActivity(recent live.RecentResponse, scopeID, sessionID string) (activityResult, *consolecore.Error) {
 	items := make([]activityDTO, 0, len(recent.Items))
 	admission := newActivityPageAdmission()
+	continuity := mapContinuity(recent.Continuity)
+	if continuity != nil && len(continuity.Gaps) > 0 {
+		admission.admit(continuity.Gaps, upstreamGapsText(continuity.Gaps))
+	}
 	budgetLimited := false
 	for _, item := range recent.Items {
 		mapped, err := mapActivity(item)
 		if err != nil {
-			domain = consolecore.NewError(consolecore.CodeConsoleError, "The recent activity response could not be read.", string(scope.ID), consolecore.Details{}, err)
-			return checkedDomainFailure[activityResult](ctx, options, domain)
+			return activityResult{}, consolecore.NewError(consolecore.CodeConsoleError, "The recent activity response could not be read.", scopeID, consolecore.Details{}, err)
 		}
 		if !admission.admit(mapped, activityItemText(mapped, len(items))) {
 			if len(items) == 0 {
-				domain = consolecore.NewError(consolecore.CodeLimitExceeded,
-					"One recent activity item exceeds the safe response budget.", string(scope.ID),
+				return activityResult{}, consolecore.NewError(consolecore.CodeLimitExceeded,
+					"One recent activity item exceeds the safe response budget.", scopeID,
 					consolecore.Details{LimitName: "responseBytes", LimitValue: defaultTraceResultBudget}, nil)
-				return checkedDomainFailure[activityResult](ctx, options, domain)
 			}
 			budgetLimited = true
 			break
@@ -84,28 +100,24 @@ func handleGetExecutionActivity(ctx context.Context, options ServerOptions, inpu
 	if len(items) > 0 {
 		returnedRange = &cursorRangeDTO{FirstCursor: items[0].Cursor, LastCursor: items[len(items)-1].Cursor}
 		resumeCursor = items[len(items)-1].Cursor
+	} else if recent.ResumeCursor != "" {
+		resumeCursor = recent.ResumeCursor
 	} else if recent.Continuity != nil {
 		resumeCursor = recent.Continuity.LastCursor
 	}
 	continuation := ""
 	if resumeCursor != "" {
-		continuation, domain = encodeContinuationDomain(continuationActivity, string(scope.ID), resumeCursor, input.SessionID)
+		var domain *consolecore.Error
+		continuation, domain = encodeContinuationDomain(continuationActivity, scopeID, resumeCursor, sessionID)
 		if domain != nil {
-			return checkedDomainFailure[activityResult](ctx, options, domain)
+			return activityResult{}, domain
 		}
 	}
-	result := activityResult{
+	return activityResult{
 		ObservedAt: recent.ObservedAt.UTC(),
 		Items:      items, ReturnedCursorRange: returnedRange, HasMore: recent.HasMore || budgetLimited,
-		Continuation: continuation, Continuity: mapContinuity(recent.Continuity), Coverage: mapCoverage(recent.Coverage),
-	}
-	if domain := publicationDomain(options, scope); domain != nil {
-		return checkedDomainFailure[activityResult](ctx, options, domain)
-	}
-	if err := authenticationGenerationError(ctx, options); err != nil {
-		return nil, toolEnvelope[activityResult]{}, err
-	}
-	return successResult(result, activityText(result))
+		Continuation: continuation, Continuity: continuity, Coverage: mapCoverage(recent.Coverage),
+	}, nil
 }
 
 func activityText(result activityResult) string {
@@ -156,10 +168,34 @@ func activityText(result activityResult) string {
 	writer.integer("count", int64(len(result.Items)))
 	writer.boolean("hasMore", result.HasMore)
 	writer.continuation(result.Continuation)
+	if result.Continuity != nil {
+		writer.lines = append(writer.lines, upstreamGapLines(result.Continuity.Gaps)...)
+	}
 	for index, item := range result.Items {
 		writer.lines = append(writer.lines, activityItemLines(item, index)...)
 	}
 	return writer.String()
+}
+
+func upstreamGapsText(gaps []live.UpstreamGap) string {
+	lines := upstreamGapLines(gaps)
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func upstreamGapLines(gaps []live.UpstreamGap) []string {
+	var writer lineWriter
+	for index, gap := range gaps {
+		prefix := fmt.Sprintf("continuity.gaps[%d].", index)
+		writer.quoted(prefix+"afterCursor", gap.AfterCursor)
+		writer.time(prefix+"unavailableAt", gap.UnavailableAt)
+		if gap.ResumedAt != nil {
+			writer.time(prefix+"resumedAt", *gap.ResumedAt)
+		}
+	}
+	return writer.lines
 }
 
 func activityItemText(item activityDTO, index int) string {
@@ -213,5 +249,5 @@ func mapContinuity(value *live.Continuity) *continuityDTO {
 	if value == nil {
 		return nil
 	}
-	return &continuityDTO{IntervalID: value.IntervalID, FirstCursor: value.FirstCursor, LastCursor: value.LastCursor, ObservedAt: value.ObservedAt, Reset: value.Reset}
+	return &continuityDTO{IntervalID: value.IntervalID, FirstCursor: value.FirstCursor, LastCursor: value.LastCursor, ObservedAt: value.ObservedAt, Reset: value.Reset, Gaps: value.Gaps}
 }

@@ -21,6 +21,7 @@ export type ActivityStreamOptions = {
   body: object;
   tabId: string;
   csrfToken?: string;
+  request?: (path: string, init: RequestInit) => Promise<Response>;
 };
 
 const maxLineLength = 16 * 1024;
@@ -187,7 +188,7 @@ export function openActivityStream(
     headers["X-loomspan-Console-CSRF"] = options.csrfToken;
   }
 
-  fetch(options.url, {
+  (options.request ?? fetch)(options.url, {
     method: "POST",
     credentials: "same-origin",
     headers,
@@ -210,6 +211,7 @@ export function openActivityStream(
             try {
               const finalFrames = decoder.flush();
               for (const frame of finalFrames) {
+                if (cancelled) return;
                 dispatchFrame(frame, callbacks);
               }
             } catch (error) {
@@ -222,6 +224,7 @@ export function openActivityStream(
           try {
             const frames = decoder.feed(value);
             for (const frame of frames) {
+              if (cancelled) return;
               dispatchFrame(frame, callbacks);
             }
           } catch (error) {

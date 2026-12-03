@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/diagnostics"
@@ -66,19 +67,9 @@ func handleListExecutions(ctx context.Context, options ServerOptions, input list
 	if domain != nil {
 		return checkedDomainFailure[executionListResult](ctx, options, domain)
 	}
-	items := make([]executionListItemDTO, 0, len(page.Items))
-	for _, item := range page.Items {
-		items = append(items, mapExecutionListItem(item))
-	}
-	continuation := ""
-	if page.HasMore && page.NextCursor != nil {
-		continuation, domain = encodeContinuationDomain(continuationExecutions, string(scope.ID), *page.NextCursor, "")
-		if domain != nil {
-			return checkedDomainFailure[executionListResult](ctx, options, domain)
-		}
-	}
-	result := executionListResult{
-		ObservedAt: page.ObservedAt.UTC(), Items: items, HasMore: page.HasMore, Continuation: continuation,
+	result, domain := projectExecutionList(page, string(scope.ID))
+	if domain != nil {
+		return checkedDomainFailure[executionListResult](ctx, options, domain)
 	}
 	if domain := publicationDomain(options, scope); domain != nil {
 		return checkedDomainFailure[executionListResult](ctx, options, domain)
@@ -87,6 +78,22 @@ func handleListExecutions(ctx context.Context, options ServerOptions, input list
 		return nil, toolEnvelope[executionListResult]{}, err
 	}
 	return successResult(result, executionListText(result))
+}
+
+func projectExecutionList(page observability.ActivePage, scopeID string) (executionListResult, *consolecore.Error) {
+	items := make([]executionListItemDTO, 0, len(page.Items))
+	for _, item := range page.Items {
+		items = append(items, mapExecutionListItem(item))
+	}
+	result := executionListResult{ObservedAt: page.ObservedAt.UTC(), Items: items, HasMore: page.HasMore}
+	if page.HasMore && page.NextCursor != nil {
+		var domain *consolecore.Error
+		result.Continuation, domain = encodeContinuationDomain(continuationExecutions, scopeID, *page.NextCursor, "")
+		if domain != nil {
+			return executionListResult{}, domain
+		}
+	}
+	return result, nil
 }
 
 func handleGetExecution(ctx context.Context, options ServerOptions, input getExecutionInput) (*mcp.CallToolResult, toolEnvelope[executionDetailResult], error) {
@@ -102,14 +109,8 @@ func handleGetExecution(ctx context.Context, options ServerOptions, input getExe
 	if domain != nil {
 		return checkedDomainFailure[executionDetailResult](ctx, options, domain)
 	}
-	result := executionDetailResult{
-		ObservedAt: options.Now().UTC(), Execution: mapExecutionDetail(execution),
-	}
-	fallback := executionDetailText(result)
-	if !fitsOrdinaryResponse(result, fallback) {
-		domain := consolecore.NewError(consolecore.CodeLimitExceeded,
-			"The active execution detail exceeds the safe response budget.", string(scope.ID),
-			consolecore.Details{LimitName: "responseBytes", LimitValue: defaultTraceResultBudget}, nil)
+	result, fallback, domain := projectExecutionDetail(execution, options.Now(), string(scope.ID))
+	if domain != nil {
 		return checkedDomainFailure[executionDetailResult](ctx, options, domain)
 	}
 	if domain := publicationDomain(options, scope); domain != nil {
@@ -119,6 +120,17 @@ func handleGetExecution(ctx context.Context, options ServerOptions, input getExe
 		return nil, toolEnvelope[executionDetailResult]{}, err
 	}
 	return successResult(result, fallback)
+}
+
+func projectExecutionDetail(execution observability.ActiveExecution, now time.Time, scopeID string) (executionDetailResult, string, *consolecore.Error) {
+	result := executionDetailResult{ObservedAt: now.UTC(), Execution: mapExecutionDetail(execution)}
+	fallback := executionDetailText(result)
+	if !fitsOrdinaryResponse(result, fallback) {
+		return executionDetailResult{}, "", consolecore.NewError(consolecore.CodeLimitExceeded,
+			"The active execution detail exceeds the safe response budget.", scopeID,
+			consolecore.Details{LimitName: "responseBytes", LimitValue: defaultTraceResultBudget}, nil)
+	}
+	return result, fallback, nil
 }
 
 func executionListText(result executionListResult) string {

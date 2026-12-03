@@ -202,7 +202,10 @@ export function CloudSessionProvider({ profile, client, children }: {
     }
     const headers = new Headers(init?.headers);
     headers.set("Authorization", `Bearer ${state.identity.accessToken}`);
-    const response = await fetch(path, { ...init, headers, cache: "no-store", redirect: "error" });
+    const signal = init?.signal
+      ? AbortSignal.any([init.signal, state.identity.sessionSignal])
+      : state.identity.sessionSignal;
+    const response = await fetch(path, { ...init, headers, signal, cache: "no-store", redirect: "error" });
     if (response.status === 401) void restore();
     return response;
   }

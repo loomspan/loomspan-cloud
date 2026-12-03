@@ -14,12 +14,13 @@ import (
 // Backend owns the in-process Full Cloud components. The caller owns serving
 // its handler and the process lifetime.
 type Backend struct {
-	api       *cloudAPI
-	proxy     *consoleProxy
-	placement *placementController
-	router    *invocationRouter
-	runtime   atomic.Pointer[RuntimeState]
-	browser   http.Handler
+	api              *cloudAPI
+	proxy            *consoleProxy
+	placement        *placementController
+	router           *invocationRouter
+	runtime          atomic.Pointer[RuntimeState]
+	browser          http.Handler
+	diagnosticRelays diagnosticRelayAdmissions
 }
 
 func New() *Backend {
@@ -37,6 +38,10 @@ func New() *Backend {
 	backend.api.routes.HandleFunc("GET "+applicationDocumentationPath, backend.readInvocationDocumentation)
 	backend.api.routes.HandleFunc("POST "+savedUploadsPath, backend.importSavedUpload)
 	backend.api.routes.HandleFunc("GET "+savedUploadsPath, backend.listSavedUploads)
+	backend.api.routes.HandleFunc("GET "+diagnosticExecutionsPath, backend.listDiagnosticExecutions)
+	backend.api.routes.HandleFunc("GET "+diagnosticExecutionPath, backend.getDiagnosticExecution)
+	backend.api.routes.HandleFunc("GET "+diagnosticActivityPath, backend.getDiagnosticActivity)
+	backend.api.routes.HandleFunc("POST "+diagnosticStreamPath, backend.streamDiagnosticActivity)
 	backend.api.routes.HandleFunc("GET "+savedUploadItemPath, backend.inspectSavedUpload)
 	backend.api.routes.HandleFunc("GET "+savedUploadRawPath, backend.downloadSavedUpload)
 	backend.api.routes.HandleFunc("DELETE "+savedUploadItemPath, backend.deleteSavedUpload)

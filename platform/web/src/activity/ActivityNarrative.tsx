@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type WheelEvent } from "react";
-import type { Activity } from "../api/contracts";
+import { Fragment, useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type WheelEvent } from "react";
+import type { Activity, UpstreamGap } from "../api/contracts";
 import { presentActivity, formatTimestamp, formatDelta } from "./activityPresentation";
 
 type ActivityNarrativeProps = {
@@ -8,13 +8,17 @@ type ActivityNarrativeProps = {
   alwaysFollow?: boolean;
   ariaLabel?: string;
   compact?: boolean;
+  gaps?: UpstreamGap[];
 };
+
+const emptyGaps: UpstreamGap[] = [];
 
 export function ActivityNarrative({
   activities,
   alwaysFollow = false,
   ariaLabel = "Activity narrative",
   compact = false,
+  gaps = emptyGaps,
 }: ActivityNarrativeProps) {
   const [following, setFollowing] = useState(true);
   const listRef = useRef<HTMLOListElement>(null);
@@ -35,7 +39,7 @@ export function ActivityNarrative({
     if (alwaysFollow || following) {
       scrollToBottom();
     }
-  }, [activities, alwaysFollow, following, scrollToBottom]);
+  }, [activities, gaps, alwaysFollow, following, scrollToBottom]);
 
   const handleScroll = useCallback(() => {
     if (!alwaysFollow && pointerScrollingRef.current && !isAtBottom() && following) {
@@ -61,6 +65,14 @@ export function ActivityNarrative({
       return !prev;
     });
   }, [scrollToBottom]);
+
+  let nextGap = 0;
+  function renderGap(gap: UpstreamGap) {
+    return <li key={gap.unavailableAt} className="continuity-reset-notice" aria-label="Gap in live events">
+      <p>Live events temporarily unavailable.</p>
+      {gap.resumedAt && <p>Live events resumed.</p>}
+    </li>;
+  }
 
   return (
     <div className={`activity-narrative${compact ? " compact" : ""}`}>
@@ -95,16 +107,21 @@ export function ActivityNarrative({
         aria-live="polite"
         aria-relevant="additions"
       >
-        {activities.length === 0 && (
+        {activities.length === 0 && gaps.length === 0 && (
           <li className="activity-narrative-empty">No activity yet.</li>
         )}
         {activities.map((activity, index) => {
           const p = presentActivity(activity);
           const previous = index === 0 ? null : activities[index - 1];
           const delta = previous ? formatDelta(previous.timestamp, activity.timestamp) : null;
+          const precedingGaps: UpstreamGap[] = [];
+          while (nextGap < gaps.length && cursorBefore(gaps[nextGap].afterCursor, activity.cursor)) {
+            precedingGaps.push(gaps[nextGap++]);
+          }
           return (
+            <Fragment key={activity.cursor}>
+            {precedingGaps.map(renderGap)}
             <li
-              key={activity.cursor}
               className={`activity-narrative-item ${p.severity}${p.isTerminal ? " terminal" : ""}${p.isFrameBoundary ? " frame-boundary" : ""}`}
               aria-label={`${p.severity === "normal" ? "Normal" : p.severity === "warning" ? "Warning" : "Error"} activity: ${p.label}`}
             >
@@ -148,9 +165,15 @@ export function ActivityNarrative({
                 </span>
               )}
             </li>
+            </Fragment>
           );
         })}
+        {gaps.slice(nextGap).map(renderGap)}
       </ol>
     </div>
   );
+}
+
+function cursorBefore(left: string, right: string) {
+  return left.length === right.length ? left < right : left.length < right.length;
 }

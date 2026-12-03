@@ -38,13 +38,18 @@ func (router *Router) withSessionSSE(response http.ResponseWriter, request *http
 }
 
 func writeSSEEvent(response http.ResponseWriter, event string, data any) {
+	_ = WriteSSEEvent(response, event, data)
+}
+
+func WriteSSEEvent(response http.ResponseWriter, event string, data any) error {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		reportResponse(response, err, "response_encode")
-		return
+		return err
 	}
 	frame := "event: " + event + "\ndata: " + string(encoded) + "\n\n"
-	_, _ = response.Write([]byte(frame))
+	_, err = response.Write([]byte(frame))
+	return err
 }
 
 func (router *Router) activityStream(response http.ResponseWriter, request *http.Request, sessionID string) {
@@ -154,18 +159,7 @@ func (router *Router) activityStream(response http.ResponseWriter, request *http
 				return
 			}
 			acknowledge(activity)
-			encoded, encodeErr := json.Marshal(activity)
-			if encodeErr != nil {
-				reportResponse(response, encodeErr, "response_encode")
-				return
-			}
-			if _, err := response.Write([]byte("event: loomspan.activity\ndata: ")); err != nil {
-				return
-			}
-			if _, err := response.Write(encoded); err != nil {
-				return
-			}
-			if _, err := response.Write([]byte("\n\n")); err != nil {
+			if err := WriteSSEEvent(response, "loomspan.activity", activity); err != nil {
 				return
 			}
 			flusher.Flush()

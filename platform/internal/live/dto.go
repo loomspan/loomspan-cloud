@@ -191,19 +191,27 @@ type ResetFact struct {
 }
 
 type Continuity struct {
-	IntervalID    string     `json:"intervalId"`
-	TargetScopeID string     `json:"targetScopeId"`
-	InstanceID    string     `json:"instanceId"`
-	FirstCursor   string     `json:"firstCursor,omitempty"`
-	LastCursor    string     `json:"lastCursor,omitempty"`
-	ObservedAt    time.Time  `json:"observedAt,omitempty"`
-	Reset         *ResetFact `json:"reset,omitempty"`
+	IntervalID    string        `json:"intervalId"`
+	TargetScopeID string        `json:"targetScopeId"`
+	InstanceID    string        `json:"instanceId"`
+	FirstCursor   string        `json:"firstCursor,omitempty"`
+	LastCursor    string        `json:"lastCursor,omitempty"`
+	ObservedAt    time.Time     `json:"observedAt,omitempty"`
+	Reset         *ResetFact    `json:"reset,omitempty"`
+	Gaps          []UpstreamGap `json:"gaps,omitempty"`
+}
+
+type UpstreamGap struct {
+	AfterCursor   string     `json:"afterCursor"`
+	UnavailableAt time.Time  `json:"unavailableAt"`
+	ResumedAt     *time.Time `json:"resumedAt,omitempty"`
 }
 
 type ConnectionFact struct {
-	Connected bool      `json:"connected"`
-	Reason    string    `json:"reason,omitempty"`
-	At        time.Time `json:"at,omitempty"`
+	Connected bool         `json:"connected"`
+	Reason    string       `json:"reason,omitempty"`
+	At        time.Time    `json:"at,omitempty"`
+	Gap       *UpstreamGap `json:"gap,omitempty"`
 }
 
 type RecentRequest struct {
@@ -225,10 +233,11 @@ type Coverage struct {
 }
 
 type RecentResponse struct {
-	ObservedAt time.Time   `json:"observedAt"`
-	Items      []Activity  `json:"items"`
-	HasMore    bool        `json:"hasMore"`
-	NextCursor string      `json:"nextCursor"`
-	Continuity *Continuity `json:"continuity,omitempty"`
-	Coverage   Coverage    `json:"coverage"`
+	ObservedAt   time.Time   `json:"observedAt"`
+	Items        []Activity  `json:"items"`
+	HasMore      bool        `json:"hasMore"`
+	NextCursor   string      `json:"nextCursor"`
+	Continuity   *Continuity `json:"continuity,omitempty"`
+	Coverage     Coverage    `json:"coverage"`
+	ResumeCursor string      `json:"resumeCursor,omitempty"`
 }

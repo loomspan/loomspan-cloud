@@ -1,5 +1,6 @@
 import {
   createContext,
+  type Dispatch,
   type ReactNode,
   useCallback,
   useContext,
@@ -27,6 +28,7 @@ import { useTarget } from "../target/TargetProvider";
 import {
   initialObservabilityState,
   observabilityReducer,
+  type ObservabilityAction,
   type ObservabilityState,
 } from "./reducer";
 import {
@@ -34,10 +36,12 @@ import {
   requireCurrentTargetScope,
 } from "./scope";
 
+type ActiveRefresh = "background" | "recovery";
+
 type ObservabilityContextValue = ObservabilityState & {
   loadInstance(): Promise<void>;
   loadSkills(cursor?: string): Promise<void>;
-  loadActiveExecutions(cursor?: string): Promise<void>;
+  loadActiveExecutions(cursor?: string, refresh?: ActiveRefresh): Promise<void>;
   loadTraces(cursor?: string): Promise<void>;
 };
 
@@ -129,16 +133,7 @@ export function ObservabilityProvider({ children }: { children: ReactNode }) {
       }
       await requireCurrentScope(page.targetScopeId);
       if (gen !== generationRef.current || requestID !== activeRequestRef.current) return;
-      dispatch({
-        type: "active-success",
-        targetScopeId: page.targetScopeId,
-        items: page.items as ActiveExecution[],
-        hasMore: page.hasMore,
-        nextCursor: page.nextCursor,
-        resumeCursor: page.resumeCursor,
-        observedAt: page.observedAt,
-        append,
-      });
+      publishActivePage(dispatch, page, append);
     } catch (error) {
       const recovered = await recoverObservabilityError(error, refresh);
       if (gen !== generationRef.current || requestID !== activeRequestRef.current) return;
@@ -202,6 +197,73 @@ export function useObservability() {
 
 export function useOptionalObservability() {
   return useContext(ObservabilityContext);
+}
+
+const noLoad = async () => {};
+
+export function ScopedActiveExecutionsProvider({ children, read, onError }: {
+  children: ReactNode;
+  read(cursor: string | undefined, signal: AbortSignal): Promise<ActivePage>;
+  onError(error: unknown): BrowserAPIError;
+}) {
+  const [state, dispatch] = useReducer(observabilityReducer, initialObservabilityState);
+  const pending = useRef<AbortController | null>(null);
+  const refreshQueued = useRef<ActiveRefresh | null>(null);
+  const viewingLaterPages = useRef(false);
+  useEffect(() => () => pending.current?.abort(), []);
+  const loadActiveExecutions = useCallback(async function load(cursor?: string, refresh?: ActiveRefresh) {
+    if (refresh === "background" && viewingLaterPages.current) return;
+    if (refresh && pending.current != null) {
+      if (refreshQueued.current !== "recovery") refreshQueued.current = refresh;
+      return;
+    }
+    viewingLaterPages.current = cursor != null;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    if (refresh !== "background") dispatch({ type: "active-loading" });
+    try {
+      let append = cursor != null;
+      let page: ActivePage;
+      try {
+        page = await read(cursor, signal);
+      } catch (error) {
+        if (signal.aborted || !cursor || !isExpiredCursor(error)) throw error;
+        page = await read(undefined, signal);
+        append = false;
+        viewingLaterPages.current = false;
+      }
+      if (!signal.aborted) publishActivePage(dispatch, page, append);
+    } catch (error) {
+      if (!signal.aborted) dispatch({ type: "active-error", error: onError(error) });
+    } finally {
+      if (!signal.aborted) {
+        pending.current = null;
+        if (refreshQueued.current) {
+          const queued = refreshQueued.current;
+          refreshQueued.current = null;
+          void load(undefined, queued);
+        }
+      }
+    }
+  }, [onError, read]);
+  return <ObservabilityContext.Provider value={{
+    ...state, loadActiveExecutions, loadInstance: noLoad, loadSkills: noLoad, loadTraces: noLoad,
+  }}>{children}</ObservabilityContext.Provider>;
+}
+
+function publishActivePage(dispatch: Dispatch<ObservabilityAction>, page: ActivePage, append: boolean) {
+  dispatch({
+    type: "active-success",
+    targetScopeId: page.targetScopeId,
+    items: page.items as ActiveExecution[],
+    hasMore: page.hasMore,
+    nextCursor: page.nextCursor,
+    resumeCursor: page.resumeCursor,
+    observedAt: page.observedAt,
+    append,
+  });
 }
 
 function isExpiredCursor(error: unknown) {

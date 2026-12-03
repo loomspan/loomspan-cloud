@@ -116,6 +116,8 @@ func New(address Address, policy NetworkPolicy, expectedVersion string) (*Client
 	}, nil
 }
 
+func (client *Client) Address() Address { return client.address }
+
 func (client *Client) Close() {
 	client.transport.CloseIdleConnections()
 	if client.publicationHTTP != nil {

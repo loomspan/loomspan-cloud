@@ -5,7 +5,7 @@ import type { ActiveExecution } from "../api/contracts";
 import { scopeBoundPath } from "./scope";
 import { useOptionalActivity } from "../activity/ActivityProvider";
 
-export function ActiveExecutions() {
+export function ActiveExecutions({ executionPath }: { executionPath?: (sessionId: string) => string }) {
   const { activeExecutions, loadActiveExecutions } = useObservability();
   const heading = useRef<HTMLHeadingElement>(null);
   const recentCompletions = useOptionalActivity()?.recentCompletions ?? [];
@@ -67,7 +67,7 @@ export function ActiveExecutions() {
               return (
                 <tr key={e.sessionId}>
                   <td className="identifier-cell">
-                    <Link to={scopeBoundPath(`/active-executions/${encodeURIComponent(e.sessionId)}`, activeExecutions.targetScopeId)}>{e.sessionId}</Link>
+                    <Link to={executionPath?.(e.sessionId) ?? scopeBoundPath(`/active-executions/${encodeURIComponent(e.sessionId)}`, activeExecutions.targetScopeId)}>{e.sessionId}</Link>
                   </td>
                   <td className="identifier-cell">{e.entrySkill}</td>
                   <td><span className="status-chip">{e.status}</span></td>

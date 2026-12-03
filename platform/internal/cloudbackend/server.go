@@ -90,6 +90,7 @@ func (backend *Backend) servingHandler() http.Handler {
 				"POST " + promotionApplicationPath,
 				"POST " + savedUploadsPath, "GET " + savedUploadsPath, "GET " + savedUploadItemPath,
 				"GET " + savedUploadRawPath, "DELETE " + savedUploadItemPath, "POST " + savedUploadAnalysisPath,
+				"GET " + diagnosticExecutionsPath, "GET " + diagnosticExecutionPath, "GET " + diagnosticActivityPath, "POST " + diagnosticStreamPath,
 				"GET " + createApplicationPath, "GET " + applicationMembersPath, "PUT " + applicationMembersPath, "DELETE " + applicationMembersPath,
 				"GET " + applicationSkillRolesPath, "PUT " + applicationSkillRolesPath, "DELETE " + applicationSkillRolesPath,
 				"GET " + applicationSkillRoleGrantsPath, "PUT " + applicationSkillRoleGrantsPath, "DELETE " + applicationSkillRoleGrantsPath,

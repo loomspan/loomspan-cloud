@@ -461,12 +461,20 @@ export type Continuity = {
   lastCursor?: string;
   observedAt?: string;
   reset?: ResetFact;
+  gaps?: UpstreamGap[];
+};
+
+export type UpstreamGap = {
+  afterCursor: string;
+  unavailableAt: string;
+  resumedAt?: string;
 };
 
 export type ConnectionFact = {
   connected: boolean;
   reason?: string;
   at?: string;
+  gap?: UpstreamGap;
 };
 
 export type Activity = {
@@ -508,4 +516,5 @@ export type RecentActivityResponse = {
   nextCursor: string;
   continuity?: Continuity;
   coverage: ActivityCoverage;
+  resumeCursor?: string;
 };

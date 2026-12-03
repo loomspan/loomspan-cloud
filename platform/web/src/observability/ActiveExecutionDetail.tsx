@@ -22,8 +22,42 @@ import { useOptionalObservability } from "./ObservabilityProvider";
 import { useBrowserSession } from "../security/BrowserSessionProvider";
 
 export function ActiveExecutionDetailView() {
-  const { sessionId } = useParams();
   const { target, scopeGeneration, refresh } = useTarget();
+  const session = useBrowserSession();
+  const routeIsCurrent = useScopeBoundRoute();
+  const refreshTarget = useRef(refresh);
+  refreshTarget.current = refresh;
+  return <ScopedActiveExecutionDetailView
+    listPath="/active-executions"
+    routeIsCurrent={routeIsCurrent}
+    scopeGeneration={scopeGeneration}
+    scopeId={target.status.targetScopeId}
+    loadDetail={async (sessionId) => {
+      const detail = await getActiveExecutionDetail(sessionId);
+      await requireCurrentTargetScope(detail.targetScopeId, target.status.targetScopeId, refreshTarget.current);
+      return detail;
+    }}
+    recoverError={(error) => recoverObservabilityError(error, refreshTarget.current)}
+    acquire={async (traceId) => {
+      const security = session.getSecurity();
+      if (!security) throw new BrowserAPIError("SESSION_REQUIRED", "Pairing is required.", 401);
+      return acquireArtifact(traceId, security);
+    }}
+  />;
+}
+
+export function ScopedActiveExecutionDetailView({
+  listPath, loadDetail, recoverError, routeIsCurrent = true, scopeGeneration = 0, scopeId, acquire,
+}: {
+  listPath: string;
+  loadDetail(sessionId: string, signal: AbortSignal): Promise<ActiveExecution>;
+  recoverError(error: unknown): BrowserAPIError | Promise<BrowserAPIError>;
+  routeIsCurrent?: boolean;
+  scopeGeneration?: number;
+  scopeId?: string | null;
+  acquire?(traceId: string): Promise<AcquiredArtifact>;
+}) {
+  const { sessionId } = useParams();
   const observability = useOptionalObservability();
   const baselineExecution = observability?.activeExecutions.items.find(
     (item) => (item as ActiveExecution).sessionId === sessionId,
@@ -35,15 +69,16 @@ export function ActiveExecutionDetailView() {
     execution?.sessionId === sessionId ? execution : (baselineExecution ?? null);
   const [error, setError] = useState<BrowserAPIError | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
   const [observationEnded, setObservationEnded] = useState(false);
   const [acquiring, setAcquiring] = useState(false);
   const [acquireError, setAcquireError] = useState<BrowserAPIError | null>(null);
   const [acquired, setAcquired] = useState<AcquiredArtifact | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const refreshTarget = useRef(refresh);
-  refreshTarget.current = refresh;
-  const session = useBrowserSession();
-  const routeIsCurrent = useScopeBoundRoute();
+  const detailReader = useRef(loadDetail);
+  detailReader.current = loadDetail;
+  const errorHandler = useRef(recoverError);
+  errorHandler.current = recoverError;
   const activity = useOptionalActivity();
   const selectedActivity = (activity?.activities ?? []).filter((item) => item.sessionId === sessionId);
   const terminalActivity = selectedActivity.findLast((item) =>
@@ -51,6 +86,10 @@ export function ActiveExecutionDetailView() {
   );
   const terminalActivityRef = useRef(terminalActivity);
   terminalActivityRef.current = terminalActivity;
+  const selectedExecutionRef = useRef(selectedExecution);
+  selectedExecutionRef.current = selectedExecution;
+  const refreshDetail = useRef<(() => void) | null>(null);
+  const observedBaseline = useRef(activity?.baselineObservedAt);
   const artifactAvailable =
     terminalActivity?.kind === "TRACE_COMPLETED" &&
     terminalActivity.details?.applicationTraceAvailability === "AVAILABLE";
@@ -59,7 +98,7 @@ export function ActiveExecutionDetailView() {
     terminalActivity.details?.applicationTraceUnavailableReason === "CORE_FINALIZATION_FAILED";
   const traceID = selectedExecution?.traceId ?? terminalActivity?.traceId;
   const traceScopeID =
-    selectedExecution?.targetScopeId ?? target.status.targetScopeId;
+    selectedExecution?.targetScopeId ?? scopeId;
   const terminalFailureID = typeof terminalActivity?.details?.terminalFailureId === "string"
     ? terminalActivity.details.terminalFailureId
     : null;
@@ -80,52 +119,76 @@ export function ActiveExecutionDetailView() {
 
   useEffect(() => {
     if (!sessionId || !routeIsCurrent) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
+    const controller = new AbortController();
     if (execution?.sessionId !== sessionId) {
       setExecution(baselineExecution ?? null);
       setObservationEnded(false);
     }
-    getActiveExecutionDetail(sessionId)
-      .then(async (e) => {
-        await requireCurrentTargetScope(e.targetScopeId, target.status.targetScopeId, refreshTarget.current);
-        if (!cancelled) {
-          setExecution(e);
+    let loadingDetail = false;
+    let refreshQueued = false;
+    const load = async () => {
+      if (loadingDetail) {
+        refreshQueued = true;
+        return;
+      }
+      loadingDetail = true;
+      setLoading(true);
+      setError(null);
+      try {
+        const item = await detailReader.current(sessionId, controller.signal);
+        if (!controller.signal.aborted) {
+          setExecution(item);
           if (!terminalActivityRef.current) setObservationEnded(false);
         }
-      })
-      .catch(async (err) => {
-        const recovered = await recoverObservabilityError(err, refreshTarget.current);
-        if (cancelled) return;
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const recovered = await errorHandler.current(err);
+        if (controller.signal.aborted) return;
         if (
           recovered.code === "NOT_FOUND" &&
-          (selectedExecution || terminalActivityRef.current)
+          (selectedExecutionRef.current || terminalActivityRef.current)
         ) {
           setObservationEnded(true);
         } else {
           setError(recovered);
         }
-      })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [routeIsCurrent, sessionId, scopeGeneration, target.status.targetScopeId, activity?.baselineObservedAt]);
+      } finally {
+        loadingDetail = false;
+        if (!controller.signal.aborted) {
+          if (refreshQueued) {
+            refreshQueued = false;
+            void load();
+          } else {
+            setLoading(false);
+          }
+        }
+      }
+    };
+    refreshDetail.current = () => void load();
+    void load();
+    return () => {
+      controller.abort();
+      refreshDetail.current = null;
+    };
+  }, [routeIsCurrent, sessionId, scopeGeneration, scopeId, retry]);
+
+  useEffect(() => {
+    if (observedBaseline.current !== activity?.baselineObservedAt) {
+      observedBaseline.current = activity?.baselineObservedAt;
+      refreshDetail.current?.();
+    }
+  }, [activity?.baselineObservedAt]);
 
   const handleAcquire = async () => {
-    if (!traceID) return;
-    const security = session.getSecurity();
-    if (!security) {
-      setAcquireError(new BrowserAPIError("SESSION_REQUIRED", "Pairing is required.", 401));
-      return;
-    }
+    if (!traceID || !acquire) return;
     setAcquiring(true);
     setAcquireError(null);
     setAcquired(null);
     try {
-      const result = await acquireArtifact(traceID, security);
+      const result = await acquire(traceID);
       setAcquired(result);
     } catch (err) {
-      const recovered = await recoverObservabilityError(err, refreshTarget.current);
+      const recovered = await errorHandler.current(err);
       setAcquireError(recovered);
     } finally {
       setAcquiring(false);
@@ -137,12 +200,16 @@ export function ActiveExecutionDetailView() {
       <p className="eyebrow">Operational views</p>
       <div className="view-header">
         <h2 id="active-execution-detail-title" ref={heading} tabIndex={-1}>Active Execution Detail</h2>
-        <Link className="view-back-link" to="/active-executions">Back to Active Executions</Link>
+        <Link className="view-back-link" to={listPath}>Back to Active Executions</Link>
       </div>
 
       {error && (
         <div className="target-error" role="alert">
           <strong>{error.message}</strong>
+          {!acquire && error.code !== "NOT_FOUND" &&
+            <div className="view-actions">
+              <button type="button" onClick={() => setRetry((value) => value + 1)}>Retry</button>
+            </div>}
         </div>
       )}
 
@@ -171,7 +238,7 @@ export function ActiveExecutionDetailView() {
                 availability are unknown.
               </p>
             )}
-            {artifactAvailable && traceID && (
+            {acquire && artifactAvailable && traceID && (
               <div className="trace-acquire-section">
                 <div className="view-actions">
                   {traceInspectionPath && (
@@ -214,7 +281,7 @@ export function ActiveExecutionDetailView() {
               observationEnded={observationEnded}
             />
             <ActiveBranches branches={selectedExecution?.activeBranches} />
-            <ActivityNarrative activities={selectedActivity} isLive={activity?.connected ?? false} />
+            <ActivityNarrative activities={selectedActivity} isLive={activity?.connected ?? false} gaps={activity?.continuity?.gaps} />
           </div>
 
           {selectedExecution && (

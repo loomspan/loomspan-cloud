@@ -2,7 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { useEffect } from "react";
 import type { ReactNode } from "react";
-import type { InstanceStatus } from "../api/contracts";
+import type { ActivePage, InstanceStatus } from "../api/contracts";
 import { MemoryRouter } from "react-router";
 
 const targetView = vi.hoisted(() => ({
@@ -46,7 +46,7 @@ import {
   listSkills,
   listTraces,
 } from "../api/client";
-import { ObservabilityProvider, useObservability } from "./ObservabilityProvider";
+import { ObservabilityProvider, ScopedActiveExecutionsProvider, useObservability } from "./ObservabilityProvider";
 import { SkillCatalog } from "./SkillCatalog";
 
 function Consumer() {
@@ -114,6 +114,66 @@ function CollectionsConsumer() {
     </div>
   );
 }
+
+test("keeps viewed Cloud list pages during activity and refreshes them on recovery", async () => {
+  const baseline = { items: [], targetScopeId: "window", observedAt: "2026-07-25T12:00:00Z", resumeCursor: "101" };
+  let finishPage: (page: ActivePage) => void = () => {};
+  const read = vi.fn((cursor?: string) => cursor
+    ? new Promise<ActivePage>((resolve) => { finishPage = resolve; })
+    : Promise.resolve({ ...baseline, hasMore: true, nextCursor: "next" }));
+  let load: ReturnType<typeof useObservability>["loadActiveExecutions"] | undefined;
+  function ActivePageConsumer() {
+    const { activeExecutions, loadActiveExecutions } = useObservability();
+    load = loadActiveExecutions;
+    return <span data-testid="more-active">{String(activeExecutions.hasMore)}</span>;
+  }
+  render(<ScopedActiveExecutionsProvider read={read} onError={vi.fn()}>
+    <ActivePageConsumer />
+  </ScopedActiveExecutionsProvider>);
+  await act(async () => load?.());
+  act(() => { void load?.("next"); });
+  await act(async () => load?.(undefined, "background"));
+  await act(async () => finishPage({ ...baseline, hasMore: false, nextCursor: null }));
+  await act(async () => load?.(undefined, "background"));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("more-active")).toHaveTextContent("false");
+  await act(async () => load?.(undefined, "recovery"));
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(screen.getByTestId("more-active")).toHaveTextContent("true");
+});
+
+test("Cloud paging remains available during a live background refresh", async () => {
+  const firstPage: ActivePage = {
+    items: [], targetScopeId: "window", observedAt: "2026-07-25T12:00:00Z",
+    resumeCursor: "101", hasMore: true, nextCursor: "next",
+  };
+  let finishBackground!: (page: ActivePage) => void;
+  const background = new Promise<ActivePage>((resolve) => { finishBackground = resolve; });
+  const readPage = vi.fn<(cursor: string | undefined, signal: AbortSignal) => Promise<ActivePage>>()
+    .mockResolvedValueOnce(firstPage)
+    .mockReturnValueOnce(background)
+    .mockResolvedValueOnce({ ...firstPage, hasMore: false, nextCursor: null });
+  let load: ReturnType<typeof useObservability>["loadActiveExecutions"] | undefined;
+  function ActivePageConsumer() {
+    const { activeExecutions, loadActiveExecutions } = useObservability();
+    load = loadActiveExecutions;
+    return activeExecutions.nextCursor == null ? null :
+      <button type="button" disabled={activeExecutions.loading}
+        onClick={() => void loadActiveExecutions(activeExecutions.nextCursor!)}>Load more</button>;
+  }
+  render(<ScopedActiveExecutionsProvider read={readPage} onError={vi.fn()}>
+    <ActivePageConsumer />
+  </ScopedActiveExecutionsProvider>);
+  await act(async () => load?.());
+  act(() => { void load?.(undefined, "background"); });
+  const button = screen.getByRole("button", { name: "Load more" });
+  expect(button).toBeEnabled();
+  await act(async () => button.click());
+  expect(readPage.mock.calls[2][0]).toBe("next");
+  expect(readPage.mock.calls[1][1].aborted).toBe(true);
+  await act(async () => finishBackground(firstPage));
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+});
 
 test("provider fetches instance status when consumer requests it on mount", async () => {
   vi.mocked(getObservabilityInstance).mockResolvedValue({

@@ -435,6 +435,29 @@ func TestSubscribeAtomicallyHandsOffReplayToLiveWithoutLossOrDuplicate(t *testin
 	}
 }
 
+func TestSubscribeChecksFullWindowWithoutReencodingRetainedActivities(t *testing.T) {
+	window := NewWindow(true)
+	for range ringMaxCount {
+		window.Publish(makeActivity("1", "session-1", "TRACE_STARTED"))
+	}
+	recent := requireRecent(t, window.Service, RecentRequest{Limit: 1})
+	allocations := testing.AllocsPerRun(1, func() {
+		_, _, _, _, overflow, _, unsubscribe := window.SubscribeSnapshotAfter("")
+		unsubscribe()
+		if !overflow {
+			t.Fatal("full history must exceed the relay replay limit")
+		}
+	})
+	if allocations > 32 {
+		t.Fatalf("oversized replay allocated %.0f times while checking the existing window", allocations)
+	}
+	_, _, _, _, overflow, _, unsubscribe := window.SubscribeSnapshotAfter(recent.ResumeCursor)
+	defer unsubscribe()
+	if overflow {
+		t.Fatal("current checkpoint must reopen without replay overflow")
+	}
+}
+
 func TestSubscribersMaintainIndependentCursors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -12,9 +12,9 @@ A Manager can follow live executions in a shared engine without seeing another a
 
 ## Acceptance criteria
 
-- [ ] Observe concurrent activity in A and B through REST, browser and MCP. A Manager sees only permitted A sessions/events on list and detail, including after refreshing or paging. A foreign session ID or an event without a verified namespace cannot expose another app’s data. Caller-only users and revoked Managers cannot retrieve diagnostic data.
-- [ ] Change the interval while streaming. Revoke one viewer, simulate an unavailable access check, and verify unaffected viewers continue. With fixtures (and real deletion in phase verification), recreation between checks retains the authorized owner stream, closes a former Manager’s, and absence at check closes the owner’s.
-- [ ] Overflow one tab while a peer stays current. That tab resynchronizes using the bounded authorized history and cursor. Separately interrupt the upstream stream and verify the two notices, visible gap, and absence of replay. Standalone’s enabled diagnostic modules still work.
+- [x] Observe concurrent activity in A and B through REST, browser and MCP. A Manager sees only permitted A sessions/events on list and detail, including after refreshing or paging. A foreign session ID or an event without a verified namespace cannot expose another app’s data. Caller-only users and revoked Managers cannot retrieve diagnostic data.
+- [x] Change the interval while streaming. Revoke one viewer, simulate an unavailable access check, and verify unaffected viewers continue. With fixtures (and real deletion in phase verification), recreation between checks retains the authorized owner stream, closes a former Manager’s, and absence at check closes the owner’s.
+- [x] Overflow one tab while a peer stays current. That tab resynchronizes using the bounded authorized history and cursor. Separately interrupt the upstream stream and verify the two notices, visible gap, and absence of replay. Standalone’s enabled diagnostic modules still work.
 
 ## Context
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,9 +47,10 @@ type engineSession struct {
 type engineClientFactory func(EnginePod) (*applicationclient.Client, applicationclient.Credential, error)
 
 type engineObserver struct {
-	source    podSource
-	newClient engineClientFactory
-	wait      func(context.Context, time.Duration) bool
+	diagnostics diagnosticState
+	source      podSource
+	newClient   engineClientFactory
+	wait        func(context.Context, time.Duration) bool
 
 	mu           sync.Mutex
 	synchronized bool
@@ -303,6 +305,7 @@ func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Log
 	observer.synchronized = synchronized
 	defer observer.signalLocked()
 	if !synchronized {
+		observer.diagnostics.setConnected(false)
 		return
 	}
 	if worker := observer.worker; worker != nil {
@@ -314,6 +317,11 @@ func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Log
 	observer.pods = make(map[string]EnginePod, len(pods))
 	for uid, pod := range pods {
 		observer.pods[uid] = pod
+	}
+	if current, ok, _ := observer.targetLocked(false, ""); ok && current.session.streamConnected {
+		observer.diagnostics.setConnected(true)
+	} else {
+		observer.diagnostics.setConnected(false)
 	}
 	if observer.worker != nil || len(pods) != 1 || ctx.Err() != nil {
 		return
@@ -342,6 +350,7 @@ func (observer *engineObserver) retireWorker() {
 func (observer *engineObserver) disconnect(worker *engineWorker) {
 	observer.last = &EngineObservation{Pod: observer.pods[worker.pod.UID], Instance: worker.session.snapshot}
 	worker.session = nil
+	observer.diagnostics.setConnected(false)
 }
 
 func (observer *engineObserver) observe(ctx context.Context, logger *slog.Logger, worker *engineWorker) {
@@ -409,14 +418,20 @@ func (observer *engineObserver) observeOnce(ctx context.Context, logger *slog.Lo
 		session.requests.Wait()
 		logger.Info("Engine Console disconnected", "podUID", worker.pod.UID, "instanceID", snapshot.InstanceID)
 	}()
-	return consumeEngineActivity(session, snapshot.InstanceID, func() {
+	dispatch := newDiagnosticDispatcher(observer, session)
+	defer dispatch.close()
+	return consumeEngineActivity(session, snapshot.InstanceID, func(cursor string) {
+		dispatch.last, _ = strconv.ParseUint(cursor, 10, 64)
 		observer.mu.Lock()
 		defer observer.mu.Unlock()
 		if observer.worker == worker && worker.session == session {
 			session.streamConnected = true
+			if _, ok, _ := observer.targetLocked(false, ""); ok {
+				observer.diagnostics.setConnected(true)
+			}
 			observer.signalLocked()
 		}
-	})
+	}, dispatch.offer)
 }
 
 // A new JVM can answer before a restarted container's status reaches the
@@ -435,7 +450,7 @@ func (observer *engineObserver) bindContainer(containerID, instanceID string) st
 	return containerID
 }
 
-func consumeEngineActivity(session *engineSession, instanceID string, connected func()) bool {
+func consumeEngineActivity(session *engineSession, instanceID string, connected func(string), offer func(applicationclient.ActivityFrame) bool) bool {
 	handshake := time.AfterFunc(15*time.Second, session.cancel)
 	defer handshake.Stop()
 	cursor, err := session.client.ActivityCursor(session.ctx, instanceID, session.credential)
@@ -450,9 +465,10 @@ func consumeEngineActivity(session *engineSession, instanceID string, connected 
 	if _, err := stream.Next(); err != nil || !handshake.Stop() {
 		return false
 	}
-	connected()
+	connected(cursor)
 	for {
-		if _, err := stream.Next(); err != nil {
+		frame, err := stream.Next()
+		if err != nil || !offer(frame) {
 			return true
 		}
 	}

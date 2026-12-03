@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -98,6 +99,7 @@ type Service struct {
 	baseline                   Baseline
 	connection                 ConnectionFact
 	nextIntervalID             uint64
+	window                     *windowPositions
 }
 
 type sessionCoverage struct {
@@ -620,11 +622,11 @@ func (service *Service) consumeWithSeries(ctx context.Context, stream *applicati
 }
 
 func (service *Service) publishActivityLocked(activity Activity) {
+	size := len(service.seenCursors[activity.Cursor])
 	for sub := range service.subscriptions {
 		if sub.terminated {
 			continue
 		}
-		size := activity.EncodedSize()
 		if len(sub.ch) >= subscriberMaxFrames || sub.pendingBytes+size > subscriberMaxBytes {
 			service.overflowSubscriberLocked(sub)
 			continue
@@ -744,6 +746,12 @@ func (service *Service) Recent(request RecentRequest) (RecentResponse, *consolec
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	response := RecentResponse{ObservedAt: service.now().UTC(), Items: []Activity{}}
+	if service.window != nil {
+		response.ResumeCursor = service.checkpointLocked()
+		if request.Cursor != "" && !service.windowCursorRetainedLocked(request.Cursor) {
+			return RecentResponse{}, consolecore.NewError(consolecore.CodeStaleCursor, "Activity position is unavailable. Refresh recent activity.", service.window.id, consolecore.Details{}, nil)
+		}
+	}
 	if service.liveUnavailable {
 		scopeID := ""
 		if service.scope != nil {
@@ -765,10 +773,10 @@ func (service *Service) Recent(request RecentRequest) (RecentResponse, *consolec
 		limit = recentMaxLimit
 	}
 	var start int
-	if cursor == "" && len(service.activities) > limit {
+	if cursor == "" && sessionID == "" && len(service.activities) > limit {
 		start = len(service.activities) - limit
 	}
-	if cursor != "" {
+	if cursor != "" && (service.window == nil || cursor != service.window.startCursor) {
 		found := false
 		for i := len(service.activities) - 1; i >= 0; i-- {
 			if service.activities[i].Cursor == cursor {
@@ -872,8 +880,13 @@ func (service *Service) continuityLocked() *Continuity {
 		return nil
 	}
 	scopeID := ""
+	var gaps []UpstreamGap
 	if service.scope != nil {
 		scopeID = string(service.scope.ID)
+	}
+	if service.window != nil {
+		scopeID = service.window.id
+		gaps = slices.Clone(service.window.gaps)
 	}
 	return &Continuity{
 		IntervalID:    service.interval.id,
@@ -883,6 +896,7 @@ func (service *Service) continuityLocked() *Continuity {
 		LastCursor:    service.interval.lastCursor,
 		ObservedAt:    service.interval.observedAt,
 		Reset:         service.interval.reset,
+		Gaps:          gaps,
 	}
 }
 
@@ -917,7 +931,7 @@ func (service *Service) subscribeAfterLocked(afterCursor string) (<-chan Activit
 		return sub.ch, sub.lifecycleCh, false, func(Activity) {}, func() {}
 	}
 	start := 0
-	if afterCursor != "" {
+	if afterCursor != "" && (service.window == nil || afterCursor != service.window.startCursor || !service.windowCursorRetainedLocked(afterCursor)) {
 		start = -1
 		for index := len(service.activities) - 1; index >= 0; index-- {
 			if service.activities[index].Cursor == afterCursor {
@@ -930,27 +944,24 @@ func (service *Service) subscribeAfterLocked(afterCursor string) (<-chan Activit
 			sub.overflow = true
 		}
 	}
-	replay := service.activities[start:]
-	for len(replay) > 0 {
-		totalBytes := 0
-		fits := true
-		for _, activity := range replay {
-			totalBytes += activity.EncodedSize()
-			if totalBytes > subscriberMaxBytes {
-				fits = false
-				break
-			}
-		}
-		if len(replay) <= subscriberMaxFrames && fits {
+	replayEnd := len(service.activities)
+	replayStart := replayEnd
+	replayBytes := 0
+	for replayStart > start && replayEnd-replayStart < subscriberMaxFrames {
+		size := len(service.seenCursors[service.activities[replayStart-1].Cursor])
+		if replayBytes+size > subscriberMaxBytes {
 			break
 		}
-		replay = replay[1:]
+		replayBytes += size
+		replayStart--
+	}
+	if replayStart > start {
 		sub.overflow = true
 	}
-	for _, activity := range replay {
+	for _, activity := range service.activities[replayStart:] {
 		select {
 		case sub.ch <- activity:
-			sub.pendingBytes += activity.EncodedSize()
+			sub.pendingBytes += len(service.seenCursors[activity.Cursor])
 		default:
 			sub.overflow = true
 			break

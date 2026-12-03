@@ -3,6 +3,7 @@ import { type ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TargetResponse, Activity, RecentActivityResponse } from "../api/contracts";
+import { BrowserAPIError, type ActivityStreamCallbacks } from "../api/client";
 
 const targetView = {
   target: {
@@ -78,7 +79,7 @@ vi.mock("../observability/ObservabilityProvider", () => ({
   useOptionalObservability: () => observabilityView,
 }));
 
-import { ActivityProvider, useActivity } from "./ActivityProvider";
+import { ActivityProvider, ScopedActivityProvider, useActivity, type ActivityTransport } from "./ActivityProvider";
 
 function makeActivity(cursor: string, kind: string, summary: string): Activity {
   return {
@@ -114,6 +115,7 @@ function Consumer() {
       <span data-testid="reconnect">{ctx.reconnectAttempt}</span>
       <span data-testid="last-cursor">{ctx.lastCursor ?? "none"}</span>
       <span data-testid="baseline-observed">{ctx.baselineObservedAt ?? "none"}</span>
+      <span data-testid="resumed-at">{ctx.continuity?.gaps?.at(-1)?.resumedAt ?? "none"}</span>
       <button onClick={() => void ctx.loadRecent()}>load-recent</button>
     </div>
   );
@@ -427,5 +429,133 @@ describe("ActivityProvider", () => {
     expect(observabilityView.loadActiveExecutions).toHaveBeenCalledTimes(1);
     expect(observabilityView.loadTraces).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+});
+
+describe("application-scoped activity", () => {
+  it("reopens after the server temporarily cannot verify access", async () => {
+    vi.useFakeTimers();
+    try {
+      let callbacks: ActivityStreamCallbacks | undefined;
+      const close = vi.fn();
+      const transport: ActivityTransport = {
+        open: vi.fn((handlers) => { callbacks = handlers; return close; }),
+        recent: vi.fn(),
+        onAccessLost: vi.fn(),
+      };
+      render(<ScopedActivityProvider scopeId="sales" enabled transport={transport}><Consumer /></ScopedActivityProvider>);
+      act(() => {
+        callbacks?.onActivity(makeActivity("100", "STEP_STARTED", "Last delivered activity"));
+        callbacks?.onConnection?.({ connected: false, reason: "application_access_unavailable" });
+      });
+      expect(close).toHaveBeenCalledOnce();
+      expect(transport.onAccessLost).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(transport.open).toHaveBeenCalledTimes(2);
+      expect(transport.open).toHaveBeenLastCalledWith(expect.any(Object), "100");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps live frames and gap updates newer than a recent snapshot", async () => {
+    let callbacks: ActivityStreamCallbacks | undefined;
+    let finish: (response: RecentActivityResponse) => void = () => {};
+    const transport: ActivityTransport = {
+      open: vi.fn((handlers) => { callbacks = handlers; return () => {}; }),
+      recent: vi.fn(() => new Promise<RecentActivityResponse>((resolve) => { finish = resolve; })),
+      onAccessLost: vi.fn(),
+    };
+    const item = makeActivity("100", "STEP_STARTED", "Recent item");
+    const continuity = { intervalId: "window", targetScopeId: "window", instanceId: item.instanceId };
+    const gap = { afterCursor: item.cursor, unavailableAt: "2026-07-25T12:01:00Z" };
+    const resumedAt = "2026-07-25T12:02:00Z";
+    render(<ScopedActivityProvider scopeId="sales" enabled transport={transport}><Consumer /></ScopedActivityProvider>);
+    act(() => callbacks?.onContinuity?.(continuity));
+    act(() => screen.getByRole("button", { name: "load-recent" }).click());
+    act(() => {
+      callbacks?.onConnection?.({ connected: false, reason: "upstream_unavailable", gap });
+      callbacks?.onConnection?.({ connected: true, reason: "upstream_resumed", gap: { ...gap, resumedAt } });
+      callbacks?.onActivity(makeActivity("101", "STEP_STARTED", "After the gap"));
+    });
+    await act(async () => finish({
+      items: [item], hasMore: false, nextCursor: "", resumeCursor: item.cursor, coverage: {},
+      continuity: { ...continuity, gaps: [gap] },
+    }));
+    expect(screen.getByTestId("activity-count")).toHaveTextContent("2");
+    expect(screen.getByTestId("last-cursor")).toHaveTextContent("101");
+    expect(screen.getByTestId("resumed-at")).toHaveTextContent(resumedAt);
+  });
+
+  it("retries the scoped recovery read before reopening the relay after a transient error", async () => {
+    vi.useFakeTimers();
+    try {
+      let callbacks: ActivityStreamCallbacks | undefined;
+      const transport: ActivityTransport = {
+        open: vi.fn((handlers) => { callbacks = handlers; return () => {}; }),
+        recent: vi.fn()
+          .mockRejectedValueOnce(new BrowserAPIError("CONSOLE_ERROR", "Try again.", 503))
+          .mockResolvedValueOnce({ items: [], hasMore: false, nextCursor: "", resumeCursor: "114", coverage: {} }),
+        onAccessLost: vi.fn(),
+      };
+      render(<ScopedActivityProvider scopeId="sales" enabled transport={transport}><Consumer /></ScopedActivityProvider>);
+      await act(async () => {
+        callbacks?.onActivity(makeActivity("100", "STEP_STARTED", "Before overflow"));
+        callbacks?.onReplayGap?.("subscriber_overflow");
+      });
+      expect(transport.open).toHaveBeenCalledOnce();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(transport.recent).toHaveBeenCalledTimes(2);
+      expect(transport.open).toHaveBeenLastCalledWith(expect.any(Object), "114");
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+      expect(observabilityView.loadActiveExecutions).toHaveBeenLastCalledWith(undefined, "recovery");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts a pending recovery when switching apps and ignores its late response", async () => {
+    let callbacks: ActivityStreamCallbacks | undefined;
+    let pendingSignal: AbortSignal | undefined;
+    let finish: (response: RecentActivityResponse) => void = () => {};
+    const sales: ActivityTransport = {
+      open: vi.fn((handlers) => { callbacks = handlers; return () => {}; }),
+      recent: vi.fn((_cursor, signal) => {
+        pendingSignal = signal;
+        return new Promise<RecentActivityResponse>((resolve) => { finish = resolve; });
+      }),
+      onAccessLost: vi.fn(),
+    };
+    const support: ActivityTransport = {
+      open: vi.fn(() => () => {}),
+      recent: vi.fn(),
+      onAccessLost: vi.fn(),
+    };
+    const view = render(<ScopedActivityProvider scopeId="sales" enabled transport={sales}><Consumer /></ScopedActivityProvider>);
+    act(() => callbacks?.onReplayGap?.("subscriber_overflow"));
+    expect(sales.recent).toHaveBeenCalledOnce();
+    view.rerender(<ScopedActivityProvider scopeId="support" enabled transport={support}><Consumer /></ScopedActivityProvider>);
+    expect(pendingSignal?.aborted).toBe(true);
+    await act(async () => finish({
+      items: [makeActivity("50", "STEP_STARTED", "Late sales activity")], hasMore: false,
+      nextCursor: "", resumeCursor: "51", coverage: {},
+    }));
+    expect(screen.getByTestId("activity-count")).toHaveTextContent("0");
+    expect(sales.open).toHaveBeenCalledOnce();
+    expect(support.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying access failure during recovery", async () => {
+    let callbacks: ActivityStreamCallbacks | undefined;
+    const transport: ActivityTransport = {
+      open: vi.fn((handlers) => { callbacks = handlers; return () => {}; }),
+      recent: vi.fn().mockRejectedValue(new BrowserAPIError("TARGET_ACCESS_BLOCKED", "Permission ended.", 403)),
+      onAccessLost: vi.fn(),
+    };
+    render(<ScopedActivityProvider scopeId="sales" enabled transport={transport}><Consumer /></ScopedActivityProvider>);
+    await act(async () => callbacks?.onReplayGap?.("subscriber_overflow"));
+    expect(transport.onAccessLost).toHaveBeenCalledWith(expect.objectContaining({ status: 403 }));
+    expect(screen.getByTestId("reconnect")).toHaveTextContent("0");
+    expect(transport.open).toHaveBeenCalledOnce();
   });
 });

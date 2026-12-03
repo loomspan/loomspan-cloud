@@ -5,6 +5,7 @@ import type {
   ActivityKind,
   ConnectionFact,
   Continuity,
+  UpstreamGap,
 } from "../api/contracts";
 
 export type ActivityState = {
@@ -32,9 +33,11 @@ export type ActivityAction =
       append: boolean;
       continuity?: Continuity;
       coverage: ActivityCoverage;
+      resumeCursor?: string;
     }
   | { type: "recent-error"; error: BrowserAPIError }
   | { type: "stream-connected" }
+  | { type: "stream-opened" }
   | { type: "stream-connection"; fact: ConnectionFact }
   | { type: "stream-activity"; activity: Activity }
   | { type: "stream-continuity"; continuity: Continuity }
@@ -105,6 +108,18 @@ function continuityChanged(
     current.instanceId !== next.instanceId;
 }
 
+function mergeGaps(snapshot: UpstreamGap[], current: UpstreamGap[]): UpstreamGap[] {
+  const byStart = new Map(snapshot.map((gap) => [gap.unavailableAt, gap]));
+  for (const gap of current) {
+    if (gap.resumedAt || !byStart.has(gap.unavailableAt)) {
+      byStart.set(gap.unavailableAt, gap);
+    }
+  }
+  return [...byStart.values()]
+    .sort((left, right) => Date.parse(left.unavailableAt) - Date.parse(right.unavailableAt))
+    .slice(-16);
+}
+
 export function activityReducer(
   state: ActivityState,
   action: ActivityAction,
@@ -121,11 +136,21 @@ export function activityReducer(
       );
       const currentActivities = crossedBoundary ? [] : state.activities;
       const currentCompletions = crossedBoundary ? [] : state.recentCompletions;
+      const checkpoint = action.resumeCursor;
+      let continuity = action.continuity ?? state.continuity;
+      if (checkpoint && !crossedBoundary && continuity && state.continuity?.gaps?.length) {
+        continuity = { ...continuity, gaps: mergeGaps(continuity.gaps ?? [], state.continuity.gaps) };
+      }
       let all: Activity[];
       if (action.append) {
         const seen = new Set(currentActivities.map((a) => a.cursor));
         const deduped = action.items.filter((a) => !seen.has(a.cursor));
         all = [...currentActivities, ...deduped];
+      } else if (checkpoint && !crossedBoundary) {
+        const receivedAfterCheckpoint = currentActivities.filter(({ cursor }) =>
+          cursor.length > checkpoint.length || cursor.length === checkpoint.length && cursor > checkpoint
+        );
+        all = [...action.items, ...receivedAfterCheckpoint];
       } else {
         all = action.items;
       }
@@ -147,7 +172,7 @@ export function activityReducer(
         error: null,
         lastCursor: all.at(-1)?.cursor ??
           (crossedBoundary ? null : state.lastCursor),
-        continuity: action.continuity ?? state.continuity,
+        continuity,
         coverage: action.coverage,
       };
     }
@@ -155,12 +180,19 @@ export function activityReducer(
       return { ...state, loading: false, error: action.error };
     case "stream-connected":
       return { ...state, connected: true, error: null, reconnectAttempt: 0 };
-    case "stream-connection":
+    case "stream-opened":
+      return { ...state, error: null, reconnectAttempt: 0 };
+    case "stream-connection": {
+      const { gap } = action.fact;
+      const gaps = state.continuity?.gaps ?? [];
+      const nextGaps = gap ? [...gaps.filter((previous) => previous.unavailableAt !== gap.unavailableAt), gap].slice(-16) : gaps;
       return {
         ...state,
         connected: action.fact.connected,
         connectionFact: action.fact,
+        continuity: gap && state.continuity ? { ...state.continuity, gaps: nextGaps } : state.continuity,
       };
+    }
     case "stream-activity": {
       if (
         state.activities.some((existing) => existing.cursor === action.activity.cursor) ||

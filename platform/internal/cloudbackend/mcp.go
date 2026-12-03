@@ -58,6 +58,7 @@ func (backend *Backend) newFullCloudMCP() http.Handler {
 	backend.addInvocationMCPTools(server)
 	addInvocationHistoryMCPTool(server)
 	backend.addSavedUploadMCPTools(server)
+	backend.addLiveDiagnosticsMCPTools(server)
 	streamable := server.Handler(fullCloudMCPBodyLimit)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Cache-Control", "no-store")

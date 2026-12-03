@@ -22,6 +22,9 @@ type Scope struct {
 	authority  *Context
 }
 
+func (scope Scope) ObservationAddress() applicationclient.Address { return scope.Target }
+func (scope Scope) ObservationScopeID() string                    { return string(scope.ID) }
+
 func (scope Scope) Probe(parent context.Context) (applicationclient.Instance, error) {
 	if scope.credential == nil {
 		return applicationclient.Instance{}, consolecore.NewError(consolecore.CodeTargetAuthentication,
