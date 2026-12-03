@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
@@ -180,6 +181,11 @@ func validateCursorFingerprint(c cursor, expectedFingerprint, ownerKey, errorSco
 	if c.OwnerKey != ownerKey {
 		return consolecore.NewError(consolecore.CodeTargetChanged,
 			"The selected target changed. Start this operation again.",
+			errorScope, consolecore.Details{}, nil)
+	}
+	if c.Handle != string(handle) && strings.HasPrefix(ownerKey, string(evidence.SourceSavedUpload)+":") {
+		return consolecore.NewError(consolecore.CodeStaleCursor,
+			"The selected saved upload changed or its analysis expired. Start this query again.",
 			errorScope, consolecore.Details{}, nil)
 	}
 	if c.Handle != string(handle) || c.Fingerprint != expectedFingerprint {

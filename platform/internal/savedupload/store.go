@@ -40,6 +40,7 @@ type SaveRequest struct {
 	DeclaredLength int64
 	ConfirmedAt    time.Time
 	Overwrite      bool
+	Recorded       *RecordedFacts
 	Admit          func(context.Context, SaveObservation) *consolecore.Error
 }
 
@@ -111,6 +112,10 @@ func (store *Store) Save(ctx context.Context, request SaveRequest) (Upload, *con
 	metadata, domain := store.validate(ctx, file)
 	if domain != nil {
 		return Upload{}, domain
+	}
+	if request.Recorded != nil && *request.Recorded != recordedFacts(metadata) {
+		return Upload{}, consolecore.NewError(consolecore.CodeInvalidArgument,
+			"The trace ID or recorded namespace differs from the confirmed preview.", namespace, consolecore.Details{}, nil)
 	}
 	if err := ctx.Err(); err != nil {
 		return Upload{}, canceled(namespace, err)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/skillidentity"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
 )
 
@@ -11,12 +12,13 @@ import (
 type Source string
 
 const (
-	SourceTarget   Source = "TARGET"
-	SourceImported Source = "IMPORTED"
+	SourceTarget      Source = "TARGET"
+	SourceImported    Source = "IMPORTED"
+	SourceSavedUpload Source = "SAVED_UPLOAD"
 )
 
-// Owner is a comparable, process-local artifact owner. Its ID is opaque and
-// never a filesystem path. TargetScope is populated only for TARGET owners.
+// Owner is a comparable artifact owner. Its ID is the target scope, an opaque
+// process-local import owner, or the authorized saved destination namespace.
 type Owner struct {
 	source      Source
 	id          string
@@ -26,8 +28,9 @@ type Owner struct {
 // Reference is the adapter-safe evidence selector. Imported references never
 // expose the service-owned process-local owner ID.
 type Reference struct {
-	Source      Source
-	TargetScope target.ScopeID
+	Source         Source
+	TargetScope    target.ScopeID
+	SavedNamespace string
 }
 
 func ForTarget(scope target.ScopeID) Reference {
@@ -36,9 +39,21 @@ func ForTarget(scope target.ScopeID) Reference {
 
 func ForImported() Reference { return Reference{Source: SourceImported} }
 
+func ForSavedUpload(namespace string) Reference {
+	return Reference{Source: SourceSavedUpload, SavedNamespace: namespace}
+}
+
 func (ref Reference) Valid() bool {
-	return (ref.Source == SourceTarget && ref.TargetScope != "") ||
-		(ref.Source == SourceImported && ref.TargetScope == "")
+	switch ref.Source {
+	case SourceTarget:
+		return ref.TargetScope != "" && ref.SavedNamespace == ""
+	case SourceImported:
+		return ref.TargetScope == "" && ref.SavedNamespace == ""
+	case SourceSavedUpload:
+		return ref.TargetScope == "" && skillidentity.ValidNamespace(ref.SavedNamespace)
+	default:
+		return false
+	}
 }
 
 func (ref Reference) ID() string {
@@ -50,6 +65,10 @@ func (ref Reference) ID() string {
 
 func Target(scope target.ScopeID) Owner {
 	return Owner{source: SourceTarget, id: string(scope), targetScope: scope}
+}
+
+func SavedUpload(namespace string) Owner {
+	return Owner{source: SourceSavedUpload, id: namespace}
 }
 
 func Imported(id string) (Owner, error) {
@@ -66,6 +85,9 @@ func (owner Owner) TargetScope() target.ScopeID { return owner.targetScope }
 func (owner Owner) Valid() bool {
 	if owner.source == SourceTarget {
 		return owner.id != "" && owner.targetScope != "" && owner.id == string(owner.targetScope)
+	}
+	if owner.source == SourceSavedUpload {
+		return skillidentity.ValidNamespace(owner.id) && owner.targetScope == ""
 	}
 	return owner.source == SourceImported && owner.id != "" && owner.targetScope == ""
 }

@@ -165,8 +165,11 @@ The installer issues three cert-manager Certificate resources and creates two im
 | `/etc/loomspan/config/cloud.yaml` | Durable sole operator-edited Go YAML. Go mounts its directory read-only. |
 | `/etc/loomspan/postgres/password` | Password mounted read-only through its own Secret |
 | `/var/lib/loomspan/{packs,engine-traces,manual-uploads}` | Separate writable directories on the shared claim |
+| `/var/run/loomspan/saved-analysis` | Go's pod-local temporary workspace on a disk-backed `emptyDir` with a 5 GiB volume limit |
 | `/etc/loomspan/variable-encryption/key` | Read-only key from the immutable management Secret `loomspan-variable-encryption-key` |
 | `http://<pod-ip>:8080/readyz` | Internal readiness. Kubelet probes it directly and public ingress omits it. |
+
+Detailed saved-trace analysis uses a 4 GiB aggregate cache budget for raw working copies and indexes. Go opens the same pod-local workspace after a container restart and clears its abandoned cache files before accepting queries. Pod replacement discards the volume. Listing, basic inspection, original downloads and deletion work directly from the saved originals on the encrypted shared claim, including when the analysis cache cannot fit a file.
 
 To update configuration, use a temporary authorized management pod with the writable `config` subdirectory. Write a temporary file in that directory, set owner `0:10001` and mode `0640`, then atomically rename it to `cloud.yaml`. During startup, Go rereads invalid YAML settings, including an unreadable password file or invalid CA file reference. It retries an unavailable database with the validated configuration. Once ready, Go rereads `reloadable` every two seconds and takes startup edits on restart. When rotating a password, update the referenced Secret out of band, wait for projection and restart Go so runtime connections use the new credentials. For a replacement Postgres database, restore it, set the replacement Secret and any new startup values, then run Reconcile and restart the existing Go deployment if its pod template is unchanged. Goose checks the restored history before serving.
 

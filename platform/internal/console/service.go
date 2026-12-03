@@ -25,6 +25,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/observability"
 	"github.com/loomspan/loomspan-cloud/platform/internal/profile"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceinventory"
@@ -81,7 +82,8 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 		}
 	}
 	stage = "manual_uploads"
-	if _, err := ownedProfile.PrepareManualUploadsRoot(workPath); err != nil {
+	manualUploadsRoot, err := ownedProfile.PrepareManualUploadsRoot(workPath)
+	if err != nil {
 		return err
 	}
 	stage = "workspace"
@@ -226,6 +228,10 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 	// adapter-facing query methods (PR 14 browser, PR 18 MCP) can acquire
 	// leases by handle.
 	traceAnalysisService.SetArtifactService(artifactService)
+	savedUploads := localSavedUploads{
+		Store:  savedupload.New(manualUploadsRoot, traceAnalysisService, artifactService.ImportLimit()),
+		target: targetContext, artifacts: artifactService,
+	}
 	traceInventoryService := traceinventory.New(artifactService, observabilityService, targetContext, time.Now)
 	traceResolutionService := traceresolution.New(artifactService, observabilityService, targetContext)
 	if err := targetContext.RegisterOwner("artifacts", artifactService); err != nil {
@@ -295,6 +301,7 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 				PairingURL:            pairingURL,
 				PrintPairing:          printPairing,
 				Target:                targetContext,
+				SavedUploads:          savedUploads,
 				Observability:         observabilityService,
 				Live:                  liveService,
 				Artifacts:             artifactService,
@@ -331,6 +338,7 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 	coordinator.Stop()
 	sessions.Close()
 	pairing.Close()
+	artifactService.Close()
 	if err := ownedWorkspace.Cleanup(); err != nil {
 		// Cleanup is best-effort during shutdown once an invariant may have
 		// failed. A healthy workspace still reports ordinary cleanup failure.

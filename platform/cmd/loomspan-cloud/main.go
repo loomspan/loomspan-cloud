@@ -52,6 +52,7 @@ func main() {
 		os.Exit(2)
 	}
 	deps.PublicOrigin = os.Getenv("LOOMSPAN_PUBLIC_ORIGIN")
+	deps.SavedAnalysisWorkspace = os.Getenv("LOOMSPAN_SAVED_ANALYSIS_WORKSPACE")
 	if !strings.HasPrefix(deps.PublicOrigin, "https://") {
 		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's HTTPS public origin.")
 		os.Exit(2)

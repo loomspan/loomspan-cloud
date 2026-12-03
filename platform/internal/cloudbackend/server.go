@@ -61,7 +61,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	if state := backend.runtime.Swap(nil); state != nil {
 		state.staging.waitForShutdown()
 		state.publications.waitForShutdown()
-		closeErr = errors.Join(state.history.close(), state.DB.Close())
+		closeErr = errors.Join(state.savedAnalysis.close(), state.history.close(), state.DB.Close())
 	}
 	return errors.Join(serveErr, shutdownErr, closeErr)
 }
@@ -88,6 +88,8 @@ func (backend *Backend) servingHandler() http.Handler {
 				"GET " + webhost.ProfilePath, "GET " + browserSessionPath,
 				"POST " + createApplicationPath, "POST " + stageApplicationPath, "POST " + validateApplicationPath, "POST " + publishApplicationPath,
 				"POST " + promotionApplicationPath,
+				"POST " + savedUploadsPath, "GET " + savedUploadsPath, "GET " + savedUploadItemPath,
+				"GET " + savedUploadRawPath, "DELETE " + savedUploadItemPath, "POST " + savedUploadAnalysisPath,
 				"GET " + createApplicationPath, "GET " + applicationMembersPath, "PUT " + applicationMembersPath, "DELETE " + applicationMembersPath,
 				"GET " + applicationSkillRolesPath, "PUT " + applicationSkillRolesPath, "DELETE " + applicationSkillRolesPath,
 				"GET " + applicationSkillRoleGrantsPath, "PUT " + applicationSkillRoleGrantsPath, "DELETE " + applicationSkillRoleGrantsPath,

@@ -32,6 +32,16 @@ func TestContentReferenceIdentifierBoundaryIsValidatedBeforePublication(t *testi
 	if largest == "" || !contentReferenceIdentifierFits(largest) {
 		t.Fatal("failed to locate fitting content-reference identifier boundary")
 	}
+	ref := evidence.ForSavedUpload("destination")
+	handle := artifact.Handle(strings.Repeat("a", 64))
+	savedToken, err := encodeDiagnosticContentReference(ref, handle, largest, 15)
+	if err != nil {
+		t.Fatalf("saved content reference reduced the supported identifier length: %v", err)
+	}
+	decoded, err := decodeContentReference(savedToken)
+	if err != nil || validateContentReference(decoded, ref, handle) != nil || decoded.FailureID != largest {
+		t.Fatalf("saved content reference did not round trip: %v", err)
+	}
 	tooLarge := largest + "x"
 	if contentReferenceIdentifierFits(tooLarge) {
 		t.Fatal("one-byte-over content-reference identifier unexpectedly fits")

@@ -20,7 +20,41 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/workspace"
 )
+
+func TestSavedUploadAnalysisWorkspaceRecoversAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "workspace")
+	work, err := workspace.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(work.Transient, "interrupted-analysis")
+	if err := errors.Join(os.WriteFile(stale, []byte("abandoned derived data"), 0o600), work.Close()); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(root, "saved-original")
+	if err := os.WriteFile(original, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := openSavedAnalysis(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := state.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("abandoned derived data remains after restart: %v", err)
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != "original" {
+		t.Fatalf("workspace startup touched a file outside the cache: %v", err)
+	}
+}
 
 func fakeVariableKey(context.Context, *sql.DB, string) (cipher.AEAD, error) { return nil, nil }
 

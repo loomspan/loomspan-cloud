@@ -124,6 +124,9 @@ func writeDomainError(response http.ResponseWriter, domain *consolecore.Error) {
 		status = http.StatusUnprocessableEntity
 	case consolecore.CodeLimitExceeded:
 		status = http.StatusTooManyRequests
+		if domain.Details.LimitName == "traceImportBytes" {
+			status = http.StatusRequestEntityTooLarge
+		}
 	case consolecore.CodeTargetUnavailable, consolecore.CodeLocalStorageUnavailable:
 		status = http.StatusServiceUnavailable
 	}

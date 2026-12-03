@@ -85,7 +85,7 @@ type applicationAccess struct {
 type applicationStore interface {
 	create(context.Context, string, string) (Application, bool, error)
 	findAccessible(context.Context, string, string, bool) (applicationAccess, error)
-	discover(context.Context, string) ([]applicationDiscovery, error)
+	discover(context.Context, string) ([]discoverableApplication, error)
 	listMembers(context.Context, string) ([]applicationMember, error)
 	changeMember(context.Context, Application, string, *ApplicationRole) (membershipChange, error)
 	listSkillRoles(context.Context, string) ([]string, error)

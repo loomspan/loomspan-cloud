@@ -53,7 +53,7 @@ func (store immutableStageApplication) findAccessible(_ context.Context, email, 
 	return applicationAccess{app: store.app, role: OwnerRole}, nil
 }
 
-func (immutableStageApplication) discover(context.Context, string) ([]applicationDiscovery, error) {
+func (immutableStageApplication) discover(context.Context, string) ([]discoverableApplication, error) {
 	return nil, sql.ErrNoRows
 }
 

@@ -68,6 +68,7 @@ type Options struct {
 	Live                  *live.Service
 	Artifacts             ArtifactService
 	TraceAnalysis         TraceAnalysisService
+	SavedUploads          SavedUploadService
 	TraceInventory        *traceinventory.Service
 	TargetAddressDefault  string
 	ApplicationKeyDefault string
@@ -85,7 +86,8 @@ type MCPManager interface {
 }
 
 type Router struct {
-	options Options
+	options       Options
+	savedAnalysis *savedAnalysisRoute
 }
 
 func New(options Options) (*Router, error) {
@@ -105,13 +107,18 @@ func (router *Router) ServeHTTP(response http.ResponseWriter, request *http.Requ
 		writeError(response, http.StatusBadRequest, "INVALID_REQUEST", "Browser request rejected.")
 		return
 	}
-	if strings.HasPrefix(request.URL.Path, "/api/console/v1/artifacts/") && strings.HasSuffix(request.URL.Path, "/raw") {
+	savedRaw := strings.HasPrefix(request.URL.EscapedPath(), localSavedUploadsPath+"/") && strings.HasSuffix(request.URL.EscapedPath(), "/raw")
+	if savedRaw || strings.HasPrefix(request.URL.Path, "/api/console/v1/artifacts/") && strings.HasSuffix(request.URL.Path, "/raw") {
 		if !router.options.Policy.ValidateDownloadRequest(request) {
 			diagnostics.Reject(request.Context(), "browser", "origin")
 			writeError(response, http.StatusForbidden, "BROWSER_SECURITY_REJECTED", "Browser request rejected.")
 			return
 		}
-		router.withSessionDownload(response, request, router.artifactRawDownload)
+		handler := router.artifactRawDownload
+		if savedRaw {
+			handler = router.savedRawDownload
+		}
+		router.withSessionDownload(response, request, handler)
 		return
 	}
 	if !router.options.Policy.ValidateOrigin(request) {
@@ -122,6 +129,20 @@ func (router *Router) ServeHTTP(response http.ResponseWriter, request *http.Requ
 	if request.Method != http.MethodPost {
 		response.Header().Set("Allow", "POST")
 		writeError(response, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Use POST for this operation.")
+		return
+	}
+	if strings.HasPrefix(request.URL.EscapedPath(), localSavedUploadsPath+"/") {
+		router.dispatchSavedUploads(response, request)
+		return
+	}
+	if operation, ok := strings.CutPrefix(request.URL.Path, "/api/console/v1/traces/analysis/"); ok {
+		if handler := analysisHandlers[operation]; handler != nil {
+			router.withSession(response, request, false, func(w http.ResponseWriter, r *http.Request, session string) {
+				handler(router, w, r, session)
+			})
+		} else {
+			writeError(response, http.StatusNotFound, "NOT_FOUND", "Console operation not found.")
+		}
 		return
 	}
 	switch request.URL.Path {
@@ -171,36 +192,6 @@ func (router *Router) ServeHTTP(response http.ResponseWriter, request *http.Requ
 		router.withSession(response, request, false, router.tracesList)
 	case "/api/console/v1/traces/detail":
 		router.withSession(response, request, false, router.traceDetail)
-	case "/api/console/v1/traces/analysis/summary":
-		router.withSession(response, request, false, router.traceAnalysisSummary)
-	case "/api/console/v1/traces/analysis/plans":
-		router.withSession(response, request, false, router.traceAnalysisPlans)
-	case "/api/console/v1/traces/analysis/frames":
-		router.withSession(response, request, false, router.traceAnalysisFrames)
-	case "/api/console/v1/traces/analysis/records":
-		router.withSession(response, request, false, router.traceAnalysisRecords)
-	case "/api/console/v1/traces/analysis/usage":
-		router.withSession(response, request, false, router.traceAnalysisUsage)
-	case "/api/console/v1/traces/analysis/attempts":
-		router.withSession(response, request, false, router.traceAnalysisAttempts)
-	case "/api/console/v1/traces/analysis/retries":
-		router.withSession(response, request, false, router.traceAnalysisRetries)
-	case "/api/console/v1/traces/analysis/validation-links":
-		router.withSession(response, request, false, router.traceAnalysisValidationLinks)
-	case "/api/console/v1/traces/analysis/failures":
-		router.withSession(response, request, false, router.traceAnalysisFailures)
-	case "/api/console/v1/traces/analysis/failure-diagnostic":
-		router.withSession(response, request, false, router.traceAnalysisFailureDiagnostic)
-	case "/api/console/v1/traces/analysis/gaps":
-		router.withSession(response, request, false, router.traceAnalysisGaps)
-	case "/api/console/v1/traces/analysis/uncertainties":
-		router.withSession(response, request, false, router.traceAnalysisUncertainties)
-	case "/api/console/v1/traces/analysis/search":
-		router.withSession(response, request, false, router.traceAnalysisSearch)
-	case "/api/console/v1/traces/analysis/content-range":
-		router.withSession(response, request, false, router.traceAnalysisPayloadRange)
-	case "/api/console/v1/traces/analysis/raw-record-range":
-		router.withSession(response, request, false, router.traceAnalysisRawRecordRange)
 	case "/api/console/v1/artifacts/acquire":
 		router.withSession(response, request, true, router.artifactAcquire)
 	case "/api/console/v1/artifacts/import":

@@ -727,17 +727,22 @@ func assertBackendManifest(t *testing.T, obj document) {
 	pod := child(child(spec, "template"), "spec")
 	container := pod["containers"].([]any)[0].(map[string]any)
 	if spec["replicas"] != float64(1) || child(spec, "strategy")["type"] != "Recreate" || pod["serviceAccountName"] != "loomspan-cloud" ||
-		child(child(container, "readinessProbe"), "httpGet")["path"] != "/readyz" {
+		child(child(container, "readinessProbe"), "httpGet")["path"] != "/readyz" ||
+		child(container, "securityContext")["readOnlyRootFilesystem"] != true {
 		t.Fatal("backend rollout, identity or readiness differs from deployment contract")
 	}
-	publicOrigin := ""
+	const analysisPath = "/var/run/loomspan/saved-analysis"
+	values := map[string]string{}
 	for _, value := range container["env"].([]any) {
-		if variable := value.(map[string]any); variable["name"] == "LOOMSPAN_PUBLIC_ORIGIN" {
-			publicOrigin, _ = variable["value"].(string)
-		}
+		variable := value.(map[string]any)
+		name, _ := variable["name"].(string)
+		values[name], _ = variable["value"].(string)
 	}
-	if publicOrigin != "https://cloud.fixture.invalid" {
+	if values["LOOMSPAN_PUBLIC_ORIGIN"] != "https://cloud.fixture.invalid" {
 		t.Fatal("installer did not derive Cloud's browser origin and MCP audience from its hostname")
+	}
+	if values["LOOMSPAN_SAVED_ANALYSIS_WORKSPACE"] != analysisPath+"/workspace" {
+		t.Fatal("Cloud temporary workspace must use its writable ephemeral mount")
 	}
 	wantScopes := map[string]string{
 		"/var/lib/loomspan/packs": "packs", "/var/lib/loomspan/engine-traces": "engine-traces",
@@ -745,6 +750,7 @@ func assertBackendManifest(t *testing.T, obj document) {
 		"/etc/loomspan/config":   "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
 		"/etc/loomspan/console": "", "/etc/loomspan/variable-encryption": "",
+		analysisPath: "",
 	}
 	for _, value := range container["volumeMounts"].([]any) {
 		mount := value.(map[string]any)
@@ -756,11 +762,15 @@ func assertBackendManifest(t *testing.T, obj document) {
 		if path == "/var/lib/loomspan/application-history" && mount["name"] != "history" {
 			t.Fatal("history does not use its dedicated volume")
 		}
+		if path == analysisPath && mount["name"] != "saved-analysis" {
+			t.Fatal("derived analysis must use its dedicated ephemeral volume")
+		}
 		delete(wantScopes, path)
 	}
 	if len(wantScopes) != 0 {
 		t.Fatal("missing backend mounts")
 	}
+	foundAnalysis := false
 	for _, value := range pod["volumes"].([]any) {
 		volume := value.(map[string]any)
 		secret := child(volume, "secret")
@@ -768,6 +778,11 @@ func assertBackendManifest(t *testing.T, obj document) {
 		case "history":
 			if child(volume, "persistentVolumeClaim")["claimName"] != historyClaim {
 				t.Fatal("backend has the wrong history claim")
+			}
+		case "saved-analysis":
+			foundAnalysis = true
+			if empty := child(volume, "emptyDir"); empty["medium"] != nil || empty["sizeLimit"] != "5Gi" {
+				t.Fatal("derived analysis must use a bounded disk-backed ephemeral volume")
 			}
 		case "engine-tls":
 			if secret["secretName"] != "loomspan-management-client-tls" || secret["optional"] != false || len(secret["items"].([]any)) != 3 {
@@ -795,6 +810,9 @@ func assertBackendManifest(t *testing.T, obj document) {
 				t.Fatal("Cloud variable key must use its exclusive Secret projection")
 			}
 		}
+	}
+	if !foundAnalysis {
+		t.Fatal("missing ephemeral derived analysis volume")
 	}
 }
 

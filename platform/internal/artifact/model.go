@@ -3,6 +3,7 @@ package artifact
 import (
 	"context"
 	"maps"
+	"os"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
@@ -66,21 +67,23 @@ const (
 	stateRemoved
 )
 
-// entryKey uniquely identifies an artifact within the service by target scope
-// and trace ID.
+// entryKey identifies an artifact by its evidence owner and trace ID. A saved
+// copy also has a snapshot key so an older leased bundle can finish after Save.
 type entryKey struct {
-	owner   evidence.Owner
-	traceID string
+	owner    evidence.Owner
+	traceID  string
+	snapshot Handle
 }
 
 // entry is the internal representation of one acquired artifact. It is never
 // exposed outside the package; callers interact through handles, leases, and
 // DTOs that never carry the installed path.
 type entry struct {
-	key      entryKey
-	handle   Handle
-	state    entryState
-	metadata TraceMetadata
+	key       entryKey
+	handle    Handle
+	state     entryState
+	metadata  TraceMetadata
+	savedFile os.FileInfo
 
 	// installedDir is the absolute path to the installed bundle directory
 	// beneath the verified transient subtree. It contains the raw NDJSON

@@ -55,6 +55,9 @@ func reportResponse(w http.ResponseWriter, err error, cause string) {
 	diagnostics.Report(responseContext(w), diagnostics.Annotate(err, diagnostics.Facts{Classification: "internal", Cause: cause, Stage: "response", Endpoint: endpoint}))
 }
 func browserOperation(path string) string {
+	if strings.HasPrefix(path, localSavedUploadsPath+"/") {
+		return "browser.savedUploads"
+	}
 	if strings.HasPrefix(path, "/api/console/v1/artifacts/") && strings.HasSuffix(path, "/raw") {
 		return "browser.artifactRawDownload"
 	}

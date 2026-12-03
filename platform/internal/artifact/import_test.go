@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,92 @@ func newImportTestService(t *testing.T, config Config, processor *fakeProcessor)
 	return newTestServiceWithProcessor(t, config,
 		newFakeLoader(testTraceMetadata("unused", 0)), newFakeOpener(nil, 0),
 		&manualTimerFactory{}, newManualClock(time.UnixMilli(1_000_000)), nil, processor)
+}
+
+type trackedSavedOriginal struct {
+	*os.File
+	closed chan struct{}
+}
+
+func (original trackedSavedOriginal) Close() error {
+	err := original.File.Close()
+	close(original.closed)
+	return err
+}
+
+func TestSavedUploadAnalysisSurvivesFirstRequestCancellation(t *testing.T) {
+	processor := newFakeProcessor()
+	processor.barrier = make(chan struct{})
+	processor.release = make(chan struct{})
+	service := newImportTestService(t, Config{Unlimited: true, NeverExpire: true}, processor)
+	path := filepath.Join(t.TempDir(), "original")
+	if err := os.WriteFile(path, []byte("raw-import"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := evidence.ForSavedUpload("destination")
+	const traceID = "trace-import"
+	type resolution struct {
+		handle Handle
+		domain *consolecore.Error
+	}
+	start := func(ctx context.Context) (<-chan resolution, <-chan struct{}) {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		done := make(chan resolution, 1)
+		original := trackedSavedOriginal{File: file, closed: make(chan struct{})}
+		go func() {
+			handle, domain := service.ResolveSaved(ctx, ref, traceID, original, info)
+			done <- resolution{handle, domain}
+		}()
+		return done, original.closed
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	first, firstClosed := start(firstCtx)
+	select {
+	case <-processor.barrier:
+	case <-ctx.Done():
+		t.Fatal("saved analysis did not reach the processor")
+	}
+	second, secondClosed := start(ctx)
+	waitForWaiters(t, service, traceID, 2, 2*time.Second)
+	select {
+	case <-secondClosed:
+	case <-ctx.Done():
+		t.Fatal("the joining caller kept its redundant original open")
+	}
+	cancelFirst()
+	select {
+	case result := <-first:
+		if result.domain == nil || result.domain.Code != consolecore.CodeConsoleError {
+			t.Fatalf("canceled caller returned %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled caller did not return")
+	}
+	close(processor.release)
+	select {
+	case result := <-second:
+		if result.domain != nil || result.handle == "" || processor.callCount() != 1 {
+			t.Fatalf("remaining caller did not finish the shared analysis: %+v", result)
+		}
+	case <-ctx.Done():
+		t.Fatal("remaining caller did not return")
+	}
+	select {
+	case <-firstClosed:
+	case <-ctx.Done():
+		t.Fatal("the worker did not close the original")
+	}
 }
 
 func TestImportPublishesImportedEvidenceWithProcessorMetadata(t *testing.T) {

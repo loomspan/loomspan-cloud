@@ -29,6 +29,7 @@ type Dependencies struct {
 	Workspace    *workspace.Workspace
 	TraceLoader  TraceLoader
 	StreamOpener StreamOpener
+	FileOnly     bool
 	Processor    Processor
 	Fatal        func(error)
 	Clock        func() time.Time
@@ -77,10 +78,13 @@ func New(config Config, deps Dependencies) (*Service, error) {
 	if deps.Workspace == nil {
 		return nil, fmt.Errorf("artifact service requires a workspace")
 	}
-	if deps.TraceLoader == nil {
+	if deps.FileOnly && (deps.TraceLoader != nil || deps.StreamOpener != nil) {
+		return nil, fmt.Errorf("file-only artifact service cannot use target loaders")
+	}
+	if !deps.FileOnly && deps.TraceLoader == nil {
 		return nil, fmt.Errorf("artifact service requires a trace loader")
 	}
-	if deps.StreamOpener == nil {
+	if !deps.FileOnly && deps.StreamOpener == nil {
 		return nil, fmt.Errorf("artifact service requires a stream opener")
 	}
 	if deps.Processor == nil {
@@ -150,6 +154,10 @@ func (t realTimer) Stop() bool { return t.timer.Stop() }
 // cancellation or when no waiter remains. A successful already-installed
 // lookup returns the same handle without an upstream call.
 func (service *Service) Acquire(ctx context.Context, scope target.Scope, traceID string) (AcquiredArtifact, *consolecore.Error) {
+	if service.traceLoader == nil {
+		return AcquiredArtifact{}, consolecore.NewError(consolecore.CodeInvalidArgument,
+			"This artifact service only accepts file evidence.", "", consolecore.Details{}, nil)
+	}
 	if traceID == "" {
 		return AcquiredArtifact{}, consolecore.NewError(consolecore.CodeInvalidArgument,
 			"A trace ID is required.", string(scope.ID), consolecore.Details{}, nil)
@@ -362,8 +370,8 @@ func (service *Service) ClearAllUnused() *consolecore.Error {
 	return nil
 }
 
-// StorageSnapshot returns a side-effect-free view of the artifact cache.
-// Viewing the snapshot does not refresh any entry's last-use time.
+// StorageSnapshot returns a side-effect-free view of transient evidence and
+// aggregate cache usage. Saved originals have their own persistent collection.
 func (service *Service) StorageSnapshot() (StorageSnapshot, *consolecore.Error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -382,6 +390,9 @@ func (service *Service) StorageSnapshot() (StorageSnapshot, *consolecore.Error) 
 		Entries:        []StoredEntry{},
 	}
 	for _, entry := range service.entries {
+		if entry.key.owner.Source() == evidence.SourceSavedUpload {
+			continue
+		}
 		if entry.state == stateAcquiring {
 			snapshot.PendingAcquisitionCount++
 			snapshot.PendingWaiterCount += entry.waiters
@@ -471,6 +482,9 @@ func (service *Service) resolveOwnerLocked(ref evidence.Reference) (evidence.Own
 	}
 	if ref.Source == evidence.SourceImported {
 		return service.importedOwner, nil
+	}
+	if ref.Source == evidence.SourceSavedUpload {
+		return evidence.SavedUpload(ref.SavedNamespace), nil
 	}
 	if service.currentScopeID != ref.TargetScope {
 		return evidence.Owner{}, consolecore.NewError(consolecore.CodeTargetChanged,

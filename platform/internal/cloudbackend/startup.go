@@ -9,34 +9,39 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
+	"github.com/loomspan/loomspan-cloud/platform/internal/config"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
+	"github.com/loomspan/loomspan-cloud/platform/internal/workspace"
 	"github.com/pressly/goose/v3"
 )
 
 type RuntimeState struct {
-	Startup      cloudconfig.Startup
-	publicOrigin string
-	mcpResource  string
-	mcpMetadata  string
-	Reloadable   *cloudconfig.Reloadable
-	DB           *sql.DB
-	Verifier     *cloudauth.Verifier
-	Applications *ApplicationOperations
-	SavedUploads *savedupload.Store
-	staging      *stagingOperations
-	publications *publicationOperations
-	packHistory  retainedPackOperations
-	variables    variableSettingsStore
-	history      *applicationHistory
-	logger       *slog.Logger
+	Startup       cloudconfig.Startup
+	publicOrigin  string
+	mcpResource   string
+	mcpMetadata   string
+	Reloadable    *cloudconfig.Reloadable
+	DB            *sql.DB
+	Verifier      *cloudauth.Verifier
+	Applications  *ApplicationOperations
+	SavedUploads  *savedupload.Store
+	savedAnalysis savedAnalysisRuntime
+	staging       *stagingOperations
+	publications  *publicationOperations
+	packHistory   retainedPackOperations
+	variables     variableSettingsStore
+	history       *applicationHistory
+	logger        *slog.Logger
 }
 
 func (backend *Backend) Runtime() (RuntimeState, bool) {
@@ -56,6 +61,8 @@ type StartupDependencies struct {
 	PackRoot string
 	// ManualUploadsRoot overrides the deployed upload mount for disposable fixtures.
 	ManualUploadsRoot string
+	// SavedAnalysisWorkspace selects the installation's reusable, pod-local workspace.
+	SavedAnalysisWorkspace string
 	// ApplicationHistoryPath overrides the deployed database path for disposable fixtures.
 	ApplicationHistoryPath string
 	// invocationClock controls arrival and retention time in disposable fixtures.
@@ -159,6 +166,10 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		db.Close()
 		return
 	}
+	state.savedAnalysis, err = openSavedAnalysis(loop.deps.SavedAnalysisWorkspace)
+	if err != nil {
+		loop.logger.Warn("Cloud saved upload analysis cache unavailable", "error", err)
+	}
 	recovery := &publicationRecovery{ops: state.publications, store: store, observer: &loop.controller.proxy.observer,
 		controller: loop.controller}
 	state.logger = loop.logger
@@ -175,6 +186,52 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		next.Reloadable = reloadable
 		current.Store(&next)
 	}
+}
+
+type savedAnalysisRuntime struct {
+	root      string
+	workspace *workspace.Workspace
+	artifacts *artifact.Service
+	queries   *traceanalysis.Service
+}
+
+func openSavedAnalysis(path string) (savedAnalysisRuntime, error) {
+	var state savedAnalysisRuntime
+	var err error
+	if path == "" {
+		state.root, err = os.MkdirTemp("", "loomspan-cloud-analysis-")
+		if err != nil {
+			return savedAnalysisRuntime{}, err
+		}
+		path = filepath.Join(state.root, "workspace")
+	}
+	state.workspace, err = workspace.Open(path)
+	if err == nil {
+		state.queries = traceanalysis.NewService(nil)
+		state.artifacts, err = artifact.New(artifact.Config{MaxBytes: config.DefaultMaxBytes, IdleTTL: config.DefaultIdleTTL}, artifact.Dependencies{
+			Workspace: state.workspace, Processor: state.queries, FileOnly: true,
+		})
+	}
+	if err != nil {
+		return savedAnalysisRuntime{}, errors.Join(err, state.close())
+	}
+	state.queries.SetArtifactService(state.artifacts)
+	return state, nil
+}
+
+func (state savedAnalysisRuntime) close() error {
+	if state.artifacts != nil {
+		state.artifacts.Close()
+	}
+	if state.workspace != nil {
+		if err := errors.Join(state.workspace.Cleanup(), state.workspace.Close()); err != nil {
+			return err
+		}
+	}
+	if state.root != "" {
+		return os.RemoveAll(state.root)
+	}
+	return nil
 }
 
 func (loop startupLoop) closeInterruptedPublications(ctx context.Context, store postgresPublicationStore) bool {

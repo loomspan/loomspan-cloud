@@ -21,6 +21,12 @@ type applicationDiscovery struct {
 	DocumentationURL string          `json:"documentationUrl"`
 }
 
+type discoverableApplication struct {
+	namespace string
+	role      ApplicationRole
+	state     ApplicationState
+}
+
 type applicationMember struct {
 	Email string          `json:"email"`
 	Role  ApplicationRole `json:"role"`
@@ -45,6 +51,25 @@ func normalizePublicOrigin(raw string) (string, error) {
 }
 
 func (operations *ApplicationOperations) ListApplications(ctx context.Context, caller cloudauth.Caller) ([]applicationDiscovery, error) {
+	rows, err := operations.discoverApplications(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]applicationDiscovery, 0, len(rows))
+	for _, row := range rows {
+		if operations.publicOrigin == "" {
+			return nil, fmt.Errorf("%w: public origin unavailable", ErrApplicationAccess)
+		}
+		apps = append(apps, applicationDiscovery{
+			ApplicationID: row.namespace, Namespace: row.namespace, Role: row.role,
+			DocumentationURL: operations.publicOrigin + createApplicationPath + "/" +
+				url.PathEscape(row.namespace) + applicationDocumentationSuffix,
+		})
+	}
+	return apps, nil
+}
+
+func (operations *ApplicationOperations) discoverApplications(ctx context.Context, caller cloudauth.Caller) ([]discoverableApplication, error) {
 	if caller.Email() == "" {
 		return nil, cloudauth.ErrInvalidCredential
 	}
@@ -53,17 +78,6 @@ func (operations *ApplicationOperations) ListApplications(ctx context.Context, c
 	apps, err := operations.store.discover(ctx, caller.Email())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
-	}
-	for index := range apps {
-		if operations.publicOrigin == "" {
-			return nil, fmt.Errorf("%w: public origin unavailable", ErrApplicationAccess)
-		}
-		apps[index].ApplicationID = apps[index].Namespace
-		apps[index].DocumentationURL = operations.publicOrigin + createApplicationPath + "/" +
-			url.PathEscape(apps[index].Namespace) + applicationDocumentationSuffix
-	}
-	if apps == nil {
-		apps = []applicationDiscovery{}
 	}
 	return apps, nil
 }
@@ -145,21 +159,22 @@ func (operations *ApplicationOperations) editMember(ctx context.Context, caller 
 	return nil
 }
 
-func (store postgresApplicationStore) discover(ctx context.Context, email string) ([]applicationDiscovery, error) {
+func (store postgresApplicationStore) discover(ctx context.Context, email string) ([]discoverableApplication, error) {
 	rows, err := store.db.QueryContext(ctx, `
-		SELECT a.namespace, 'Owner' AS role FROM cloud_owners AS o
+		SELECT a.namespace, 'Owner' AS role, a.lifecycle_state FROM cloud_owners AS o
 		JOIN cloud_applications AS a ON a.owner_id = o.id WHERE o.email = $1
 		UNION ALL
-		SELECT namespace, role FROM cloud_application_memberships WHERE email = $1
+		SELECT a.namespace, m.role, a.lifecycle_state FROM cloud_application_memberships AS m
+		JOIN cloud_applications AS a ON a.namespace = m.namespace WHERE m.email = $1
 		ORDER BY namespace`, email)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	apps := []applicationDiscovery{}
+	apps := []discoverableApplication{}
 	for rows.Next() {
-		var app applicationDiscovery
-		if err := rows.Scan(&app.Namespace, &app.Role); err != nil {
+		var app discoverableApplication
+		if err := rows.Scan(&app.namespace, &app.role, &app.state); err != nil {
 			return nil, err
 		}
 		apps = append(apps, app)

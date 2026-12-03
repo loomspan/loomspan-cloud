@@ -54,7 +54,7 @@ func (store *applicationSpy) findAccessible(_ context.Context, email, namespace 
 	return applicationAccess{app: store.app, role: role}, nil
 }
 
-func (store *applicationSpy) discover(context.Context, string) ([]applicationDiscovery, error) {
+func (store *applicationSpy) discover(context.Context, string) ([]discoverableApplication, error) {
 	store.discoveries++
 	return nil, nil
 }

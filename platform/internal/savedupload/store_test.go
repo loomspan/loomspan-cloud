@@ -414,6 +414,101 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 	})
 }
 
+func TestSavedUploadDeleteAllContinues(t *testing.T) {
+	root := temporaryRoot(t)
+	store := testStore(root)
+	raw := fixture(t)
+	for _, namespace := range []string{"a-first", "c-last"} {
+		_, domain := store.Save(t.Context(), saveRequest(namespace, raw, confirmed))
+		requireSuccess(t, domain)
+	}
+	collection := filepath.Join(root, "ns-c-last")
+	brokenHeader := filepath.Join(collection, traceFilename("broken-header"))
+	paths := []string{
+		filepath.Join(t.TempDir(), "disk-source.ndjson"),
+		filepath.Join(t.TempDir(), "transient-sentinel"),
+		filepath.Join(root, "unrelated"),
+		filepath.Join(collection, ".stage-orphan"),
+	}
+	for _, path := range paths {
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(brokenHeader, []byte("unreadable trace header"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var failedPath string
+	var attempts int
+	result, domain := store.deleteAll(func(root *os.Root, name string) error {
+		attempts++
+		if attempts == 2 {
+			failedPath = filepath.Join(root.Name(), name)
+			return errors.New("test removal failure")
+		}
+		return root.Remove(name)
+	})
+	requireSuccess(t, domain)
+	if result != (DeleteAllResult{DeletedCount: 2, FailedCount: 1}) || attempts != 3 {
+		t.Fatalf("bulk removal = %+v, attempted %d", result, attempts)
+	}
+	if _, err := os.Stat(failedPath); err != nil {
+		t.Fatalf("failed item did not survive: %v", err)
+	}
+	result, domain = store.DeleteAll()
+	requireSuccess(t, domain)
+	if result != (DeleteAllResult{DeletedCount: 1}) {
+		t.Fatalf("bulk retry = %+v", result)
+	}
+	result, domain = store.DeleteAll()
+	requireSuccess(t, domain)
+	if result != (DeleteAllResult{}) {
+		t.Fatalf("empty bulk retry = %+v", result)
+	}
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(content, raw) {
+			t.Fatalf("bulk removal changed %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestSavedUploadDeleteAllReportsCollectionScanFailure(t *testing.T) {
+	root := temporaryRoot(t)
+	store := testStore(root)
+	for _, namespace := range []string{"a-first", "b-unavailable", "c-last"} {
+		_, domain := store.Save(t.Context(), saveRequest(namespace, fixture(t), confirmed))
+		requireSuccess(t, domain)
+	}
+	unavailable := filepath.Join(root, "ns-b-unavailable")
+	result, domain := store.deleteAll(func(root *os.Root, name string) error {
+		if filepath.Base(root.Name()) == "ns-a-first" {
+			if err := os.Rename(unavailable, unavailable+".held"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(unavailable, []byte("non-directory"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root.Remove(name)
+	})
+	requireCode(t, domain, consolecore.CodeLocalStorageUnavailable)
+	if result != (DeleteAllResult{DeletedCount: 2}) {
+		t.Fatalf("scan failure lost partial counts: %+v", result)
+	}
+	if err := os.Remove(unavailable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(unavailable+".held", unavailable); err != nil {
+		t.Fatal(err)
+	}
+	result, domain = store.DeleteAll()
+	requireSuccess(t, domain)
+	if result != (DeleteAllResult{DeletedCount: 1}) {
+		t.Fatalf("retry after a failed scan = %+v", result)
+	}
+}
+
 func testStore(root string) *Store {
 	return New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), 0)
 }

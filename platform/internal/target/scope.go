@@ -23,8 +23,13 @@ type Scope struct {
 }
 
 func (scope Scope) Probe(parent context.Context) (applicationclient.Instance, error) {
-	if scope.client == nil || scope.credential == nil {
-		return applicationclient.Instance{}, fmt.Errorf("target scope has no application access")
+	if scope.credential == nil {
+		return applicationclient.Instance{}, consolecore.NewError(consolecore.CodeTargetAuthentication,
+			"An application key is required.", string(scope.ID), consolecore.Details{}, nil)
+	}
+	if scope.client == nil {
+		return applicationclient.Instance{}, consolecore.NewError(consolecore.CodeTargetUnavailable,
+			"The selected target has no application access.", string(scope.ID), consolecore.Details{}, nil)
 	}
 	operation, cancel := context.WithCancel(parent)
 	stop := context.AfterFunc(scope.Context, cancel)

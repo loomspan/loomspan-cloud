@@ -30,6 +30,8 @@ spec:
           env:
             - name: LOOMSPAN_PUBLIC_ORIGIN
               value: '__PUBLIC_ORIGIN__'
+            - name: LOOMSPAN_SAVED_ANALYSIS_WORKSPACE
+              value: /var/run/loomspan/saved-analysis/workspace
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -55,6 +57,8 @@ spec:
               subPath: manual-uploads
             - name: history
               mountPath: /var/lib/loomspan/application-history
+            - name: saved-analysis
+              mountPath: /var/run/loomspan/saved-analysis
             - name: data
               mountPath: /etc/loomspan/config
               subPath: config
@@ -78,6 +82,9 @@ spec:
         - name: history
           persistentVolumeClaim:
             claimName: loomspan-history
+        - name: saved-analysis
+          emptyDir:
+            sizeLimit: 5Gi
         - name: postgres
           secret:
             secretName: __POSTGRES_SECRET__

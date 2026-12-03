@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -117,6 +118,9 @@ func (store *Store) Usage(namespace string) (int64, *consolecore.Error) {
 		if err != nil {
 			return 0, storageError(namespace, err)
 		}
+		if info.Size() > math.MaxInt64-usage {
+			return 0, storageError(namespace, errors.New("saved upload usage exceeds the supported range"))
+		}
 		usage += info.Size()
 	}
 	return usage, nil
@@ -125,19 +129,27 @@ func (store *Store) Usage(namespace string) (int64, *consolecore.Error) {
 // OpenRaw returns a seekable snapshot with size and confirmation time measured
 // on the selected handle. The caller closes the file.
 func (store *Store) OpenRaw(namespace, traceID string) (io.ReadSeekCloser, Entry, *consolecore.Error) {
+	file, snapshot, domain := store.openSnapshot(namespace, traceID)
+	if domain != nil {
+		return nil, Entry{}, domain
+	}
+	return file, entryFromInfo(namespace, traceID, snapshot), nil
+}
+
+func (store *Store) openSnapshot(namespace, traceID string) (*os.File, os.FileInfo, *consolecore.Error) {
 	if !validIdentity(namespace, traceID) {
-		return nil, Entry{}, invalidArgument(namespace)
+		return nil, nil, invalidArgument(namespace)
 	}
 	collection, err := store.openNamespace(namespace, false)
 	if err != nil {
-		return nil, Entry{}, entryError(namespace, err)
+		return nil, nil, entryError(namespace, err)
 	}
 	defer collection.Close()
 	file, info, err := openRegular(collection, traceFilename(traceID))
 	if err != nil {
-		return nil, Entry{}, entryError(namespace, err)
+		return nil, nil, entryError(namespace, err)
 	}
-	return file, entryFromInfo(namespace, traceID, info), nil
+	return file, info, nil
 }
 
 func (store *Store) Inspect(ctx context.Context, namespace, traceID string) (Upload, *consolecore.Error) {
@@ -172,14 +184,70 @@ func (store *Store) Delete(namespace, traceID string) *consolecore.Error {
 		return entryError(namespace, err)
 	}
 	defer collection.Close()
-	filename := traceFilename(traceID)
-	if _, err := statRegular(collection, filename); err != nil {
-		return entryError(namespace, err)
+	return entryErrorIfFailed(namespace, removeCommitted(collection, traceFilename(traceID), (*os.Root).Remove))
+}
+
+type DeleteAllResult struct {
+	DeletedCount int `json:"deletedCount"`
+	FailedCount  int `json:"failedCount"`
+}
+
+func (store *Store) DeleteAll() (DeleteAllResult, *consolecore.Error) {
+	return store.deleteAll((*os.Root).Remove)
+}
+
+func (store *Store) deleteAll(remove func(*os.Root, string) error) (DeleteAllResult, *consolecore.Error) {
+	var result DeleteAllResult
+	root, err := store.openRoot()
+	if err != nil {
+		return result, storageError("", err)
 	}
-	if err := collection.Remove(filename); err != nil {
-		return entryError(namespace, err)
+	defer root.Close()
+	directories, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return result, storageError("", err)
 	}
-	return nil
+	var scanFailure *consolecore.Error
+	for _, directory := range directories {
+		namespace, hasPrefix := strings.CutPrefix(directory.Name(), namespacePrefix)
+		if !hasPrefix || !directory.IsDir() || !skillidentity.ValidNamespace(namespace) {
+			continue
+		}
+		collection, err := openCollection(root, directory.Name())
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			var names []string
+			names, err = committedFilenames(collection)
+			for _, name := range names {
+				if removeCommitted(collection, name, remove) != nil {
+					result.FailedCount++
+				} else {
+					result.DeletedCount++
+				}
+			}
+			collection.Close()
+		}
+		if err != nil && scanFailure == nil {
+			scanFailure = storageError(namespace, err)
+		}
+	}
+	return result, scanFailure
+}
+
+func entryErrorIfFailed(namespace string, err error) *consolecore.Error {
+	if err == nil {
+		return nil
+	}
+	return entryError(namespace, err)
+}
+
+func removeCommitted(collection *os.Root, name string, remove func(*os.Root, string) error) error {
+	if _, err := statRegular(collection, name); err != nil {
+		return err
+	}
+	return remove(collection, name)
 }
 
 func committedFilenames(collection *os.Root) ([]string, error) {

@@ -22,9 +22,75 @@ type analysisRequest struct {
 	Cursor   string `json:"cursor,omitempty"`
 }
 
+var analysisHandlers = map[string]func(*Router, http.ResponseWriter, *http.Request, string){
+	"summary":            (*Router).traceAnalysisSummary,
+	"plans":              (*Router).traceAnalysisPlans,
+	"frames":             (*Router).traceAnalysisFrames,
+	"records":            (*Router).traceAnalysisRecords,
+	"usage":              (*Router).traceAnalysisUsage,
+	"attempts":           (*Router).traceAnalysisAttempts,
+	"retries":            (*Router).traceAnalysisRetries,
+	"validation-links":   (*Router).traceAnalysisValidationLinks,
+	"failures":           (*Router).traceAnalysisFailures,
+	"failure-diagnostic": (*Router).traceAnalysisFailureDiagnostic,
+	"gaps":               (*Router).traceAnalysisGaps,
+	"uncertainties":      (*Router).traceAnalysisUncertainties,
+	"search":             (*Router).traceAnalysisSearch,
+	"content-range":      (*Router).traceAnalysisPayloadRange,
+	"raw-record-range":   (*Router).traceAnalysisRawRecordRange,
+}
+
+type savedAnalysisRoute struct {
+	traceID    string
+	resolve    func(http.ResponseWriter, *http.Request) (evidence.Reference, artifact.Handle, bool)
+	writeError func(http.ResponseWriter, *consolecore.Error)
+}
+
+// ServeSavedAnalysis reuses the Console query handlers after a scoped adapter
+// supplies its authorized resolver and its own domain error writer.
+func ServeSavedAnalysis(w http.ResponseWriter, r *http.Request, operation, traceID string, analysis TraceAnalysisService,
+	resolve func(http.ResponseWriter, *http.Request) (evidence.Reference, artifact.Handle, bool),
+	writeDomain func(http.ResponseWriter, *consolecore.Error),
+) {
+	handler := analysisHandlers[operation]
+	if handler == nil {
+		writeDomain(w, consolecore.NewError(consolecore.CodeNotFound, "Trace analysis operation not found.", "", consolecore.Details{}, nil))
+		return
+	}
+	if analysis == nil {
+		writeDomain(w, consolecore.NewError(consolecore.CodeLocalStorageUnavailable, "Trace analysis is unavailable.", "", consolecore.Details{}, nil))
+		return
+	}
+	router := &Router{options: Options{TraceAnalysis: analysis}, savedAnalysis: &savedAnalysisRoute{traceID: traceID, resolve: resolve, writeError: writeDomain}}
+	handler(router, w, r, "")
+}
+
+func (router *Router) analysisInvalid(w http.ResponseWriter, message string) {
+	if router.savedAnalysis != nil {
+		router.savedAnalysis.writeError(w, consolecore.NewError(consolecore.CodeInvalidArgument, message, "", consolecore.Details{}, nil))
+		return
+	}
+	writeError(w, http.StatusBadRequest, "INVALID_REQUEST", message)
+}
+
+func (router *Router) analysisDomainError(w http.ResponseWriter, ref evidence.Reference, domain *consolecore.Error) {
+	if router.savedAnalysis != nil {
+		router.savedAnalysis.writeError(w, domain)
+		return
+	}
+	writeEvidenceDomainError(w, ref, domain)
+}
+
 // analysis resolves consistently while retaining precise domain errors.  The
 // small wrapper also keeps every response scope-published.
 func (router *Router) resolveAnalysis(response http.ResponseWriter, request *http.Request, body *analysisRequest) (evidence.Reference, artifact.Handle, bool) {
+	if route := router.savedAnalysis; route != nil {
+		if (body.TraceID != "" && body.TraceID != route.traceID) || (body.Source != "" && body.Source != string(evidence.SourceSavedUpload)) {
+			router.analysisInvalid(response, "Select the saved upload identified by the request path.")
+			return evidence.Reference{}, "", false
+		}
+		return route.resolve(response, request)
+	}
 	if router.options.TraceAnalysis == nil || router.options.Artifacts == nil {
 		reportUnavailable(response)
 		writeError(response, 500, "CONSOLE_ERROR", "Trace analysis is unavailable.")
@@ -55,7 +121,7 @@ func (router *Router) resolveAnalysis(response http.ResponseWriter, request *htt
 func (router *Router) traceAnalysisSummary(w http.ResponseWriter, r *http.Request, _ string) {
 	var b analysisRequest
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b)
@@ -64,7 +130,7 @@ func (router *Router) traceAnalysisSummary(w http.ResponseWriter, r *http.Reques
 	}
 	v, d := router.options.TraceAnalysis.GetSummary(r.Context(), s, traceanalysis.SummaryRequest{Handle: h})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	router.writeEvidenceJSON(w, s, summaryDTO{EntrySkill: v.EntrySkill, GenerationID: v.GenerationID, EntryNamespace: v.EntryNamespace, NamespaceGenerationIDs: maps.Clone(v.NamespaceGenerationIDs), Source: s.Source, TargetScopeID: string(s.TargetScope), TraceID: v.Context.TraceID, SessionID: v.Context.SessionID, Outcome: v.Outcome, TerminalFailureID: v.TerminalFailureID, ConfiguredLimits: configuredLimitsDTOValue(v.ConfiguredLimits), RecordCount: v.RecordCount, FrameCount: v.FrameCount, PlanCount: v.PlanCount, AttemptCount: v.AttemptCount, RetryCount: v.RetryCount, ValidationCount: v.ValidationCount, FailureCount: v.FailureCount, PayloadCount: v.PayloadCount, GapCount: v.GapCount, UncertaintyCount: v.UncertaintyCount, RootFrameIDs: append([]string{}, v.RootFrameIDs...), AttributedUsage: usageDTOValue(v.AttributedUsage), TerminalUsage: usageDTOValue(v.TerminalUsage), UnattributedUsage: usageDTOValue(v.UnattributedUsage), UnframedAttributedUsage: usageDTOValue(v.UnframedAttributed), UsageComplete: v.UsageComplete})
@@ -76,7 +142,7 @@ func (router *Router) traceAnalysisPlans(w http.ResponseWriter, r *http.Request,
 		PlanID string `json:"planId,omitempty"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -87,7 +153,7 @@ func (router *Router) traceAnalysisPlans(w http.ResponseWriter, r *http.Request,
 		Handle: h, PlanID: b.PlanID, PageSize: b.PageSize, Cursor: b.Cursor, Admit: newPlanPageAdmission(s),
 	})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]planDTO, 0, len(v.Items))
@@ -135,7 +201,7 @@ func (router *Router) traceAnalysisFrames(w http.ResponseWriter, r *http.Request
 		Projection traceanalysis.FrameProjection `json:"projection"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -144,7 +210,7 @@ func (router *Router) traceAnalysisFrames(w http.ResponseWriter, r *http.Request
 	}
 	v, d := router.options.TraceAnalysis.QueryFrames(r.Context(), s, traceanalysis.FrameQuery{Handle: h, Filter: b.Filter, Order: b.Order, Projection: b.Projection, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]frameDTO, 0, len(v.Items))
@@ -162,7 +228,7 @@ func (router *Router) traceAnalysisRecords(w http.ResponseWriter, r *http.Reques
 		InlineContent  bool                               `json:"inlineContent"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -171,7 +237,7 @@ func (router *Router) traceAnalysisRecords(w http.ResponseWriter, r *http.Reques
 	}
 	v, d := router.options.TraceAnalysis.QueryRecords(r.Context(), s, traceanalysis.RecordQuery{Handle: h, Filter: b.Filter, Representation: b.Representation, InlineContent: b.InlineContent, PageSize: b.PageSize, Cursor: b.Cursor, Admit: newRecordPageAdmission(s)})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]recordDTO, 0, len(v.Items))
@@ -183,7 +249,7 @@ func (router *Router) traceAnalysisRecords(w http.ResponseWriter, r *http.Reques
 func (router *Router) traceAnalysisUsage(w http.ResponseWriter, r *http.Request, _ string) {
 	var b analysisRequest
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b)
@@ -192,7 +258,7 @@ func (router *Router) traceAnalysisUsage(w http.ResponseWriter, r *http.Request,
 	}
 	v, d := router.options.TraceAnalysis.GetUsageBreakdown(r.Context(), s, h)
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	router.writeEvidenceJSON(w, s, usageDTO{Source: s.Source, TargetScopeID: string(s.TargetScope), Attributed: usageDTOValue(v.Attributed), Unattributed: usageDTOValue(v.Unattributed), UnframedAttributed: usageDTOValue(v.UnframedAttributed), Terminal: usageDTOValue(v.Terminal)})
@@ -208,7 +274,7 @@ func (router *Router) traceAnalysisAttempts(w http.ResponseWriter, r *http.Reque
 	}
 	v, d := router.options.TraceAnalysis.QueryAttempts(r.Context(), s, traceanalysis.AttemptQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]attemptDTO, 0, len(v.Items))
@@ -233,7 +299,7 @@ func (router *Router) traceAnalysisRetries(w http.ResponseWriter, r *http.Reques
 	}
 	v, d := router.options.TraceAnalysis.QueryRetries(r.Context(), s, traceanalysis.RetryQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]retryDTO, 0, len(v.Items))
@@ -253,7 +319,7 @@ func (router *Router) traceAnalysisValidationLinks(w http.ResponseWriter, r *htt
 	}
 	v, d := router.options.TraceAnalysis.QueryValidationLinks(r.Context(), s, traceanalysis.ValidationQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]validationDTO, 0, len(v.Items))
@@ -273,7 +339,7 @@ func (router *Router) traceAnalysisFailures(w http.ResponseWriter, r *http.Reque
 	}
 	v, d := router.options.TraceAnalysis.QueryFailures(r.Context(), s, traceanalysis.FailureQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]failureDTO, 0, len(v.Items))
@@ -293,11 +359,11 @@ func (router *Router) traceAnalysisFailureDiagnostic(w http.ResponseWriter, r *h
 		Ordinal   *int   `json:"ordinal"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	if b.Ordinal == nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -306,7 +372,7 @@ func (router *Router) traceAnalysisFailureDiagnostic(w http.ResponseWriter, r *h
 	}
 	v, d := router.options.TraceAnalysis.GetFailureDiagnostic(r.Context(), s, traceanalysis.FailureDiagnosticRequest{Handle: h, FailureID: b.FailureID, Ordinal: *b.Ordinal})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	desc := diagnosticDescriptorDTO{Ordinal: v.Descriptor.Ordinal, Kind: v.Descriptor.Kind, ContentType: v.Descriptor.ContentType, Truncated: v.Descriptor.Truncated, CaptureLimitBytes: v.Descriptor.CaptureLimitBytes, DecodedBytes: v.Descriptor.DecodedBytes}
@@ -323,7 +389,7 @@ func (router *Router) traceAnalysisGaps(w http.ResponseWriter, r *http.Request, 
 	}
 	v, d := router.options.TraceAnalysis.QueryGaps(r.Context(), s, traceanalysis.GapQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]gapDTO, 0, len(v.Items))
@@ -343,7 +409,7 @@ func (router *Router) traceAnalysisUncertainties(w http.ResponseWriter, r *http.
 	}
 	v, d := router.options.TraceAnalysis.QueryUncertainties(r.Context(), s, traceanalysis.UncertaintyQuery{Handle: h, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]uncertaintyDTO, 0, len(v.Items))
@@ -354,7 +420,7 @@ func (router *Router) traceAnalysisUncertainties(w http.ResponseWriter, r *http.
 }
 func (router *Router) decodeAnalysis(w http.ResponseWriter, r *http.Request, b *analysisRequest) bool {
 	if decodeJSONLimit(r, b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return false
 	}
 	return true
@@ -365,7 +431,7 @@ func (router *Router) traceAnalysisSearch(w http.ResponseWriter, r *http.Request
 		Text string `json:"text"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -374,7 +440,7 @@ func (router *Router) traceAnalysisSearch(w http.ResponseWriter, r *http.Request
 	}
 	v, d := router.options.TraceAnalysis.Search(r.Context(), s, traceanalysis.SearchQuery{Handle: h, Text: b.Text, PageSize: b.PageSize, Cursor: b.Cursor})
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	items := make([]searchDTO, 0, len(v.Items))
@@ -407,7 +473,7 @@ func (router *Router) traceAnalysisRange(w http.ResponseWriter, r *http.Request,
 		ContinueCursor string `json:"continueCursor"`
 	}
 	if decodeJSONLimit(r, &b, maxTraceAnalysisJSONBody) != nil {
-		writeError(w, 400, "INVALID_REQUEST", "Invalid request.")
+		router.analysisInvalid(w, "Invalid request.")
 		return
 	}
 	s, h, ok := router.resolveAnalysis(w, r, &b.analysisRequest)
@@ -419,19 +485,19 @@ func (router *Router) traceAnalysisRange(w http.ResponseWriter, r *http.Request,
 	var d *consolecore.Error
 	if payload {
 		if b.ContentRef == "" || b.RecordSequence != 0 {
-			writeError(w, 400, "INVALID_REQUEST", "A content reference is required.")
+			router.analysisInvalid(w, "A content reference is required.")
 			return
 		}
 		v, d = router.options.TraceAnalysis.ReadContentRange(r.Context(), s, q)
 	} else {
 		if b.RecordSequence < 1 || b.ContentRef != "" {
-			writeError(w, 400, "INVALID_REQUEST", "A record sequence is required.")
+			router.analysisInvalid(w, "A record sequence is required.")
 			return
 		}
 		v, d = router.options.TraceAnalysis.ReadRawRecordRange(r.Context(), s, q)
 	}
 	if d != nil {
-		writeEvidenceDomainError(w, s, d)
+		router.analysisDomainError(w, s, d)
 		return
 	}
 	content := string(v.Content)
