@@ -310,18 +310,29 @@ func (runs *retainedRuns) scan(ctx context.Context) {
 }
 
 func (runs *retainedRuns) walk(ctx context.Context, root *os.Root, visit func(os.DirEntry)) error {
+	return walkRetainedEntries(ctx, root, runs.readDir, func(entry os.DirEntry) error {
+		visit(entry)
+		return nil
+	})
+}
+
+func walkRetainedEntries(ctx context.Context, root *os.Root, readDir func(*os.File, int) ([]os.DirEntry, error),
+	visit func(os.DirEntry) error,
+) error {
 	directory, err := root.Open(".")
 	if err != nil {
 		return err
 	}
 	defer directory.Close()
 	for ctx.Err() == nil {
-		entries, err := runs.readDir(directory, retainedDirectoryBatch)
+		entries, err := readDir(directory, retainedDirectoryBatch)
 		for _, entry := range entries {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			visit(entry)
+			if err := visit(entry); err != nil {
+				return err
+			}
 		}
 		if errors.Is(err, io.EOF) {
 			return ctx.Err()
@@ -455,6 +466,10 @@ func openRetainedNamespace(root *os.Root, namespace string) (*os.Root, os.FileIn
 	if !before.IsDir() {
 		return nil, nil, os.ErrNotExist
 	}
+	return openRetainedDirectory(root, namespace, before)
+}
+
+func openRetainedDirectory(root *os.Root, namespace string, before os.FileInfo) (*os.Root, os.FileInfo, error) {
 	app, err := root.OpenRoot(namespace)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -547,8 +562,11 @@ func (runs *retainedRuns) readCandidate(ctx context.Context, app *os.Root, direc
 		return retainedRun{}, "", err
 	}
 	current, err := app.Lstat(filename)
-	if err != nil || !sameRetainedFile(opened, current) {
-		return retainedRun{}, "", errors.Join(errRetainedChanged, err)
+	if err != nil {
+		return retainedRun{}, "", err
+	}
+	if !sameRetainedFile(opened, current) {
+		return retainedRun{}, "", errRetainedChanged
 	}
 	if evidence != traceanalysis.RetainedEligible {
 		return retainedRun{}, reason, nil

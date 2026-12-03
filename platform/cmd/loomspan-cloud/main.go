@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--run-retention-pass" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := runScheduledRetention(ctx, time.Now, time.Sleep, cloudbackend.RunRetentionPass)
+		stop()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("Retention pass stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(release.ProductVersion())
 		return
@@ -52,6 +63,7 @@ func main() {
 		os.Exit(2)
 	}
 	deps.PublicOrigin = os.Getenv("LOOMSPAN_PUBLIC_ORIGIN")
+	deps.RetentionListenAddress = os.Getenv(cloudbackend.RetentionListenAddressEnv)
 	deps.SavedAnalysisWorkspace = os.Getenv("LOOMSPAN_SAVED_ANALYSIS_WORKSPACE")
 	if !strings.HasPrefix(deps.PublicOrigin, "https://") {
 		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's HTTPS public origin.")
@@ -78,7 +90,7 @@ func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
 		return cloudbackend.StartupDependencies{}, nil
 	}
 	if len(args) != 3 || args[0] != "--expect-mission-timeout" {
-		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --expect-mission-timeout DEFAULT MAXIMUM]")
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --run-retention-pass | --expect-mission-timeout DEFAULT MAXIMUM]")
 	}
 	defaultTimeout, defaultErr := time.ParseDuration(args[1])
 	maximum, maximumErr := time.ParseDuration(args[2])
@@ -87,6 +99,22 @@ func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
 		return cloudbackend.StartupDependencies{}, fmt.Errorf("expected a valid installed default and maximum mission timeout")
 	}
 	return cloudbackend.StartupDependencies{ExpectedMissionTimeout: &policy}, nil
+}
+
+func runScheduledRetention(ctx context.Context, now func() time.Time, wait func(time.Duration),
+	pass func(context.Context, *slog.Logger) (bool, error),
+) error {
+	admitted, err := pass(ctx, slog.Default())
+	if admitted {
+		finish := now()
+		tick := finish.UTC().Truncate(5 * time.Minute)
+		// The Job may span a tick even if its pod starts after it.
+		// Keep it active until the CronJob can no longer backfill that tick.
+		if finish.Sub(tick) <= 10*time.Second {
+			wait(tick.Add(15 * time.Second).Sub(finish))
+		}
+	}
+	return err
 }
 
 func printInvokeBudgets(out io.Writer, path string) error {

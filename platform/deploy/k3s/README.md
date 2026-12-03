@@ -202,13 +202,63 @@ it to inherit the installation default. The backend caps an existing override
 at a lowered maximum when preparing a generation and keeps the original
 saved value. A serving generation keeps the timeout captured at publication.
 
+## Scheduled retention
+
+`loomspan-retention` runs one cleanup pass every five minutes in UTC. The
+CronJob skips an overlapping start, and an exclusive lock on the shared
+filesystem prevents concurrent passes even if Kubernetes delivers duplicate
+Jobs. Keep `.loomspan-retention.lock` in place. Each pass takes one configuration
+snapshot and scans the files still on disk. A pass skips cleanup when Go is
+unready or the snapshot is unavailable. Changes to active limits apply on
+the next pass.
+
+The worker has a writable mount of the `engine-traces` subdirectory and a
+read-only projection of `loomspan-retention-worker-tls`. It connects to
+`loomspan-retention-api.loomspan-management.svc:8081` over mutual TLS. Go uses
+`loomspan-retention-server-tls` and accepts the dedicated worker identity. Go
+owns settings, packs and application history. Traefik uses the public Cloud
+services on port 8080.
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management get cronjob loomspan-retention
+kubectl --context $cloudTestContext -n loomspan-management get jobs --sort-by=.metadata.creationTimestamp
+kubectl --context $cloudTestContext -n loomspan-management logs job/$retentionJob
+kubectl --context $cloudTestContext -n loomspan-management exec deployment/loomspan-cloud -- df -k /var/lib/loomspan/engine-traces
+```
+
+Use a completed retention Job name for `$retentionJob`. The successful
+measurement records give the retained engine trace count, bytes and
+observation time per namespace. Correlate these over time with free space
+from `df` and engine and pack trim audit records. For TLS or snapshot errors,
+check the two Certificate Ready conditions and Go readiness. For a cleanup
+error, check the named namespace and step in the Job log, and the backend log
+for Go-owned pack or history operations. Successful removals before a failure
+remain in the audit. After correction the next scheduled pass rescans.
+
+Before a coordinated backup, volume switch or recovery, suspend the CronJob
+and wait until its active Jobs finish before stopping the other writers.
+Resume future scheduled starts once the matching storage and backend are
+ready. The ten-second scheduling deadline limits the age of a missed tick.
+
+```powershell
+kubectl --context $cloudTestContext -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":true}}'
+kubectl --context $cloudTestContext -n loomspan-management get cronjob loomspan-retention -o 'jsonpath={.status.active[*].name}'
+# Resume after maintenance.
+kubectl --context $cloudTestContext -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":false}}'
+```
+
+During the designated installation checks, observe consecutive scheduled
+Jobs and their logs and verify the worker's two mounts. Use the shared-volume
+checks below to verify cross-node lock contention and release and same-directory
+rename, then verify retained lookup after replacing the engine.
+
 ## Failure and volume recovery
 
 Preserve the passphrase Secret, state ConfigMap, all claims and PVs, and both Longhorn volumes while diagnosing a partial installation. Verify the exact fault named by the installer using resource metadata, PV CSI references, Longhorn volume state and share service fields. A restored or replaced prerequisite can have a different UID. Treat re-establishing recorded identity as explicit storage recovery. Do not alter state to make a drift check pass. Stop writers and work from a verified backup before repairing bindings.
 
 Keep protected off-cluster encrypted Longhorn backups of both filesystems and the corresponding Postgres backup. Quiesce Go and wait for its pod to exit before taking the history backup. Back up the entire history filesystem including any SQLite sidecars, and preserve the passphrase separately. Postgres contains the application creation UUIDs used by the history rows. The shared data volume backup includes durable config and `operator-recovery/variable-encryption-key`. The key copy is a root-owned file with mode 0400 in a root-owned directory with mode 0700. Regular Go, engine and storage keepalive workloads have no mount of this directory.
 
-Use Longhorn's recovery procedure to reattach the surviving encrypted volumes or restore their backups as detached encrypted Longhorn volumes. The shared data volume uses RWX and the history volume uses RWO. Keep the saved passphrase available and inspect the names, sizes and encryption. Restore the matching Postgres database, prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine TLS credentials and a new environment Console key. The application variable Secret uses the original key from the restored shared data volume.
+Use Longhorn's recovery procedure to reattach the surviving encrypted volumes or restore their backups as detached encrypted Longhorn volumes. The shared data volume uses RWX and the history volume uses RWO. Keep the saved passphrase available and inspect the names, sizes and encryption. Restore the matching Postgres database, prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine and retention TLS credentials and a new environment Console key. The application variable Secret uses the original key from the restored shared data volume.
 
 ```powershell
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -RecoveredHistoryVolume $restoredHistoryVolume

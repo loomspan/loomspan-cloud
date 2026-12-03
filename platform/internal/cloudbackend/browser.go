@@ -12,6 +12,10 @@ const companionNameRPCPath = "/rest/v1/rpc/loomspan_pending_companion_name"
 
 func (backend *Backend) route(writer http.ResponseWriter, request *http.Request) {
 	path := request.URL.Path
+	if isRetentionPath(path) {
+		http.NotFound(writer, request)
+		return
+	}
 	if backend.browser == nil || path == "/api" || strings.HasPrefix(path, "/api/") ||
 		path == "/.well-known" || strings.HasPrefix(path, "/.well-known/") ||
 		path == mcpPath || strings.HasPrefix(path, mcpPath+"/") {

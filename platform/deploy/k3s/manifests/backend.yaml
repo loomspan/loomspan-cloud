@@ -30,6 +30,8 @@ spec:
           env:
             - name: LOOMSPAN_PUBLIC_ORIGIN
               value: '__PUBLIC_ORIGIN__'
+            - name: LOOMSPAN_RETENTION_LISTEN_ADDRESS
+              value: ':8081'
             - name: LOOMSPAN_SAVED_ANALYSIS_WORKSPACE
               value: /var/run/loomspan/saved-analysis/workspace
           securityContext:
@@ -40,6 +42,8 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            - name: retention-tls
+              containerPort: 8081
           readinessProbe:
             httpGet:
               path: /readyz
@@ -68,6 +72,9 @@ spec:
               readOnly: true
             - name: engine-tls
               mountPath: /etc/loomspan/engine-tls
+              readOnly: true
+            - name: retention-tls
+              mountPath: /etc/loomspan/retention-server-tls
               readOnly: true
             - name: console-key
               mountPath: /etc/loomspan/console
@@ -108,6 +115,15 @@ spec:
             defaultMode: 292
             items:
               - {key: api-key, path: api-key}
+        - name: retention-tls
+          secret:
+            secretName: loomspan-retention-server-tls
+            optional: false
+            defaultMode: 292
+            items:
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+              - {key: ca.crt, path: ca.crt}
         - name: variable-key
           secret:
             secretName: loomspan-variable-encryption-key
@@ -128,3 +144,17 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loomspan-retention-api
+  namespace: loomspan-management
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: loomspan-cloud
+  ports:
+    - name: retention-tls
+      port: 8081
+      targetPort: retention-tls

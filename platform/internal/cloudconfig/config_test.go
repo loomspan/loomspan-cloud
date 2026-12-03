@@ -1,12 +1,56 @@
 package cloudconfig
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestRetentionConfigSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cloud.yaml")
+	writeConfig(t, path, validStartup+`reloadable:
+  quota-defaults: {engine-trace-bytes: 15, pack-history-bytes: 25, manual-upload-bytes: 99}
+  application-overrides:
+    u1-zero: {engine-trace-bytes: 0}
+    u2-future: {pack-history-bytes: 0}
+    u3-invalid: {manual-upload-bytes: -1}
+    NOT-A-NAMESPACE: {engine-trace-bytes: 0}
+`)
+	_, config, err := ReadStartup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDefault, oldOverrides, oldSkips := config.RetentionSettings()
+	if oldDefault != (RetentionLimits{15, 25}) ||
+		!maps.Equal(oldOverrides, map[string]RetentionLimits{"u1-zero": {0, 25}, "u2-future": {15, 0}}) ||
+		!slices.Equal(oldSkips, []string{"u3-invalid"}) {
+		t.Fatalf("retention projection = %+v %+v %v", oldDefault, oldOverrides, oldSkips)
+	}
+	oldOverrides["u1-zero"] = RetentionLimits{99, 99}
+	oldSkips[0] = "u9-new"
+	_, overrides, skips := config.RetentionSettings()
+	if overrides["u1-zero"] != (RetentionLimits{0, 25}) || !slices.Equal(skips, []string{"u3-invalid"}) {
+		t.Fatal("editing the snapshot changed loaded settings")
+	}
+	writeConfig(t, path, validStartup+`reloadable:
+  quota-defaults: {engine-trace-bytes: 35, pack-history-bytes: 45}
+  application-overrides:
+    u3-invalid: {engine-trace-bytes: 0}
+`)
+	next, err := ReadReloadable(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, accepted, corrected := next.RetentionSettings()
+	if defaults != (RetentionLimits{35, 45}) || accepted["u3-invalid"] != (RetentionLimits{0, 45}) ||
+		len(corrected) != 0 || overrides["u1-zero"] != (RetentionLimits{0, 25}) || skips[0] != "u3-invalid" {
+		t.Fatalf("reloaded settings changed the earlier view or missed a correction: %v %v %v", defaults, accepted, corrected)
+	}
+}
 
 const validStartup = `startup:
   issuer: https://offline.invalid/auth/v1

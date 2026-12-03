@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,24 +27,25 @@ import (
 )
 
 type RuntimeState struct {
-	Startup       cloudconfig.Startup
-	publicOrigin  string
-	mcpResource   string
-	mcpMetadata   string
-	Reloadable    *cloudconfig.Reloadable
-	reloadChanged chan struct{}
-	DB            *sql.DB
-	Verifier      *cloudauth.Verifier
-	Applications  *ApplicationOperations
-	SavedUploads  *savedupload.Store
-	savedAnalysis savedAnalysisRuntime
-	staging       *stagingOperations
-	publications  *publicationOperations
-	packHistory   retainedPackOperations
-	variables     variableSettingsStore
-	history       *applicationHistory
-	retention     applicationRetention
-	logger        *slog.Logger
+	Startup        cloudconfig.Startup
+	publicOrigin   string
+	mcpResource    string
+	mcpMetadata    string
+	Reloadable     *cloudconfig.Reloadable
+	reloadChanged  chan struct{}
+	DB             *sql.DB
+	Verifier       *cloudauth.Verifier
+	Applications   *ApplicationOperations
+	SavedUploads   *savedupload.Store
+	savedAnalysis  savedAnalysisRuntime
+	staging        *stagingOperations
+	publications   *publicationOperations
+	packHistory    retainedPackOperations
+	variables      variableSettingsStore
+	history        *applicationHistory
+	retention      applicationRetention
+	retentionUsage *retentionUsageStore
+	logger         *slog.Logger
 }
 
 func (backend *Backend) Runtime() (RuntimeState, bool) {
@@ -56,6 +58,10 @@ func (backend *Backend) Runtime() (RuntimeState, bool) {
 type StartupDependencies struct {
 	ExpectedMissionTimeout *cloudconfig.MissionTimeoutPolicy
 	PublicOrigin           string
+	RetentionListenAddress string
+	retentionListener      net.Listener
+	retentionServerTLSDir  string
+	retentionStorageHooks  *retentionStorageHooks
 	Connect                func(context.Context, cloudconfig.Postgres) (*sql.DB, error)
 	Migrate                func(context.Context, *sql.DB) error
 	IssuerTransport        http.RoundTripper
@@ -164,7 +170,8 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	state.Applications = &ApplicationOperations{store: postgresApplicationStore{db}, publicOrigin: publicOrigin, log: state.history}
 	state.variables = postgresVariableStore{db: db, key: key, log: state.history}
 	packs := packStore{root: packRoot}
-	state.retention = applicationRetention{db: db, packs: packs, history: history}
+	state.retention = applicationRetention{db: db, packs: packs, history: history, hooks: loop.deps.retentionStorageHooks}
+	state.retentionUsage = &retentionUsageStore{entries: make(map[string]retentionUsageEntry)}
 	state.packHistory = retainedPackOperations{db: db, packs: packs}
 	state.staging = newStagingOperations(ctx, postgresStagingStore{db: db, packs: packs, log: state.history},
 		state.Startup.MissionTimeout, state.variables.configuredNames, loop.placement, loop.logger)

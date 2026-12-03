@@ -62,6 +62,132 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestInstallerRetention(t *testing.T) {
+	test := setupInstaller(t)
+	test.run(t, "Prepare", "")
+	if test.fixture(t).Objects["cronjob/"+managementNS+"/loomspan-retention"] != nil {
+		t.Fatal("Prepare installed retention")
+	}
+	test.run(t, "Initialize", "")
+	if test.fixture(t).Objects["cronjob/"+managementNS+"/loomspan-retention"] == nil {
+		t.Fatal("Initialize did not install the retention CronJob")
+	}
+	assertRetentionInstallation(t, test, 0)
+	offset := len(readEvents(t, test.dir))
+	test.run(t, "Reconcile", "")
+	assertRetentionInstallation(t, test, offset)
+	t.Run("existing retention prevents fresh installation", func(t *testing.T) {
+		fresh := setupInstaller(t)
+		const key = "cronjob/" + managementNS + "/loomspan-retention"
+		existing := fresh.fixture(t)
+		existing.Objects[key] = test.fixture(t).Objects[key]
+		fresh.write(t, existing)
+		fresh.run(t, "Initialize", "Found cronjob/loomspan-retention")
+		if fresh.fixture(t).Objects["deployment/"+managementNS+"/loomspan-cloud"] != nil {
+			t.Fatal("existing retention allowed fresh storage provisioning")
+		}
+	})
+}
+
+func assertRetentionInstallation(t *testing.T, test installerFixture, offset int) {
+	t.Helper()
+	installed := test.fixture(t)
+	cron := installed.Objects["cronjob/"+managementNS+"/loomspan-retention"]
+	if cron == nil {
+		t.Fatal("missing installed retention CronJob")
+	}
+	spec := child(cron, "spec")
+	job := child(child(spec, "jobTemplate"), "spec")
+	pod := child(child(job, "template"), "spec")
+	container := pod["containers"].([]any)[0].(map[string]any)
+	security := child(pod, "securityContext")
+	containerSecurity := child(container, "securityContext")
+	if cron["apiVersion"] != "batch/v1" || child(cron, "metadata")["namespace"] != managementNS ||
+		spec["schedule"] != "*/5 * * * *" || spec["timeZone"] != "Etc/UTC" ||
+		spec["concurrencyPolicy"] != "Forbid" || spec["startingDeadlineSeconds"] != float64(10) ||
+		job["parallelism"] != float64(1) || job["completions"] != float64(1) || job["backoffLimit"] != float64(0) ||
+		pod["restartPolicy"] != "Never" || pod["automountServiceAccountToken"] != false ||
+		security["runAsUser"] != float64(10001) || security["runAsGroup"] != float64(10001) || security["runAsNonRoot"] != true ||
+		child(security, "seccompProfile")["type"] != "RuntimeDefault" ||
+		containerSecurity["allowPrivilegeEscalation"] != false || containerSecurity["readOnlyRootFilesystem"] != true ||
+		!equalStrings(child(containerSecurity, "capabilities")["drop"], "ALL") ||
+		container["image"] != "example.invalid/loomspan:fixture" || !equalStrings(container["args"], "--run-retention-pass") {
+		t.Fatal("unexpected retention schedule, pod security or image")
+	}
+	mounts := container["volumeMounts"].([]any)
+	volumes := pod["volumes"].([]any)
+	if len(mounts) != 2 || len(volumes) != 2 {
+		t.Fatal("retention should have exactly the trace and TLS mounts")
+	}
+	data, tlsMount := mounts[0].(map[string]any), mounts[1].(map[string]any)
+	if data["name"] != "data" || data["subPath"] != "engine-traces" || data["readOnly"] != false ||
+		data["mountPath"] != "/var/lib/loomspan/engine-traces" ||
+		child(volumes[0].(map[string]any), "persistentVolumeClaim")["claimName"] != "loomspan-data" ||
+		tlsMount["name"] != "retention-tls" || tlsMount["readOnly"] != true ||
+		tlsMount["mountPath"] != "/etc/loomspan/retention-worker-tls" ||
+		child(volumes[1].(map[string]any), "secret")["secretName"] != "loomspan-retention-worker-tls" {
+		t.Fatal("retention mount scope or identity changed")
+	}
+	service := child(installed.Objects["service/"+managementNS+"/loomspan-retention-api"], "spec")
+	ports := service["ports"].([]any)
+	if len(ports) != 1 || service["type"] != "ClusterIP" ||
+		child(service, "selector")["app.kubernetes.io/name"] != "loomspan-cloud" ||
+		ports[0].(map[string]any)["port"] != float64(8081) || ports[0].(map[string]any)["targetPort"] != "retention-tls" {
+		t.Fatal("unexpected private Service")
+	}
+	for _, name := range []string{"loomspan-retention-server-tls", "loomspan-retention-worker-tls"} {
+		cert := child(installed.Objects["certificate/"+managementNS+"/"+name], "spec")
+		if cert["secretName"] != name || child(cert, "issuerRef")["name"] != "fixture-issuer" ||
+			child(cert, "issuerRef")["kind"] != "ClusterIssuer" || child(cert, "privateKey")["rotationPolicy"] != "Always" {
+			t.Fatal("retention identity does not use the selected installation issuer")
+		}
+		if name == "loomspan-retention-server-tls" {
+			if !equalStrings(cert["dnsNames"], "loomspan-retention-api.loomspan-management.svc") ||
+				!equalStrings(cert["usages"], "digital signature", "server auth") || cert["uris"] != nil {
+				t.Fatal("retention server identity changed")
+			}
+		} else if !equalStrings(cert["uris"], "spiffe://loomspan-cloud/management/retention") ||
+			!equalStrings(cert["usages"], "digital signature", "client auth") || cert["dnsNames"] != nil {
+			t.Fatal("retention worker identity changed")
+		}
+	}
+	certs, backend, applied, dryRun := -1, -1, -1, -1
+	for i, event := range readEvents(t, test.dir)[offset:] {
+		for _, obj := range event.Documents {
+			name := child(obj, "metadata")["name"]
+			switch obj["kind"] {
+			case "CronJob":
+				if name != "loomspan-retention" || event.Args[2] != "apply" {
+					t.Fatal("unexpected retention Job reconciliation")
+				}
+				if slices.Contains(event.Args, "--dry-run=server") {
+					dryRun = i
+				} else {
+					if applied >= 0 {
+						t.Fatal("retention CronJob applied twice")
+					}
+					applied = i
+				}
+			case "Certificate":
+				if name == "loomspan-retention-server-tls" && !slices.Contains(event.Args, "--dry-run=server") {
+					certs = i
+				}
+			case "Deployment":
+				if name == "loomspan-cloud" {
+					backend = i
+				}
+			case "Job":
+				if name == "loomspan-retention" {
+					t.Fatal("installer manually ran retention")
+				}
+			}
+		}
+	}
+	if !(0 <= dryRun && dryRun < certs && certs < backend && backend < applied) {
+		t.Fatalf("retention validation and apply order: dry run=%d certificates=%d backend=%d CronJob=%d", dryRun, certs, backend, applied)
+	}
+}
+
 func TestInstallerContract(t *testing.T) {
 	test := setupInstaller(t)
 	test.run(t, "Prepare", "")
@@ -478,7 +604,11 @@ func TestInstallerHistoryRecovery(t *testing.T) {
 					}
 				}
 				assertHistoryBootstrap(t, after, operation, historyHandle)
+				assertRetentionInstallation(t, test, 0)
 				return
+			}
+			if after.Objects["cronjob/"+managementNS+"/loomspan-retention"] != nil {
+				t.Fatal("invalid history recovery installed retention")
 			}
 			if after.Objects["deployment/"+managementNS+"/loomspan-cloud"] != nil {
 				t.Fatal("invalid history recovery rolled out the backend")
@@ -741,6 +871,9 @@ func assertBackendManifest(t *testing.T, obj document) {
 	if values["LOOMSPAN_PUBLIC_ORIGIN"] != "https://cloud.fixture.invalid" {
 		t.Fatal("installer did not derive Cloud's browser origin and MCP audience from its hostname")
 	}
+	if values["LOOMSPAN_RETENTION_LISTEN_ADDRESS"] != ":8081" {
+		t.Fatal("backend is missing the dedicated retention listener")
+	}
 	if values["LOOMSPAN_SAVED_ANALYSIS_WORKSPACE"] != analysisPath+"/workspace" {
 		t.Fatal("Cloud temporary workspace must use its writable ephemeral mount")
 	}
@@ -750,7 +883,8 @@ func assertBackendManifest(t *testing.T, obj document) {
 		"/etc/loomspan/config":   "config",
 		"/etc/loomspan/postgres": "", "/etc/loomspan/engine-tls": "",
 		"/etc/loomspan/console": "", "/etc/loomspan/variable-encryption": "",
-		analysisPath: "",
+		"/etc/loomspan/retention-server-tls": "",
+		analysisPath:                         "",
 	}
 	for _, value := range container["volumeMounts"].([]any) {
 		mount := value.(map[string]any)
@@ -787,6 +921,11 @@ func assertBackendManifest(t *testing.T, obj document) {
 		case "engine-tls":
 			if secret["secretName"] != "loomspan-management-client-tls" || secret["optional"] != false || len(secret["items"].([]any)) != 3 {
 				t.Fatal("required engine mTLS mount changed")
+			}
+		case "retention-tls":
+			if secret["secretName"] != "loomspan-retention-server-tls" || secret["optional"] != false ||
+				len(secret["items"].([]any)) != 3 {
+				t.Fatal("retention server must have its own required TLS projection")
 			}
 			for _, value := range secret["items"].([]any) {
 				item := value.(map[string]any)
@@ -835,7 +974,7 @@ func assertIngressManifest(t *testing.T, obj document) {
 		{"210s", "210s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/(publish|restart)$`)", 300},
 		{"210s", "210s", "Method(`POST`) && Path(`/mcp`)", 250},
 		{"150s", "150s", "Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`)", 200},
-		{nil, "0s", "!Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))", 100},
+		{nil, "0s", "!Path(`/readyz`) && !Path(`/internal/v1/retention`) && !PathPrefix(`/internal/v1/retention/`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))", 100},
 	} {
 		route := routes[i].(map[string]any)
 		service := route["services"].([]any)[0].(map[string]any)
@@ -1218,7 +1357,7 @@ func runFakeKube(dir string, args []string) error {
 		}
 		if !slices.Contains(args, "--dry-run=server") {
 			for _, obj := range event.Documents {
-				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate",
+				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate", "CronJob": "cronjob",
 					"Service": "service", "IngressRoute": "ingressroute"}
 				kind := kinds[obj["kind"].(string)]
 				if kind != "" {

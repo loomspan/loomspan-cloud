@@ -108,33 +108,35 @@ func seedRetentionHistory(t *testing.T, store *applicationHistory, id string, ti
 func assertRetentionHistory(t *testing.T, store *applicationHistory, id string, times ...time.Time) {
 	t.Helper()
 	for _, kind := range []historyKind{invocationsHistory, operationsHistory} {
-		rows, err := store.db.QueryContext(t.Context(),
-			"SELECT event_time FROM "+string(kind)+" WHERE application_id = ? ORDER BY event_time", id)
-		if err != nil {
+		assertRetentionHistoryKind(t, store, kind, id, times...)
+	}
+}
+
+func assertRetentionHistoryKind(t *testing.T, store *applicationHistory, kind historyKind, id string, times ...time.Time) {
+	t.Helper()
+	rows, err := store.db.QueryContext(t.Context(),
+		"SELECT event_time FROM "+string(kind)+" WHERE application_id = ? ORDER BY event_time", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []int64
+	for rows.Next() {
+		var value int64
+		if err := rows.Scan(&value); err != nil {
 			t.Fatal(err)
 		}
-		got, err := func() ([]int64, error) {
-			defer rows.Close()
-			var values []int64
-			for rows.Next() {
-				var value int64
-				if err := rows.Scan(&value); err != nil {
-					return nil, err
-				}
-				values = append(values, value)
-			}
-			return values, rows.Err()
-		}()
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := make([]int64, 0, len(times))
-		for _, at := range times {
-			want = append(want, at.UnixNano())
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s for %s has timestamps %v, want %v", kind, id, got, want)
-		}
+		got = append(got, value)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]int64, len(times))
+	for i, at := range times {
+		want[i] = at.UnixNano()
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%s for %s has timestamps %v, want %v", kind, id, got, want)
 	}
 }
 

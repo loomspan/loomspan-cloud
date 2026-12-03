@@ -4,7 +4,10 @@ package cloudconfig
 import (
 	"errors"
 	"math"
+	"slices"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
 )
 
 const (
@@ -105,4 +108,26 @@ func (config *Reloadable) InvalidOverrides(report func(string, error)) {
 	for namespace, err := range config.skipped {
 		report(namespace, err)
 	}
+}
+
+// RetentionLimits contains only the limits used by scheduled cleanup.
+type RetentionLimits struct {
+	EngineTraceBytes int64 `json:"engineTraceBytes"`
+	PackHistoryBytes int64 `json:"packHistoryBytes"`
+}
+
+func (config *Reloadable) RetentionSettings() (RetentionLimits, map[string]RetentionLimits, []string) {
+	defaults := RetentionLimits{config.defaults.EngineTraceBytes, config.defaults.PackHistoryBytes}
+	overrides := make(map[string]RetentionLimits, len(config.overrides))
+	for namespace, quotas := range config.overrides {
+		overrides[namespace] = RetentionLimits{quotas.EngineTraceBytes, quotas.PackHistoryBytes}
+	}
+	skips := make([]string, 0, len(config.skipped))
+	for namespace := range config.skipped {
+		if cloudidentity.ValidApplicationNamespace(namespace) {
+			skips = append(skips, namespace)
+		}
+	}
+	slices.Sort(skips)
+	return defaults, overrides, skips
 }

@@ -31,7 +31,7 @@ spec:
       services:
         - {name: loomspan-invoke-__PUBLIC_NANOS__, port: 8080, nativeLB: true}
     - kind: Rule
-      match: 'Host(`__HOSTNAME__`) && !Path(`/readyz`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))'
+      match: 'Host(`__HOSTNAME__`) && !Path(`/readyz`) && !Path(`/internal/v1/retention`) && !PathPrefix(`/internal/v1/retention/`) && !(Method(`POST`) && PathRegexp(`^/api/cloud/v1/applications/[^/]+/invoke$`))'
       priority: 100
       respondingTimeouts:
         writeTimeout: 0s

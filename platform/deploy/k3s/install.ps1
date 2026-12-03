@@ -515,6 +515,7 @@ function Assert-FreshStorage {
         @('storageclass', $storageClassName, ''), @('pvc', $claimName, $management), @('pvc', $traceName, $engine),
         @('storageclass', $historyStorageClass, ''), @('pvc', $historyClaim, $management),
         @('job', 'loomspan-history-bootstrap', $management),
+        @('cronjob', 'loomspan-retention', $management),
         @('job', 'loomspan-storage-bootstrap', $management), @('configmap', 'loomspan-initial-config', $management),
         @('deployment', 'loomspan-storage-keepalive', $management), @('deployment', 'loomspan-cloud', $management),
         @('deployment', 'execution-engine', $engine)
@@ -548,9 +549,10 @@ if (!$Hostname -or !$Image -or !$EngineImage -or !$ClusterIssuer -or !$IngressTl
     throw 'Hostname, Image, EngineImage, ClusterIssuer, IngressTlsSecret and PostgresSecret are required.'
 }
 $Hostname = $Hostname.ToLowerInvariant()
-$ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', $consoleSecretName, $variableKeySecretName)
+$ownedSecrets = @($passphraseName, 'loomspan-management-client-tls', 'loomspan-retention-server-tls',
+    'loomspan-retention-worker-tls', $consoleSecretName, $variableKeySecretName)
 if ($IngressTlsSecret -in $ownedSecrets -or $PostgresSecret -in ($ownedSecrets + $IngressTlsSecret)) {
-    throw 'Postgres, ingress TLS, Console key, engine client TLS, variable key and volume passphrase must use distinct Secrets.'
+    throw 'Postgres, ingress TLS, Console key, engine client TLS, retention TLS, variable key and volume passphrase must use distinct Secrets.'
 }
 if (($isRecovery -and !$RecoveredVolume) -or (!$isRecovery -and $RecoveredVolume) -or ($Mode -ne 'Initialize' -and $InitialConfig)) {
     throw 'Recover requires a restored -RecoveredVolume and Initialize alone accepts -InitialConfig.'
@@ -575,6 +577,10 @@ Assert-SecretInputs
 $null = Confirm-ConsoleKeys
 $certificates = Render 'engine-certificates' @{ CLUSTER_ISSUER = "'$ClusterIssuer'" }
 $null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $certificates
+$retentionCertificates = Render 'retention-certificates' @{ CLUSTER_ISSUER = "'$ClusterIssuer'" }
+$null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $retentionCertificates
+$retention = Render 'retention' @{ IMAGE = "'$Image'" }
+$null = Invoke-Kube @('apply', '--server-side', '--dry-run=server', '--field-manager=loomspan-installer', '-f', '-') $retention
 if ($Mode -eq 'Reconcile') {
     $state = Require-Kube 'configmap' $stateName $management
     $storage = Read-LonghornStorage $storageClassName $claimName 'ReadWriteMany' 'rwx'
@@ -676,6 +682,7 @@ if ($PostgresCaKey) { $caItem = "- {key: '$PostgresCaKey', path: ca.crt}" }
 Apply-Manifest (Render 'identity')
 Apply-Manifest (Render 'engine-network-policy')
 Apply-Manifest $certificates
+Apply-Manifest $retentionCertificates
 Set-ConsoleKeys
 Apply-Manifest (Render 'storage-keepalive' @{ IMAGE = "'$Image'" })
 
@@ -702,4 +709,5 @@ Apply-Manifest (Render 'backend' @{
     MISSION_MAXIMUM = $policy.maximum
     PUBLIC_NANOS = $policy.publicNanoseconds
 })
+Apply-Manifest $retention
 Write-Output "Applied Full Cloud in $Context for https://$Hostname. Data volume: $($storage.volumeHandle). History volume: $($history.historyVolumeHandle). Check certificate issuance, the engine snapshot probe and backend readiness."

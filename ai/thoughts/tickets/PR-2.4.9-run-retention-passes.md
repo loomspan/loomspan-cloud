@@ -13,9 +13,9 @@ Storage stays within the operator’s soft limits while failed namespaces and ov
 
 ## Acceptance criteria
 
-- [ ] Verify unready/incomplete snapshots, overlapping starts, mid-pass configuration changes, invalid overrides, correction and skipped/deleting apps. Other namespaces continue. Confirm installer schedule, mounts and internal API access.
-- [ ] Cover oldest-first, zero quota, active and grace files, protected packs, both histories, and persistent uploads surviving the pass. Successful reports carry independent times/counts. A partial failure yields accurate audit, no success measurement and later retry from disk.
-- [ ] Pause after selection, replace the creation and put new files at identical paths. Resume deletions and deliver the delayed report. Files and measurements of the replacement survive. PR 2.4.13 verifies this with owner deletion; phase close can cite that evidence.
+- [x] Verify unready/incomplete snapshots, overlapping starts, mid-pass configuration changes, invalid overrides, correction and skipped/deleting apps. Other namespaces continue. Confirm installer schedule, mounts and internal API access.
+- [x] Cover oldest-first, zero quota, active and grace files, protected packs, both histories, and persistent uploads surviving the pass. Successful reports carry independent times/counts. A partial failure yields accurate audit, no success measurement and later retry from disk.
+- [x] Pause after selection, replace the creation and put new files at identical paths. Resume deletions and deliver the delayed report. Files and measurements of the replacement survive. PR 2.4.13 verifies this with owner deletion; phase close can cite that evidence.
 
 ## Context
 
@@ -33,3 +33,9 @@ Builds on [PR 2.4.8](PR-2.4.8-trim-packs-and-expire-history.md). [Cleanup job](.
 ## Pipeline notes
 
 Development checkout with no deployments. Destructive contract and storage changes are welcome. Use no compatibility shims or compatibility-version increments. Implement in numeric order on the cumulative checkout. Commit each completed ticket locally without syncing. An intermediate commit may break the build across a named handoff. Record the affected check and its downstream owner, and verify the integrated sequence at phase close.
+
+## Execution notes
+
+The job is an internal Go peer under the [Full Cloud interface contract](../future/roadmap.md#internal-apis-and-external-interfaces). PR 2.4.10 consumes the creation-scoped usage through the Manager read across REST, MCP and the browser. PR 2.4.13 owns the owner-driven overlap proof and preserves the directory-before-row-release ordering in the [deletion contract](../future/go-backend-roadmap.md#application-permissions). PR 2.4.15 owns observed scheduling, mount isolation, cross-node locking and rename, and lookup after engine replacement on an operator-designated installation.
+
+Local fixtures cover the two file-removal race windows and delivery of the old report over the authenticated peer. See the [implementation plan and evidence](../plans/PR-2.4.9-run-retention-passes.md#acceptance-criteria-traceability) and [verification](../plans/PR-2.4.9-run-retention-passes-testing.md).

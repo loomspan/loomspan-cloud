@@ -170,33 +170,33 @@ func (store packStore) inventory(ctx context.Context, namespace string) ([]packC
 }
 
 // removeCandidate runs under the application row lock shared with Stage and Publish.
-func (store packStore) removeCandidate(namespace string, candidate packCandidate) error {
+func (store packStore) removeCandidate(namespace string, candidate packCandidate) (bool, error) {
 	packs, app, err := store.openNamespace(namespace, false)
 	if errors.Is(err, errPackMissing) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer packs.Close()
 	defer app.Close()
 	name := packFilename(candidate.digest)
 	info, err := app.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !info.Mode().IsRegular() || !os.SameFile(candidate.info, info) ||
 		info.Size() != candidate.info.Size() || !info.ModTime().Equal(candidate.info.ModTime()) {
-		return nil
+		return false, nil
 	}
 	err = app.Remove(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func readStoredPack(root *os.Root, filename string, digest [sha256.Size]byte) ([]byte, error) {

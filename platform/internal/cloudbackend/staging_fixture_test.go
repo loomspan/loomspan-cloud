@@ -214,9 +214,14 @@ type stageFixtureTLS struct {
 	caPEM, certPEM, keyPEM []byte
 	server, management     tls.Certificate
 	roots                  *x509.CertPool
+	issueClient            func(int64, string) tls.Certificate
 }
 
 func makeStageTLS(t *testing.T) stageFixtureTLS {
+	return makePeerFixtureTLS(t, engineServerName, "spiffe://loomspan-cloud/management/backend")
+}
+
+func makePeerFixtureTLS(t *testing.T, serverName, clientURI string) stageFixtureTLS {
 	t.Helper()
 	newKey := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -261,13 +266,16 @@ func makeStageTLS(t *testing.T) stageFixtureTLS {
 		}
 		return pair, certPEM, keyPEM
 	}
-	uri, err := url.Parse("spiffe://loomspan-cloud/management/backend")
-	if err != nil {
-		t.Fatal(err)
+	issueClient := func(serial int64, identity string) tls.Certificate {
+		uri, err := url.Parse(identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certificate, _, _ := leaf(serial, x509.ExtKeyUsageClientAuth, nil, []*url.URL{uri})
+		return certificate
 	}
-	server, certPEM, keyPEM := leaf(2, x509.ExtKeyUsageServerAuth, []string{engineServerName}, nil)
-	management, _, _ := leaf(3, x509.ExtKeyUsageClientAuth, nil, []*url.URL{uri})
-	return stageFixtureTLS{caPEM, certPEM, keyPEM, server, management, roots}
+	server, certPEM, keyPEM := leaf(2, x509.ExtKeyUsageServerAuth, []string{serverName}, nil)
+	return stageFixtureTLS{caPEM, certPEM, keyPEM, server, issueClient(3, clientURI), roots, issueClient}
 }
 
 func (fixture stageFixtureTLS) peer(t *testing.T, handler http.HandlerFunc) string {

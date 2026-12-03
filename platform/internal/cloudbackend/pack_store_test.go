@@ -3,6 +3,7 @@ package cloudbackend
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -103,8 +104,8 @@ func TestPackRetentionInventory(t *testing.T) {
 	if err := os.Chtimes(originalPath, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.removeCandidate(stageNamespace, inventory[0]); err != nil {
-		t.Fatal(err)
+	if removed, err := store.removeCandidate(stageNamespace, inventory[0]); err != nil || removed {
+		t.Fatalf("replaced candidate reported removal=%v, error=%v", removed, err)
 	}
 	if data, err := os.ReadFile(originalPath); err != nil || !bytes.Equal(data, replacement) {
 		t.Fatalf("stale inventory changed the replacement ZIP: %q, %v", data, err)
@@ -112,7 +113,13 @@ func TestPackRetentionInventory(t *testing.T) {
 	if err := os.Remove(filepath.Join(app, names[1])); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.removeCandidate(stageNamespace, inventory[1]); err != nil {
+	if removed, err := store.removeCandidate(stageNamespace, inventory[1]); err != nil || removed {
 		t.Fatalf("vanished candidate was not tolerated: %v", err)
+	}
+	if removed, err := store.removeCandidate(stageNamespace, inventory[2]); err != nil || !removed {
+		t.Fatalf("eligible candidate reported removal=%v, error=%v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(app, names[2])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed candidate still exists or could not be checked: %v", err)
 	}
 }

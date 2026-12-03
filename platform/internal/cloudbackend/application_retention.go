@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
 )
 
@@ -19,12 +21,18 @@ type retentionCreation struct {
 }
 
 type packRetentionMeasurement struct {
-	EligibleBytes int64
-	MeasuredAt    time.Time
+	EligibleBytes int64     `json:"eligibleBytes"`
+	MeasuredAt    time.Time `json:"measuredAt"`
+	removed       retentionRemovals
 }
 
 func (creation retentionCreation) validate() error {
-	if !cloudidentity.ValidApplicationNamespace(creation.namespace) || creation.historyID == "" {
+	var id pgtype.UUID
+	if !cloudidentity.ValidApplicationNamespace(creation.namespace) ||
+		len(creation.historyID) != 36 || strings.ToLower(creation.historyID) != creation.historyID ||
+		creation.historyID[8] != '-' || creation.historyID[13] != '-' ||
+		creation.historyID[18] != '-' || creation.historyID[23] != '-' ||
+		id.Scan(creation.historyID) != nil || id.Bytes == [16]byte{} {
 		return errors.New("retention requires a valid application namespace and creation ID")
 	}
 	return nil
@@ -34,6 +42,11 @@ type applicationRetention struct {
 	db      *sql.DB
 	packs   packStore
 	history *applicationHistory
+	hooks   *retentionStorageHooks
+}
+
+type retentionStorageHooks struct {
+	beforePackRemove func(string, packCandidate) error
 }
 
 func (retention applicationRetention) withCreation(ctx context.Context, creation retentionCreation,
@@ -144,6 +157,7 @@ type packTrimInventory struct {
 	files    []packCandidate
 	sizes    packInventorySizes
 	deferred []packCandidate
+	removed  retentionRemovals
 }
 
 func (inventory *packTrimInventory) nextEligible(protected map[[sha256.Size]byte]struct{}) (packCandidate, bool) {
@@ -184,8 +198,18 @@ func (retention applicationRetention) trimNextPack(ctx context.Context, creation
 		if err := attempt.Err(); err != nil {
 			return err
 		}
-		if err := retention.packs.removeCandidate(creation.namespace, candidate); err != nil {
+		if retention.hooks != nil && retention.hooks.beforePackRemove != nil {
+			if err := retention.hooks.beforePackRemove(creation.namespace, candidate); err != nil {
+				return err
+			}
+		}
+		removed, err := retention.packs.removeCandidate(creation.namespace, candidate)
+		if err != nil {
 			return err
+		}
+		if removed {
+			inventory.removed.count++
+			inventory.removed.bytes += candidate.info.Size()
 		}
 		// Missing or changed files are outside this observed candidate set.
 		// A fresh inventory accounts for any replacements.
@@ -204,7 +228,7 @@ func (retention applicationRetention) trimPackInventory(ctx context.Context, cre
 	for len(remaining.files)+len(remaining.deferred) > 0 {
 		advanced, err := retention.trimNextPack(ctx, creation, limit, &remaining)
 		if err != nil {
-			return packRetentionMeasurement{}, err
+			return packRetentionMeasurement{removed: remaining.removed}, err
 		}
 		if !advanced {
 			break
@@ -213,16 +237,17 @@ func (retention applicationRetention) trimPackInventory(ctx context.Context, cre
 
 	fresh, err := retention.packs.inventory(ctx, creation.namespace)
 	if err != nil {
-		return packRetentionMeasurement{}, err
+		return packRetentionMeasurement{removed: remaining.removed}, err
 	}
 	sizes := inventorySizes(fresh)
-	var measurement packRetentionMeasurement
+	measurement := packRetentionMeasurement{removed: remaining.removed}
 	err = retention.withCreation(ctx, creation, func(attempt context.Context, tx *sql.Tx) error {
 		protected, err := protectedPackDigests(attempt, tx, creation.namespace)
 		if err != nil {
 			return err
 		}
-		measurement = packRetentionMeasurement{EligibleBytes: sizes.eligible(protected), MeasuredAt: time.Now().UTC()}
+		measurement.EligibleBytes = sizes.eligible(protected)
+		measurement.MeasuredAt = time.Now().UTC()
 		return nil
 	})
 	return measurement, err

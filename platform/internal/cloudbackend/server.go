@@ -2,7 +2,9 @@ package cloudbackend
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +24,15 @@ const (
 func (backend *Backend) Serve(ctx context.Context, listener net.Listener, configPath string, logger *slog.Logger, dependencies StartupDependencies) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	internalListener := dependencies.retentionListener
+	if internalListener == nil && dependencies.RetentionListenAddress != "" {
+		var err error
+		internalListener, err = net.Listen("tcp", dependencies.RetentionListenAddress)
+		if err != nil {
+			listener.Close()
+			return fmt.Errorf("open retention listener: %w", err)
+		}
+	}
 	var workers sync.WaitGroup
 	traceRoot := dependencies.EngineTraceRoot
 	if traceRoot == "" {
@@ -53,24 +64,30 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 		IdleTimeout:       2 * time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	shutdownDone := make(chan error, 1)
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			shutdownDone <- errors.Join(err, server.Close())
-			return
+	serverCount := 1
+	listenerResults := make(chan error, 2)
+	go func() { listenerResults <- serveCloudListener(ctx, cancel, server, listener) }()
+	if internalListener != nil {
+		serverCount++
+		internal := &http.Server{
+			Handler:      backend.retentionHandler(logger),
+			ReadTimeout:  10 * time.Second,
+			WriteTimeout: retentionRequestTimeout + 10*time.Second,
+			IdleTimeout:  30 * time.Second,
+			BaseContext:  func(net.Listener) context.Context { return ctx },
+			ErrorLog:     slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		}
-		shutdownDone <- nil
-	}()
-
-	serveErr := server.Serve(listener)
-	cancel()
-	if errors.Is(serveErr, http.ErrServerClosed) {
-		serveErr = nil
+		tlsDir := dependencies.retentionServerTLSDir
+		if tlsDir == "" {
+			tlsDir = RetentionServerTLSDir
+		}
+		tlsListener := tls.NewListener(internalListener, retentionServerTLS(tlsDir))
+		go func() { listenerResults <- serveCloudListener(ctx, cancel, internal, tlsListener) }()
 	}
-	shutdownErr := <-shutdownDone
+	var serveErr error
+	for range serverCount {
+		serveErr = errors.Join(serveErr, <-listenerResults)
+	}
 	workers.Wait()
 	var closeErr error
 	if state := backend.runtime.Swap(nil); state != nil {
@@ -78,11 +95,35 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 		state.publications.waitForShutdown()
 		closeErr = errors.Join(state.savedAnalysis.close(), state.history.close(), state.DB.Close())
 	}
-	return errors.Join(serveErr, shutdownErr, closeErr)
+	return errors.Join(serveErr, closeErr)
+}
+
+func serveCloudListener(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener) error {
+	shutdownDone := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		err := server.Shutdown(shutdownCtx)
+		if err != nil {
+			err = errors.Join(err, server.Close())
+		}
+		shutdownDone <- err
+	}()
+	serveErr := server.Serve(listener)
+	cancel()
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		serveErr = nil
+	}
+	return errors.Join(serveErr, <-shutdownDone)
 }
 
 func (backend *Backend) servingHandler() http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if isRetentionPath(request.URL.Path) {
+			http.NotFound(writer, request)
+			return
+		}
 		ready := backend.runtime.Load() != nil
 		if request.URL.Path == ReadinessPath {
 			writer.Header().Set("Cache-Control", "no-store")
