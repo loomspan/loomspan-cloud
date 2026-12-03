@@ -28,7 +28,7 @@ type ArtifactService interface {
 }
 type CatalogService interface {
 	ListTraces(context.Context, target.Scope, observability.ListRequest) (observability.Page[observability.Trace], *consolecore.Error)
-	GetTrace(context.Context, target.Scope, string) (observability.Trace, *consolecore.Error)
+	GetTrace(context.Context, observability.ExecutionObservation, string) (observability.Trace, *consolecore.Error)
 }
 type TargetProvider interface {
 	Capture() (target.Scope, *consolecore.Error)

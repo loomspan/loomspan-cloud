@@ -62,6 +62,9 @@ type StartupDependencies struct {
 	PackRoot string
 	// ManualUploadsRoot overrides the deployed upload mount for disposable fixtures.
 	ManualUploadsRoot string
+	// EngineTraceRoot overrides the shared engine trace mount for disposable fixtures.
+	EngineTraceRoot        string
+	retainedAfterNamespace func(context.Context, string)
 	// SavedAnalysisWorkspace selects the installation's reusable, pod-local workspace.
 	SavedAnalysisWorkspace string
 	// ApplicationHistoryPath overrides the deployed database path for disposable fixtures.

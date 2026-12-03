@@ -52,7 +52,7 @@ func (fake *fakeCatalog) ListTraces(_ context.Context, _ target.Scope, request o
 	fake.listCalls++
 	return fake.pages[request.Cursor], fake.listError
 }
-func (fake *fakeCatalog) GetTrace(_ context.Context, _ target.Scope, traceID string) (observability.Trace, *consolecore.Error) {
+func (fake *fakeCatalog) GetTrace(_ context.Context, _ observability.ExecutionObservation, traceID string) (observability.Trace, *consolecore.Error) {
 	fake.probeCalls++
 	if domain, ok := fake.probeErrors[traceID]; ok {
 		return observability.Trace{}, domain

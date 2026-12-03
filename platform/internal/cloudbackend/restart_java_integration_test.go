@@ -24,7 +24,7 @@ func TestRestartRealJavaIntegration(t *testing.T) {
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restart_java")
 	tls := makeStageTLS(t)
-	peer, logDir := launchStageJava(t, ctx, jar, tls)
+	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, "")
 	backend := New()
 	backend.proxy.expectedVersion = stageFrameworkVersion(t)
 	engine := tls.client(t, peer, backend.proxy.expectedVersion)

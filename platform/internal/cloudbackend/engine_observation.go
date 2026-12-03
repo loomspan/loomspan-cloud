@@ -47,10 +47,11 @@ type engineSession struct {
 type engineClientFactory func(EnginePod) (*applicationclient.Client, applicationclient.Credential, error)
 
 type engineObserver struct {
-	diagnostics diagnosticState
-	source      podSource
-	newClient   engineClientFactory
-	wait        func(context.Context, time.Duration) bool
+	diagnostics        diagnosticState
+	retainedCompletion func(retainedHint)
+	source             podSource
+	newClient          engineClientFactory
+	wait               func(context.Context, time.Duration) bool
 
 	mu           sync.Mutex
 	synchronized bool

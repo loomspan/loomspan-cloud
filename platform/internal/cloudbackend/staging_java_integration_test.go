@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
-func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS) (string, string) {
+func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS, traceRoot string) (string, string, func()) {
 	t.Helper()
 	if !filepath.IsAbs(jar) {
 		t.Fatal("LOOMSPAN_TEST_STAGE_ENGINE_JAR must be an absolute path")
@@ -40,6 +41,9 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 		}
 	}
 	dir := t.TempDir()
+	if traceRoot == "" {
+		traceRoot = filepath.Join(dir, "traces")
+	}
 	tls.writeServerPEM(t, dir)
 	loaderPath := copyStageFixtureClasses(t, filepath.Dir(jar), dir)
 	fileURI := func(name string) string {
@@ -64,7 +68,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 		"--server.address=127.0.0.1", "--server.port=0",
 		"--LOOMSPAN_ENGINE_CERTIFICATE="+fileURI("server.pem"), "--LOOMSPAN_ENGINE_PRIVATE_KEY="+fileURI("server.key"),
 		"--LOOMSPAN_ENGINE_TRUST_CERTIFICATE="+fileURI("ca.pem"), "--LOOMSPAN_CONSOLE_API_KEY="+stageKey,
-		"--loomspan.execution-trace.directory="+filepath.Join(dir, "traces"),
+		"--loomspan.execution-trace.directory="+traceRoot,
 		"--server.tomcat.basedir="+dir, "--server.tomcat.accesslog.enabled=true", "--server.tomcat.accesslog.directory="+dir,
 		"--server.tomcat.accesslog.pattern=%m %U %s", "--server.tomcat.accesslog.buffered=false")
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
@@ -81,13 +85,14 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	t.Cleanup(func() { stop(); <-done })
+	stopAndWait := sync.OnceFunc(func() { stop(); <-done })
+	t.Cleanup(stopAndWait)
 	port := regexp.MustCompile("Tomcat started on port ([0-9]+)")
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
 		out, _ := os.ReadFile(logPath)
 		if match := port.FindSubmatch(out); len(match) == 2 {
 			t.Logf("Pinned Java wrapper started on loopback port %s", match[1])
-			return "https://127.0.0.1:" + string(match[1]), dir
+			return "https://127.0.0.1:" + string(match[1]), dir, stopAndWait
 		}
 		select {
 		case err := <-done:
@@ -98,7 +103,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 	}
 	out, _ := os.ReadFile(logPath)
 	t.Fatalf("Java fixture did not start:\n%s", out)
-	return "", ""
+	return "", "", nil
 }
 
 func copyStageFixtureClasses(t *testing.T, target, dir string) string {
@@ -159,7 +164,7 @@ func TestStageRealJavaIntegration(t *testing.T) {
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "java")
 	tls := makeStageTLS(t)
-	peer, logDir := launchStageJava(t, ctx, jar, tls)
+	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, "")
 	backend := New()
 	backend.proxy.expectedVersion = stageFrameworkVersion(t)
 	engine := tls.client(t, peer, backend.proxy.expectedVersion)

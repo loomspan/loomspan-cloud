@@ -20,7 +20,7 @@ type ArtifactService interface {
 }
 
 type CatalogService interface {
-	GetTrace(context.Context, target.Scope, string) (observability.Trace, *consolecore.Error)
+	GetTrace(context.Context, observability.ExecutionObservation, string) (observability.Trace, *consolecore.Error)
 }
 
 type TargetProvider interface {

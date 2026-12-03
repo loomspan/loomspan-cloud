@@ -12,9 +12,9 @@ The Console proxy can locate a retained run by its initiating application and ro
 
 ## Acceptance criteria
 
-- [ ] Use representative completed, active, grace-period and malformed files in two namespaces. Index exactly the eligible summaries, log a malformed file, leave it on disk and complete the scan. A later settings change does not alter eligibility.
-- [ ] Pause the initial scan between files. Lookup serves the indexed run, reports loading for a miss and reports absence for an unknown ID once scanning completes. A completion event, late rename, missed event and later disappearance converge to the filesystem contents.
-- [ ] Concurrent runs of the same skill resolve to their distinct root IDs. The same shared files are discoverable through a new proxy/engine instance without the old connection.
+- [x] Use representative completed, active, grace-period and malformed files in two namespaces. Index exactly the eligible summaries, log a malformed file, leave it on disk and complete the scan. A later settings change does not alter eligibility.
+- [x] Pause the initial scan between files. Lookup serves the indexed run, reports loading for a miss and reports absence for an unknown ID once scanning completes. A completion event, late rename, missed event and later disappearance converge to the filesystem contents.
+- [x] Concurrent runs of the same skill resolve to their distinct root IDs. The same shared files are discoverable through a new proxy/engine instance without the old connection.
 
 ## Context
 

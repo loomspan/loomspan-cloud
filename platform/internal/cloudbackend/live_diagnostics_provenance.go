@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudidentity"
 	"github.com/loomspan/loomspan-cloud/platform/internal/live"
 	"github.com/loomspan/loomspan-cloud/platform/internal/observability"
 )
@@ -117,29 +118,48 @@ func (dispatch *diagnosticDispatcher) run(ctx context.Context) {
 			item := pending.item
 			key := diagnosticExecutionKey{item.SessionID, item.TraceID}
 			namespace, verified := evidence[key]
+			completed := item.Kind == live.KindTraceCompleted && observer.retainedCompletion != nil &&
+				retainedUUID.MatchString(item.SessionID) && retainedUUID.MatchString(item.TraceID)
+			var retainedNamespace string
 			if !verified && time.Now().Before(pending.deadline) {
 				read := diagnosticEngineRead{observer: observer, target: target}
 				lookup, cancel := context.WithDeadline(ctx, pending.deadline)
-				detail, domain := observability.New().GetActiveExecution(lookup, read, item.SessionID)
+				service := observability.New()
+				detail, domain := service.GetActiveExecution(lookup, read, item.SessionID)
 				if domain == nil && lookup.Err() == nil && detail.TraceID == item.TraceID {
 					namespace = detail.EntryNamespace
 				}
+				if completed && namespace == "" && lookup.Err() == nil {
+					trace, domain := service.GetTrace(lookup, read, item.TraceID)
+					if domain == nil && lookup.Err() == nil && trace.SessionID == item.SessionID &&
+						cloudidentity.ValidApplicationNamespace(trace.EntryNamespace) {
+						retainedNamespace = trace.EntryNamespace
+					}
+				}
 				cancel()
 			}
-			if namespace == "" || ctx.Err() != nil {
+			if completed && cloudidentity.ValidApplicationNamespace(namespace) {
+				retainedNamespace = namespace
+			}
+			if (namespace == "" && retainedNamespace == "") || ctx.Err() != nil {
 				continue
 			}
 			observer.mu.Lock()
 			target, ok, _ = observer.targetLocked(false, "")
 			if ok && target.session == dispatch.session && pending.epoch == observer.watchEpoch && ctx.Err() == nil {
-				if len(evidence) == diagnosticProvenanceCache && !verified {
-					for old := range evidence {
-						delete(evidence, old)
-						break
+				if namespace != "" {
+					if len(evidence) == diagnosticProvenanceCache && !verified {
+						for old := range evidence {
+							delete(evidence, old)
+							break
+						}
 					}
+					evidence[key] = namespace
+					observer.diagnostics.publish(namespace, item)
 				}
-				evidence[key] = namespace
-				observer.diagnostics.publish(namespace, item)
+				if retainedNamespace != "" {
+					observer.retainedCompletion(retainedHint{retainedNamespace, item.SessionID, item.TraceID})
+				}
 				if item.Kind == live.KindTraceCompleted || item.Kind == live.KindExecutionObservationEnded {
 					delete(evidence, key)
 				}

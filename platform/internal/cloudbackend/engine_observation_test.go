@@ -17,6 +17,7 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/live"
+	"github.com/loomspan/loomspan-cloud/platform/internal/observability"
 )
 
 const (
@@ -180,6 +181,160 @@ func TestCloudActivityObserverProvenanceAndReconnect(t *testing.T) {
 	eventually(t, "replacement delivers from its current point", func() bool { return len(recent(b).Items) == 3 })
 	if got := recent(a); len(got.Items) != 2 || len(got.Continuity.Gaps) != 2 || got.ResumeCursor != before.ResumeCursor {
 		t.Fatal("engine replacement exposed a global cursor or reset app history")
+	}
+}
+
+func TestCloudActivityObserverRetainedCompletion(t *testing.T) {
+	const prefix = "/_loomspan/observability/v1"
+	const namespace = "u1-sales"
+	cached, fast := retainedTestID(101), retainedTestID(102)
+	wrongSession, wrongTrace := retainedTestID(103), retainedTestID(104)
+	wrongNamespace, missing := retainedTestID(105), retainedTestID(106)
+	stale, held := retainedTestID(107), retainedTestID(108)
+	ended, afterLoss := retainedTestID(109), retainedTestID(110)
+	traceFor := func(session string) string { return strings.Replace(session, "-4000-", "-5000-", 1) }
+	backend := New()
+	observer := &backend.proxy.observer
+	hints := make(chan retainedHint, 32)
+	observer.retainedCompletion = func(hint retainedHint) { hints <- hint }
+	window := observer.diagnostics.window(namespace, time.Now())
+	raw := diagnosticExecutionFixture(t)
+	var removed, catalogForEnded, catalogForInvalid atomic.Bool
+	var connects atomic.Int32
+	feeds := make(chan chan live.Activity, 4)
+	holdEntered, holdExited := make(chan struct{}), make(chan struct{})
+	responseTime := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(applicationclient.APIKeyHeader) != stageKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set(applicationclient.InstanceIDHeader, jvmOne)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case prefix + "/instance":
+			writeInstance(w, backend.proxy.expectedVersion, jvmOne, "[]")
+		case prefix + "/active-executions":
+			fmt.Fprint(w, `{"resumeCursor":"9"}`)
+		case prefix + "/activity":
+			writeHandshake(w, jvmOne, r.URL.Query().Get("afterCursor"))
+			feed := make(chan live.Activity, 16)
+			feeds <- feed
+			for {
+				select {
+				case item := <-feed:
+					writeDiagnosticEngineEvent(w, item)
+				case <-r.Context().Done():
+					return
+				}
+			}
+		case prefix + "/active-executions/" + cached:
+			if !removed.Load() {
+				w.Write(diagnosticFixtureRow(raw, namespace, cached, traceFor(cached)))
+				return
+			}
+			fallthrough
+		default:
+			trace, catalog := strings.CutPrefix(r.URL.Path, prefix+"/traces/")
+			if !catalog || trace == traceFor(missing) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"status":404,"code":"NOT_FOUND","message":"No detail."}`)
+				return
+			}
+			session := strings.Replace(trace, "-5000-", "-4000-", 1)
+			entry := namespace
+			switch trace {
+			case traceFor(wrongSession):
+				session = fast
+			case traceFor(wrongTrace):
+				trace = traceFor(fast)
+			case traceFor(wrongNamespace):
+				entry = "framework-only"
+			case traceFor(stale):
+				w.Header().Set(applicationclient.InstanceIDHeader, jvmTwo)
+			case traceFor(held):
+				close(holdEntered)
+				<-r.Context().Done()
+				close(holdExited)
+			case traceFor(ended):
+				catalogForEnded.Store(true)
+			case "invalid-trace":
+				catalogForInvalid.Store(true)
+			}
+			json.NewEncoder(w).Encode(observability.Trace{
+				TraceID: trace, SessionID: session, EntryNamespace: entry, EntrySkill: entry + ":echo",
+				GenerationID: "generation", NamespaceGenerationIDs: map[string]string{entry: "generation"},
+				PersistencePolicy: "ALWAYS", Outcome: "SUCCEEDED", FinalizedAt: responseTime, ApplicationTraceExpiresAt: responseTime.Add(time.Hour),
+			})
+		}
+	}))
+	t.Cleanup(peer.Close)
+	source := controlledStagePodSource()
+	observeWithPeer(t, backend, source.run, peer.URL, &connects)
+	source.update(t, true)
+	nextFeed := func() chan live.Activity {
+		t.Helper()
+		select {
+		case feed := <-feeds:
+			return feed
+		case <-time.After(5 * time.Second):
+			t.Fatal("engine completion stream did not open")
+			return nil
+		}
+	}
+	wantHint := func(session string) {
+		t.Helper()
+		select {
+		case got := <-hints:
+			if got != (retainedHint{namespace, session, traceFor(session)}) {
+				t.Fatalf("retained hint = %+v, want verified root %s", got, session)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no retained hint for %s", session)
+		}
+	}
+	send := func(feed chan<- live.Activity, cursor, session string, kind live.ActivityKind) {
+		t.Helper()
+		item := diagnosticTestActivity(jvmOne, cursor, session)
+		item.TraceID, item.Kind = traceFor(session), kind
+		item.Details = json.RawMessage(`{"executingNamespace":"u1-support"}`)
+		feed <- item
+	}
+	first := nextFeed()
+	initial := diagnosticTestActivity(jvmOne, "10", cached)
+	initial.TraceID = traceFor(cached)
+	first <- initial
+	eventually(t, "active detail establishes live ownership before terminal delivery", func() bool {
+		result, domain := window.Recent(live.RecentRequest{})
+		return domain == nil && len(result.Items) == 1
+	})
+	removed.Store(true)
+	send(first, "11", cached, live.KindTraceCompleted)
+	wantHint(cached)
+	for i, session := range []string{wrongSession, wrongTrace, wrongNamespace, missing, stale, ended, "invalid-trace", fast} {
+		kind := live.KindTraceCompleted
+		if session == ended {
+			kind = live.KindExecutionObservationEnded
+		}
+		send(first, strconv.Itoa(12+i), session, kind)
+	}
+	wantHint(fast)
+	recent, domain := window.Recent(live.RecentRequest{})
+	if domain != nil || len(recent.Items) != 2 || recent.Items[1].SessionID != cached ||
+		catalogForEnded.Load() || catalogForInvalid.Load() {
+		t.Fatal("terminal-only catalog evidence changed live visibility or caused invalid catalog lookups")
+	}
+	send(first, "20", held, live.KindTraceCompleted)
+	awaitSignal(t, holdEntered)
+	source.update(t, false)
+	awaitSignal(t, holdExited)
+	source.update(t, true)
+	send(nextFeed(), "21", afterLoss, live.KindTraceCompleted)
+	wantHint(afterLoss)
+	select {
+	case unexpected := <-hints:
+		t.Fatalf("unexpected duplicate or unverified hint: %+v", unexpected)
+	default:
 	}
 }
 

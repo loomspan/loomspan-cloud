@@ -112,6 +112,7 @@ type cloudAPI struct {
 type consoleProxy struct {
 	expectedVersion string
 	observer        engineObserver
+	retained        atomic.Pointer[retainedRuns]
 }
 
 func (proxy *consoleProxy) newClient(address applicationclient.Address, policy applicationclient.NetworkPolicy) (*applicationclient.Client, error) {

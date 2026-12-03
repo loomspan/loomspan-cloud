@@ -191,18 +191,18 @@ func (service *Service) ListTraces(ctx context.Context, scope target.Scope, requ
 	return page, nil
 }
 
-func (service *Service) GetTrace(ctx context.Context, scope target.Scope, traceId string) (Trace, *consolecore.Error) {
+func (service *Service) GetTrace(ctx context.Context, scope ExecutionObservation, traceId string) (Trace, *consolecore.Error) {
 	if traceId == "" {
-		return Trace{}, consolecore.NewError(consolecore.CodeInvalidArgument, "A trace ID is required.", string(scope.ID), consolecore.Details{}, nil)
+		return Trace{}, consolecore.NewError(consolecore.CodeInvalidArgument, "A trace ID is required.", scope.ObservationScopeID(), consolecore.Details{}, nil)
 	}
-	endpoint := scope.Target.TraceEndpoint(traceId)
+	endpoint := scope.ObservationAddress().TraceEndpoint(traceId)
 	body, domain := scope.Upstream(ctx, endpoint, traceDetailMaxBytes)
 	if domain != nil {
 		return Trace{}, domain
 	}
 	var trace Trace
 	if err := json.Unmarshal(body, &trace); err != nil {
-		return Trace{}, consolecore.NewError(consolecore.CodeConsoleError, "The trace detail response could not be read.", string(scope.ID), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "traces.get"}))
+		return Trace{}, consolecore.NewError(consolecore.CodeConsoleError, "The trace detail response could not be read.", scope.ObservationScopeID(), consolecore.Details{}, diagnostics.Annotate(err, diagnostics.Facts{Cause: "response_decode", Endpoint: "traces.get"}))
 	}
 	if err := validateTrace(trace); err != nil || trace.TraceID != traceId {
 		if err == nil {
@@ -210,7 +210,7 @@ func (service *Service) GetTrace(ctx context.Context, scope target.Scope, traceI
 		}
 		return Trace{}, invalidUpstreamResponse(scope.ObservationScopeID(), "traces.get", "trace detail", err)
 	}
-	trace.TargetScopeID = string(scope.ID)
+	trace.TargetScopeID = scope.ObservationScopeID()
 	if domain := scope.RequireCurrent(); domain != nil {
 		return Trace{}, domain
 	}

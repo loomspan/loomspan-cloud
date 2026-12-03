@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/webhost"
 )
 
@@ -22,6 +23,17 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var workers sync.WaitGroup
+	traceRoot := dependencies.EngineTraceRoot
+	if traceRoot == "" {
+		traceRoot = cloudconfig.EngineTraceRoot
+	}
+	retained := newRetainedRuns(traceRoot, logger)
+	retained.afterNamespace = dependencies.retainedAfterNamespace
+	backend.proxy.retained.Store(retained)
+	defer backend.proxy.retained.Store(nil)
+	backend.proxy.observer.retainedCompletion = retained.offer
+	defer func() { backend.proxy.observer.retainedCompletion = nil }()
+	workers.Go(func() { retained.run(ctx) })
 	workers.Go(func() {
 		startupLoop{
 			path: configPath, logger: logger, deps: dependencies,

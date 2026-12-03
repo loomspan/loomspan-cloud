@@ -28,7 +28,7 @@ func TestInvokeRealJavaIntegration(t *testing.T) {
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "invoke_java")
 	tls := makeStageTLS(t)
-	peer, logDir := launchStageJava(t, ctx, jar, tls)
+	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, "")
 	backend := New()
 	backend.proxy.expectedVersion = stageFrameworkVersion(t)
 	engine := tls.client(t, peer, backend.proxy.expectedVersion)
@@ -193,7 +193,7 @@ func TestInvokeMultipartRealJavaIntegration(t *testing.T) {
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "invoke_files_java")
 	tls := makeStageTLS(t)
-	peer, logDir := launchStageJava(t, ctx, jar, tls)
+	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, "")
 	backend := New()
 	backend.proxy.expectedVersion = stageFrameworkVersion(t)
 	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, _ *slog.Logger, update podUpdate) {

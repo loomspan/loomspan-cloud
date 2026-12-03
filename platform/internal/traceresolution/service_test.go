@@ -46,7 +46,7 @@ type fakeCatalog struct {
 	calls int
 }
 
-func (fake *fakeCatalog) GetTrace(context.Context, target.Scope, string) (observability.Trace, *consolecore.Error) {
+func (fake *fakeCatalog) GetTrace(context.Context, observability.ExecutionObservation, string) (observability.Trace, *consolecore.Error) {
 	fake.calls++
 	return fake.trace, fake.err
 }
