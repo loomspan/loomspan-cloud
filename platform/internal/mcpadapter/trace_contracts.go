@@ -22,7 +22,19 @@ const (
 	defaultTraceRangeBytes    = traceanalysis.DefaultRangeBytes
 )
 
+type destinationInput struct {
+	Namespace     string `json:"namespace,omitempty"`
+	ApplicationID string `json:"applicationId,omitempty"`
+}
+
+type traceSelection struct {
+	destinationInput
+	Source   string `json:"source,omitempty"`
+	UploadID string `json:"uploadId,omitempty"`
+}
+
 type listTracesInput struct {
+	destinationInput
 	PageSize      int                             `json:"pageSize,omitempty"`
 	Continuation  string                          `json:"continuation,omitempty"`
 	Sources       []traceinventory.EvidenceSource `json:"sources,omitempty"`
@@ -38,15 +50,18 @@ type listTracesInput struct {
 	Order         traceinventory.Order            `json:"order,omitempty"`
 }
 type getTraceInput struct {
+	traceSelection
 	TraceID string `json:"traceId"`
 }
 type queryTracePlansInput struct {
+	traceSelection
 	TraceID      string `json:"traceId"`
 	PlanID       string `json:"planId,omitempty"`
 	PageSize     int    `json:"pageSize,omitempty"`
 	Continuation string `json:"continuation,omitempty"`
 }
 type queryTraceFramesInput struct {
+	traceSelection
 	TraceID      string                        `json:"traceId"`
 	Filter       traceanalysis.FrameFilter     `json:"filter,omitempty"`
 	Order        traceanalysis.FrameOrder      `json:"order,omitempty"`
@@ -55,6 +70,7 @@ type queryTraceFramesInput struct {
 	Continuation string                        `json:"continuation,omitempty"`
 }
 type queryTraceRecordsInput struct {
+	traceSelection
 	TraceID        string                             `json:"traceId"`
 	Filter         traceanalysis.RecordFilter         `json:"filter,omitempty"`
 	Representation traceanalysis.RecordRepresentation `json:"representation,omitempty"`
@@ -63,6 +79,7 @@ type queryTraceRecordsInput struct {
 	Continuation   string                             `json:"continuation,omitempty"`
 }
 type traceRangeInput struct {
+	traceSelection
 	TraceID      string `json:"traceId"`
 	ContentRef   string `json:"contentRef,omitempty"`
 	Start        *int64 `json:"start,omitempty"`
@@ -71,8 +88,11 @@ type traceRangeInput struct {
 }
 
 type evidenceDTO struct {
-	TraceID    string    `json:"traceId"`
-	SessionID  string    `json:"sessionId"`
+	TraceID   string `json:"traceId,omitempty"`
+	UploadID  string `json:"uploadId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Source    string `json:"source,omitempty"`
+	destinationInput
 	ObservedAt time.Time `json:"observedAt"`
 }
 type traceLimitationDTO struct {
@@ -80,7 +100,8 @@ type traceLimitationDTO struct {
 	Message string `json:"message"`
 }
 type traceInventoryItemDTO struct {
-	TraceID         string                          `json:"traceId"`
+	TraceID         string                          `json:"traceId,omitempty"`
+	UploadID        string                          `json:"uploadId,omitempty"`
 	EvidenceSources []traceinventory.EvidenceSource `json:"evidenceSources"`
 	SessionID       *string                         `json:"sessionId,omitempty"`
 	EntrySkill      *string                         `json:"entrySkill,omitempty"`
@@ -88,9 +109,13 @@ type traceInventoryItemDTO struct {
 	FinalizedAt     *time.Time                      `json:"finalizedAt,omitempty"`
 	AcquiredAt      *time.Time                      `json:"acquiredAt,omitempty"`
 	ImportedAt      *time.Time                      `json:"importedAt,omitempty"`
-	Ambiguous       bool                            `json:"ambiguous,omitempty"`
+	destinationInput
+	SizeBytes   *int64     `json:"sizeBytes,omitempty"`
+	ConfirmedAt *time.Time `json:"confirmedAt,omitempty"`
+	Ambiguous   bool       `json:"ambiguous,omitempty"`
 }
 type listTracesResult struct {
+	Namespaces   *[]string               `json:"namespaces,omitempty"`
 	ObservedAt   time.Time               `json:"observedAt"`
 	Items        []traceInventoryItemDTO `json:"items"`
 	Complete     bool                    `json:"complete"`
@@ -132,8 +157,10 @@ type traceSummaryDTO struct {
 	UsageComplete           bool                            `json:"usageComplete"`
 }
 type getTraceResult struct {
-	Evidence evidenceDTO     `json:"evidence"`
-	Summary  traceSummaryDTO `json:"summary"`
+	SizeBytes   *int64          `json:"sizeBytes,omitempty"`
+	ConfirmedAt *time.Time      `json:"confirmedAt,omitempty"`
+	Evidence    evidenceDTO     `json:"evidence"`
+	Summary     traceSummaryDTO `json:"summary"`
 }
 
 type planTaskDTO struct {

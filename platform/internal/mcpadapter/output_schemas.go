@@ -140,7 +140,7 @@ func compactString() *jsonschema.Schema  { return &jsonschema.Schema{Type: "stri
 func compactInteger() *jsonschema.Schema { return &jsonschema.Schema{Type: "integer"} }
 func compactBoolean() *jsonschema.Schema { return &jsonschema.Schema{Type: "boolean"} }
 func compactOpenObject() *jsonschema.Schema {
-	return &jsonschema.Schema{Type: "object", AdditionalProperties: &jsonschema.Schema{}}
+	return &jsonschema.Schema{Type: "object"}
 }
 func compactArray(items *jsonschema.Schema) *jsonschema.Schema {
 	return &jsonschema.Schema{Type: "array", Items: items}
@@ -154,9 +154,7 @@ func compactObject(required []string, properties map[string]*jsonschema.Schema, 
 }
 
 func compactErrorSchema() *jsonschema.Schema {
-	return compactObject([]string{"code", "message"}, map[string]*jsonschema.Schema{
-		"code": compactString(), "message": compactString(),
-	}, true)
+	return compactObject([]string{"code", "message"}, nil, true)
 }
 
 func compactEnvelopeSchema(result *jsonschema.Schema) *jsonschema.Schema {
@@ -260,19 +258,24 @@ func compactExecutionDetailSchema() *jsonschema.Schema {
 	}, false)
 }
 func traceListOutputSchema() *jsonschema.Schema {
-	item := compactObject([]string{"traceId", "evidenceSources"}, map[string]*jsonschema.Schema{"traceId": compactString(), "evidenceSources": compactArray(compactString())}, true)
+	item := compactObject([]string{"evidenceSources"}, map[string]*jsonschema.Schema{
+		"traceId": compactString(), "uploadId": {}, "evidenceSources": compactArray(compactString()), "sizeBytes": compactInteger(), "confirmedAt": compactString(),
+		"namespace": {}, "applicationId": {},
+	}, true)
 	result := compactPageResult(item, "observedAt")
 	result.Required = append(result.Required, "complete")
 	result.Properties["complete"] = compactBoolean()
 	result.Properties["limitations"] = compactArray(compactOpenObject())
+	result.Properties["namespaces"] = compactArray(compactString())
 	return compactEnvelopeSchema(result)
 }
 func traceSummaryOutputSchema() *jsonschema.Schema {
 	summary := compactObject([]string{"outcome", "recordCount", "recordCountsByType", "frameCount", "planCount", "attemptCount", "retryCount", "failureCount", "rootFrameIds", "usageComplete"}, map[string]*jsonschema.Schema{
-		"outcome": compactString(), "recordCount": compactInteger(), "frameCount": compactInteger(), "planCount": compactInteger(), "attemptCount": compactInteger(), "retryCount": compactInteger(),
-		"terminalFailureId": compactString(), "recordCountsByType": compactOpenObject(), "failureCount": compactInteger(), "rootFrameIds": compactArray(compactString()), "usageComplete": compactBoolean(),
+		"outcome": compactString(), "terminalFailureId": compactString(), "recordCountsByType": compactOpenObject(), "rootFrameIds": compactArray(compactString()), "usageComplete": compactBoolean(),
 	}, true)
-	return compactEnvelopeSchema(compactObject([]string{"evidence", "summary"}, map[string]*jsonschema.Schema{"evidence": compactEvidenceSchema(), "summary": summary}, true))
+	return compactEnvelopeSchema(compactObject([]string{"evidence", "summary"}, map[string]*jsonschema.Schema{
+		"evidence": compactEvidenceSchema(), "summary": summary, "sizeBytes": compactInteger(), "confirmedAt": compactString(),
+	}, true))
 }
 func planQueryOutputSchema() *jsonschema.Schema {
 	plan := compactObject([]string{"planId"}, map[string]*jsonschema.Schema{"planId": compactString()}, true)
@@ -299,7 +302,7 @@ func recordQueryOutputSchema() *jsonschema.Schema {
 		}},
 	}
 	record := compactObject([]string{"sequence", "type", "timestampMillis", "representation", "attempts", "retries", "validations", "failures"}, map[string]*jsonschema.Schema{
-		"sequence": compactInteger(), "type": compactString(), "failureId": compactString(), "validationStatus": compactString(), "timestampMillis": compactInteger(), "representation": compactString(), "plan": compactOpenObject(), "resultForwarding": compactOpenObject(), "resultAssembly": compactOpenObject(), "attempts": compactArray(compactOpenObject()), "retries": compactArray(compactOpenObject()), "validations": compactArray(compactOpenObject()), "failures": compactArray(failure), "content": content,
+		"sequence": compactInteger(), "type": compactString(), "failureId": compactString(), "validationStatus": compactString(), "representation": compactString(), "plan": compactOpenObject(), "resultForwarding": compactOpenObject(), "resultAssembly": compactOpenObject(), "attempts": compactArray(nil), "retries": compactArray(nil), "validations": compactArray(nil), "failures": compactArray(failure), "content": content,
 	}, true)
 	match := compactObject([]string{"sequence", "recordType", "matchOffset", "matchLength", "searchedField"}, map[string]*jsonschema.Schema{
 		"sequence": compactInteger(), "recordType": compactString(), "matchOffset": compactInteger(), "matchLength": compactInteger(), "searchedField": compactString(), "contentId": compactString(),
@@ -325,7 +328,9 @@ func rangeOutputSchema() *jsonschema.Schema {
 	return compactEnvelopeSchema(result)
 }
 func compactEvidenceSchema() *jsonschema.Schema {
-	return compactObject([]string{"traceId", "sessionId", "observedAt"}, map[string]*jsonschema.Schema{"traceId": compactString(), "sessionId": compactString(), "observedAt": compactString()}, true)
+	return compactObject([]string{"observedAt"}, map[string]*jsonschema.Schema{
+		"traceId": {}, "uploadId": {}, "sessionId": {}, "source": {}, "namespace": {}, "applicationId": {},
+	}, true)
 }
 
 // Classification and declaration impose independent constraints on one current shape.

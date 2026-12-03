@@ -296,7 +296,7 @@ Console never repairs or reveals its contents.
 The only endpoint is exact `http://127.0.0.1:PORT/mcp` (a client may use
 `localhost` with the same port). There is no `/mcp/` or `/api/mcp/` alias and no
 MCP YAML setting. Clients send exactly one `Authorization: Bearer KEY` header.
-Requests are stateless Streamable HTTP, bounded to 1 MiB and ten seconds, and
+Requests are stateless Streamable HTTP, bounded to 1 MiB and 30 seconds, and
 negotiate MCP `2026-07-28` or compatible `2025-11-25`. Console validates the
 current-port Host, any supplied Origin, enabled state, and bearer key before
 protocol body processing. Forwarded host headers, IPv6 authorities, foreign
@@ -325,7 +325,30 @@ The read-only tool surface is:
 - `LOOMSPAN_read_trace_content` for exact bounded selected semantic values; and
 - `LOOMSPAN_read_trace_artifact` for optional exact raw NDJSON forensics.
 
-Ordinary MCP `tools/list` is the inventory for these fourteen tools.
+Ordinary MCP `tools/list` discovers all sixteen tools, including the two saved
+trace mutations `import_trace` and `delete_saved_upload`.
+
+Use `import_trace` with `mode: "preview"`, the current destination, and the
+original NDJSON as standard padded `traceBase64`. Review the proposed and
+permitted destinations, then send `mode: "save"`, the chosen destination, the
+same original, and the preview's `traceId` and `recordedNamespace`. If Save
+reports a duplicate, send `overwrite: true` only after confirming replacement.
+The encoded request limit includes JSON and base64. Use raw REST or the browser
+for originals that exceed the 1 MiB Console-only or 32 MiB Full Cloud MCP limit.
+The ordinary raw import limit and Full Cloud application quota still apply.
+
+For saved evidence, use `sources: ["SAVED_UPLOAD"]` on `LOOMSPAN_list_traces`.
+Console-only can omit `namespace` to list saved collections. Scoped Console-only
+calls use `namespace` and Full Cloud calls use `applicationId`. Select a saved
+copy for detail, analysis, raw download, or deletion with `source: "SAVED_UPLOAD"`
+and the `uploadId` returned by the list or successful save. Inspection reports
+the original recorded `traceId`.
+Repeat the selection and range size with each continuation until `hasMore` is
+false. Byte ranges are half-open. Decode `BASE64` parts before concatenating.
+If replacement invalidates the continuation, start at byte zero. Raw download
+also works when the current reader cannot analyze the original. Console-only
+can list, inspect, download, and delete persisted copies with the target offline
+after restart. Full Cloud checks current Manager or Owner access on every call.
 
 Call `LOOMSPAN_get_instance` with `{}` to read current namespace publications
 before any skill executes, including empty and Private namespaces. Each row
@@ -543,7 +566,7 @@ configuration, or publish a client-specific fork.
 
 The skill never contains the MCP endpoint or key. Live inspection requires the
 separately configured protected local MCP connection described above. It uses
-ordinary MCP tool discovery for the fourteen-tool inventory, then
+ordinary MCP tool discovery for the sixteen-tool inventory, then
 `LOOMSPAN_get_runtime` for current status. Missing a tool stops only dependent
 work and is distinct from protocol, target compatibility, authentication,
 evidence, and scope errors. Missing raw inspection removes only exact

@@ -1,8 +1,8 @@
 # MCP tool guide
 
 Discover the installed MCP tools, then use `LOOMSPAN_get_runtime` for current
-runtime and target status. The installed surface contains exactly fourteen
-read-only tools and zero custom resources.
+runtime and target status. Standalone Console exposes sixteen tools and zero
+custom resources. `import_trace` and `delete_saved_upload` mutate saved evidence.
 
 For current namespace publications, call `LOOMSPAN_get_instance` with `{}`.
 It reads the selected authenticated target on every call and returns `instanceId`,
@@ -170,14 +170,17 @@ Unknown properties are rejected rather than silently interpreted.
 - `LOOMSPAN_read_trace_artifact` optionally reads exact bounded raw source bytes
   for storage/parser forensics.
 
-Every trace inspection tool requires `traceId` plus only question-specific
-filters, pagination, projection, representation, content-reference, or range controls.
+For target and transient evidence, select the trace by `traceId`. For saved
+evidence, use the destination, source, and `uploadId` described below. Add only
+the filters, pagination, projection, representation, content-reference, or
+range controls needed for the question.
 Page size is a maximum: the 32 KiB encoded-result budget may stop a trace page
 before 64 complete items. Exact default ranges use a separate 48 KiB result
 budget. A continuation is opaque and belongs only
-to its query. Continue while `hasMore` is true by repeating every original
-argument unchanged and adding the returned continuation; never infer authority
-or identity from an opaque token. A continuation finishes that fixed query;
+to its query. Continue while `hasMore` is true by repeating the selection and
+query controls with the returned continuation. For a byte range, omit `start`
+when sending a continuation. Never infer authority or identity from an opaque
+token. A continuation finishes that fixed query;
 when refining filters or exploring a different `minSequence`/`maxSequence`
 window, start a fresh query without it. Tools are the complete MCP investigation
 path; no custom Loomspan resources are advertised.
@@ -187,10 +190,10 @@ Preserve exact domain errors and recovery:
 | Code or condition | Recovery |
 | --- | --- |
 | `AMBIGUOUS_TRACE` | Resolve the conflicting trace identity in Console; never choose an evidence owner silently. |
-| `TRACE_UNAVAILABLE` | Retry inspection by `traceId` after evidence or target availability changes. |
+| `TRACE_UNAVAILABLE` | Retry inspection with the same evidence selector after availability changes. |
 | `TARGET_CHANGED` | Restart the operation by `traceId`. |
-| stale/invalid continuation | Restart the same query by `traceId`. |
-| stale/invalid content reference | Re-query the relevant record by `traceId`, then use its refreshed descriptor. |
+| stale/invalid continuation | Restart the same query with the original evidence selector. |
+| stale/invalid content reference | Re-query the relevant record with the original evidence selector, then use its refreshed descriptor. |
 | `TRACE_DISCOVERY_INCOMPLETE` limitation | Preserve returned candidates but avoid unsafe negative or uniqueness conclusions. |
 
 A zero-match literal page proves absence only when search work is complete and
@@ -211,6 +214,36 @@ Protocol negotiation or HTTP authentication is not a Loomspan domain error.
 Missing tool availability is not `INCOMPATIBLE_TARGET`. Target authentication
 is not evidence unavailability. A missing raw-read tool removes only exact raw
 forensics; parsed trace inspection can continue.
+
+## Saved trace evidence
+
+Use `namespace` for Console-only scope or `applicationId` for Full Cloud scope.
+Full Cloud requires a signed Manager or Owner for the named application on each
+call. Console-only requires its local MCP bearer. A connected target is needed
+to preview or save in Console-only. Persisted reads and individual deletion
+remain available offline, including after restart.
+
+1. In `import_trace`, send `mode: "preview"`, the current destination, and one
+   original NDJSON file as standard padded `traceBase64`. Inspect `traceId`,
+   `recordedNamespace`, `proposedDestination`, and `permittedDestinations`.
+2. For confirmed Save, use `mode: "save"`, the chosen destination, the same
+   original, and the recorded `traceId` and `recordedNamespace`. A duplicate
+   leaves the current copy in place. After confirmation, resend with
+   `overwrite: true`. Send the raw original through REST or the browser when
+   the JSON and base64 exceed the discovery limit of 1 MiB for Console-only or
+   32 MiB for Full Cloud. Respect processor limits and the application quota.
+3. Use `LOOMSPAN_list_traces` with `sources: ["SAVED_UPLOAD"]`. Omit `namespace`
+   in Console-only to discover saved collections. Select a destination to see
+   each copy's `uploadId`, `sizeBytes`, and `confirmedAt`. Save also returns the
+   `uploadId`.
+4. For detail, semantic queries, original bytes, or `delete_saved_upload`, send
+   the chosen destination, `source: "SAVED_UPLOAD"`, and `uploadId`. Inspect
+   the saved copy to see the original recorded `traceId`. Raw reads
+   use `LOOMSPAN_read_trace_artifact` even if inspection reports a version
+   mismatch. Start at byte zero and follow `continuation` while `hasMore` is
+   true. Repeat the selection and `maxBytes` each time. Concatenate exact
+   `TEXT` bytes or decoded `BASE64` slices in half-open offset order. If a
+   replacement makes the continuation stale, restart at byte zero.
 
 ## Callable skill provenance
 

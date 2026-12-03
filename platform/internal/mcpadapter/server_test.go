@@ -30,8 +30,7 @@ type authTransport struct {
 
 func TestCompatible2025ProtocolInitializesListsAndCallsRealRuntimeTool(t *testing.T) {
 	const (
-		prePR28ToolsListResponseBytes  = 34371
-		expectedToolsListResponseBytes = 26622
+		expectedToolsListResponseBytes = 26601
 	)
 	credentials := fakeCredentials{state: mcpcredential.Snapshot{State: mcpcredential.Enabled, Generation: 4}, key: "secret"}
 	options := newMCPTestOptions(t, func(endpoint string) ([]byte, error) {
@@ -92,7 +91,7 @@ func TestCompatible2025ProtocolInitializesListsAndCallsRealRuntimeTool(t *testin
 		t.Fatalf("tools/list response=%d bytes discovery budget=%d", toolsListBytes, maxToolsListResponseBytes)
 	}
 	if toolsListBytes != expectedToolsListResponseBytes {
-		t.Fatalf("tools/list serialized response=%d bytes expected=%d pre-PR28=%d", toolsListBytes, expectedToolsListResponseBytes, prePR28ToolsListResponseBytes)
+		t.Fatalf("tools/list serialized response=%d bytes expected=%d", toolsListBytes, expectedToolsListResponseBytes)
 	}
 	snapshotPath := filepath.Join("testdata", "tools-list-response.json")
 	if os.Getenv("LOOMSPAN_UPDATE_SNAPSHOTS") == "1" {
@@ -108,7 +107,7 @@ func TestCompatible2025ProtocolInitializesListsAndCallsRealRuntimeTool(t *testin
 		t.Fatalf("tools/list response does not match %s", snapshotPath)
 	}
 	tools := listed["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 14 || !rawToolNamesContain(tools, RuntimeToolName, GetInstanceToolName, ListSkillsToolName, GetSkillToolName, ListExecutionsToolName, GetExecutionToolName, GetExecutionActivityToolName, ListTracesToolName, GetTraceToolName, QueryTracePlansToolName, QueryTraceFramesToolName, QueryTraceRecordsToolName, ReadTraceContentToolName, ReadTraceArtifactToolName) {
+	if len(tools) != 16 || !rawToolNamesContain(tools, RuntimeToolName, GetInstanceToolName, ListSkillsToolName, GetSkillToolName, ListExecutionsToolName, GetExecutionToolName, GetExecutionActivityToolName, ListTracesToolName, GetTraceToolName, QueryTracePlansToolName, QueryTraceFramesToolName, QueryTraceRecordsToolName, ReadTraceContentToolName, ReadTraceArtifactToolName, ImportTraceToolName, DeleteSavedUploadToolName) {
 		t.Fatalf("tools = %+v", tools)
 	}
 	called := post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"LOOMSPAN_get_runtime","arguments":{}}}`)
@@ -184,12 +183,13 @@ func TestStatelessStreamableHTTPInitializesListsAndCallsRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 14 || !toolNamesContain(tools.Tools, RuntimeToolName, GetInstanceToolName, ListSkillsToolName, GetSkillToolName, ListExecutionsToolName, GetExecutionToolName, GetExecutionActivityToolName, ListTracesToolName, GetTraceToolName, QueryTracePlansToolName, QueryTraceFramesToolName, QueryTraceRecordsToolName, ReadTraceContentToolName, ReadTraceArtifactToolName) {
+	if len(tools.Tools) != 16 || !toolNamesContain(tools.Tools, RuntimeToolName, GetInstanceToolName, ListSkillsToolName, GetSkillToolName, ListExecutionsToolName, GetExecutionToolName, GetExecutionActivityToolName, ListTracesToolName, GetTraceToolName, QueryTracePlansToolName, QueryTraceFramesToolName, QueryTraceRecordsToolName, ReadTraceContentToolName, ReadTraceArtifactToolName, ImportTraceToolName, DeleteSavedUploadToolName) {
 		t.Fatalf("tools = %+v", tools.Tools)
 	}
 	for _, tool := range tools.Tools {
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint ||
-			tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint ||
+		mutation := tool.Name == ImportTraceToolName || tool.Name == DeleteSavedUploadToolName
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint == mutation || tool.Annotations.IdempotentHint == mutation ||
+			tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint != mutation ||
 			tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint {
 			t.Fatalf("tool %s annotations = %#v", tool.Name, tool.Annotations)
 		}

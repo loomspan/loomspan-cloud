@@ -39,8 +39,17 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		"set_requests_enabled": "applicationId requestsEnabled",
 		"get_operations_log":   "applicationId from? to? cursor? actor? action? requestId? status?",
 		"invoke_skill":         "applicationId skill arguments files?", "get_execution_views": "applicationId",
-		"list_invocations":    "applicationId from? to? cursor? skill? caller? interface? routingDecision?",
-		"set_execution_views": "applicationId executionViewsEnabled",
+		"list_invocations":             "applicationId from? to? cursor? skill? caller? interface? routingDecision?",
+		"set_execution_views":          "applicationId executionViewsEnabled",
+		"import_trace":                 "applicationId mode traceBase64 traceId? recordedNamespace? overwrite?",
+		"delete_saved_upload":          "applicationId source uploadId",
+		"LOOMSPAN_list_traces":         "applicationId sources pageSize? continuation?",
+		"LOOMSPAN_get_trace":           "applicationId source uploadId",
+		"LOOMSPAN_query_trace_plans":   "applicationId source uploadId planId? pageSize? continuation?",
+		"LOOMSPAN_query_trace_frames":  "applicationId source uploadId filter? order? projection? pageSize? continuation?",
+		"LOOMSPAN_query_trace_records": "applicationId source uploadId filter? representation? inlineContent? pageSize? continuation?",
+		"LOOMSPAN_read_trace_content":  "applicationId source uploadId contentRef start? continuation? maxBytes?",
+		"LOOMSPAN_read_trace_artifact": "applicationId source uploadId start? continuation? maxBytes?",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("received %d tools, want %d", len(tools), len(want))
@@ -86,12 +95,14 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			}
 			wantType := `"string"`
 			switch key {
-			case "includeValidation", "requestsEnabled", "executionViewsEnabled":
+			case "includeValidation", "requestsEnabled", "executionViewsEnabled", "overwrite", "inlineContent":
 				wantType = `"boolean"`
-			case "arguments":
+			case "arguments", "filter":
 				wantType = `"object"`
-			case "files":
+			case "files", "sources", "outcomes":
 				wantType = `"array"`
+			case "pageSize", "start", "maxBytes":
+				wantType = `"integer"`
 			case "override":
 				wantType = `["string","null"]`
 			}

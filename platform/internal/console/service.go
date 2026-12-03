@@ -282,7 +282,8 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 				Status: func() consolecore.StatusSnapshot { return targetContext.Snapshot().Status },
 				Target: targetContext, Observability: observabilityService, Live: liveService,
 				TraceResolver: traceResolutionService, TraceAnalysis: traceAnalysisService, TraceInventory: traceInventoryService,
-				Now: time.Now,
+				SavedUploads: savedUploads,
+				Now:          time.Now,
 			})
 			mcpLifecycle = mcpadapter.NewLifecycle(mcpStore, mcpTracker, mcpServer.CloseSessions)
 			policy, err := browserapi.NewPolicy(authority.Host, authority.Origin, options.DevelopmentOrigin)

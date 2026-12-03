@@ -7,13 +7,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
+	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceinventory"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -210,6 +214,15 @@ func TestFullHTTPDefaultTraceResponsesMeetCommittedBudgetsAndFallbacksMatch(t *t
 	options.TraceInventory = inventory
 	options.TraceAnalysis = analysis
 	options.TraceResolver = &fakeTraceArtifacts{result: artifact.AcquiredArtifact{Handle: handle}, ref: evidence.ForImported()}
+	path := filepath.Join(t.TempDir(), "original.ndjson")
+	if err := os.WriteFile(path, bytes.Repeat([]byte{0}, 2*traceanalysis.DefaultRangeBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved := budgetSavedUploads{t: t, path: path}
+	for _, item := range inventory.result.Items {
+		saved.items = append(saved.items, savedupload.Entry{Namespace: "default", TraceID: item.TraceID, SizeBytes: 16 << 20, ConfirmedAt: now})
+	}
+	options.SavedUploads = saved
 	httpServer := httptest.NewServer(NewServer(options).Handler())
 	defer httpServer.Close()
 	post := newBudgetHTTPPoster(t, httpServer.URL)
@@ -282,6 +295,8 @@ func TestFullHTTPDefaultTraceResponsesMeetCommittedBudgetsAndFallbacksMatch(t *t
 	if analysis.rangeRequest.Start != 0 || analysis.rangeRequest.MaxBytes != 0 {
 		t.Fatalf("omitted raw range controls became %+v", analysis.rangeRequest)
 	}
+	assertNavigation("saved inventory", ListTracesToolName, map[string]any{"namespace": "default", "sources": []string{"SAVED_UPLOAD"}, "pageSize": 64}, "items", `"sizeBytes":`)
+	assertRange("saved raw default", ReadTraceArtifactToolName, map[string]any{"namespace": "default", "source": "SAVED_UPLOAD", "uploadId": savedupload.IDForTrace(context.TraceID)})
 	want := map[string]int{
 		"inventory":           12001,
 		"compact frames":      28789,
@@ -293,11 +308,38 @@ func TestFullHTTPDefaultTraceResponsesMeetCommittedBudgetsAndFallbacksMatch(t *t
 		"raw base64 range":    27307,
 	}
 	for name, size := range measurements {
-		if expected := want[name]; size != expected {
+		if expected, fixed := want[name]; fixed && size != expected {
 			t.Fatalf("%s full HTTP response=%d expected=%d", name, size, want[name])
 		}
 		t.Logf("%s full HTTP response: %d bytes", name, size)
 	}
+	assertNavigation("inventory with null sources", ListTracesToolName, map[string]any{"pageSize": 64, "sources": nil}, "items", `"traceId":`)
+}
+
+type budgetSavedUploads struct {
+	LocalSavedUploadService
+	t     *testing.T
+	path  string
+	items []savedupload.Entry
+}
+
+func (saved budgetSavedUploads) List(string) ([]savedupload.Entry, *consolecore.Error) {
+	return saved.items, nil
+}
+
+func (saved budgetSavedUploads) OpenRawRange(string, string) (traceanalysis.RawSnapshot, *consolecore.Error) {
+	file, err := os.Open(saved.path)
+	if err != nil {
+		saved.t.Error(err)
+		return traceanalysis.RawSnapshot{}, unavailableInspectionError("")
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		saved.t.Error(err)
+		return traceanalysis.RawSnapshot{}, unavailableInspectionError("")
+	}
+	return traceanalysis.NewRawSnapshot(file, "budget-fixture", info), nil
 }
 
 func budgetRecord(context traceanalysis.TraceContext, index int, inline bool) traceanalysis.RecordSummary {

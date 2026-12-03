@@ -36,7 +36,7 @@ func (fixture *savedBrowserFixture) SaveUpload(ctx context.Context, namespace st
 	return fixture.ConfirmSave(ctx, namespace, stream, confirmation, nil)
 }
 
-func (fixture *savedBrowserFixture) SelectAnalysis(ctx context.Context, namespace, traceID string) (evidence.Reference, artifact.Handle, *consolecore.Error) {
+func (fixture *savedBrowserFixture) SelectAnalysis(ctx context.Context, namespace, traceID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
 	return fixture.ResolveAnalysis(ctx, nil, namespace, traceID)
 }
 

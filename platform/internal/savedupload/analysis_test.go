@@ -52,9 +52,9 @@ func TestSavedUploadAnalysisSelection(t *testing.T) {
 	requireSuccess(t, domain)
 	_, domain = store.Save(ctx, saveRequest("other", second, confirmed))
 	requireSuccess(t, domain)
-	ref, handle, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
+	ref, handle, _, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
 	requireSuccess(t, domain)
-	other, otherHandle, domain := store.ResolveAnalysis(ctx, artifacts, "other", fixtureID)
+	other, otherHandle, _, domain := store.ResolveAnalysis(ctx, artifacts, "other", fixtureID)
 	requireSuccess(t, domain)
 	if ref != evidence.ForSavedUpload(destination) || other != evidence.ForSavedUpload("other") ||
 		handle == otherHandle || handle == imported.Handle || otherHandle == imported.Handle {
@@ -80,7 +80,7 @@ func TestSavedUploadAnalysisSelection(t *testing.T) {
 		t.Fatalf("fixture did not produce a continuation: %+v", page)
 	}
 	query.Cursor = page.NextCursor
-	_, cached, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
+	_, cached, _, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
 	requireSuccess(t, domain)
 	if cached != handle {
 		t.Fatal("current copy did not reuse its derived bundle")
@@ -112,7 +112,7 @@ func TestSavedUploadAnalysisSelection(t *testing.T) {
 	if saved.Entry != first.Entry {
 		t.Fatalf("replacement should have the same display metadata: %+v, %+v", first.Entry, saved.Entry)
 	}
-	_, updated, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
+	_, updated, _, domain := store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
 	requireSuccess(t, domain)
 	if updated == handle {
 		t.Error("replacement reused the previous file's analysis")
@@ -135,7 +135,7 @@ func TestSavedUploadAnalysisSelection(t *testing.T) {
 		t.Fatal("replacement changed the previously leased snapshot")
 	}
 	requireSuccess(t, store.Delete(destination, fixtureID))
-	_, _, domain = store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
+	_, _, _, domain = store.ResolveAnalysis(ctx, artifacts, destination, fixtureID)
 	requireCode(t, domain, consolecore.CodeNotFound)
 	_, domain = analysis.GetSummary(ctx, evidence.ForImported(), traceanalysis.SummaryRequest{Handle: imported.Handle})
 	requireSuccess(t, domain)
@@ -149,7 +149,7 @@ func TestSavedUploadAnalysisCapacityPreservesOriginal(t *testing.T) {
 	store := New(temporaryRoot(t), traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), int64(len(raw)))
 	saved, domain := store.Save(t.Context(), saveRequest(destination, raw, confirmed))
 	requireSuccess(t, domain)
-	_, _, domain = store.ResolveAnalysis(t.Context(), artifacts, destination, fixtureID)
+	_, _, _, domain = store.ResolveAnalysis(t.Context(), artifacts, destination, fixtureID)
 	requireCode(t, domain, consolecore.CodeLocalStorageUnavailable)
 	var limit *consolecore.Error
 	if !errors.As(domain.Unwrap(), &limit) || limit.Code != consolecore.CodeLimitExceeded ||

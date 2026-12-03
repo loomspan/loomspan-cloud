@@ -136,8 +136,37 @@ func (store *Store) OpenRaw(namespace, traceID string) (io.ReadSeekCloser, Entry
 	return file, entryFromInfo(namespace, traceID, snapshot), nil
 }
 
+// OpenRawRange returns the opened original and the identity of that copy.
+func (store *Store) OpenRawRange(namespace, uploadID string) (traceanalysis.RawSnapshot, *consolecore.Error) {
+	file, info, domain := store.openSnapshotByID(namespace, uploadID)
+	if domain != nil {
+		return traceanalysis.RawSnapshot{}, domain
+	}
+	identity, err := fileIdentity(file, info)
+	if err != nil {
+		file.Close()
+		return traceanalysis.RawSnapshot{}, storageError(namespace, err)
+	}
+	return traceanalysis.NewRawSnapshot(file, identity, info), nil
+}
+
 func (store *Store) openSnapshot(namespace, traceID string) (*os.File, os.FileInfo, *consolecore.Error) {
 	if !validIdentity(namespace, traceID) {
+		return nil, nil, invalidArgument(namespace)
+	}
+	return store.openSnapshotByID(namespace, IDForTrace(traceID))
+}
+
+func validUploadID(uploadID string) bool {
+	if len(uploadID) != sha256.Size*2 || strings.ToLower(uploadID) != uploadID {
+		return false
+	}
+	_, err := hex.DecodeString(uploadID)
+	return err == nil
+}
+
+func (store *Store) openSnapshotByID(namespace, uploadID string) (*os.File, os.FileInfo, *consolecore.Error) {
+	if !skillidentity.ValidNamespace(namespace) || !validUploadID(uploadID) {
 		return nil, nil, invalidArgument(namespace)
 	}
 	collection, err := store.openNamespace(namespace, false)
@@ -145,7 +174,7 @@ func (store *Store) openSnapshot(namespace, traceID string) (*os.File, os.FileIn
 		return nil, nil, entryError(namespace, err)
 	}
 	defer collection.Close()
-	file, info, err := openRegular(collection, traceFilename(traceID))
+	file, info, err := openRegular(collection, uploadID+traceExtension)
 	if err != nil {
 		return nil, nil, entryError(namespace, err)
 	}
@@ -179,12 +208,19 @@ func (store *Store) Delete(namespace, traceID string) *consolecore.Error {
 	if !validIdentity(namespace, traceID) {
 		return invalidArgument(namespace)
 	}
+	return store.DeleteByID(namespace, IDForTrace(traceID))
+}
+
+func (store *Store) DeleteByID(namespace, uploadID string) *consolecore.Error {
+	if !skillidentity.ValidNamespace(namespace) || !validUploadID(uploadID) {
+		return invalidArgument(namespace)
+	}
 	collection, err := store.openNamespace(namespace, false)
 	if err != nil {
 		return entryError(namespace, err)
 	}
 	defer collection.Close()
-	return entryErrorIfFailed(namespace, removeCommitted(collection, traceFilename(traceID), (*os.Root).Remove))
+	return entryErrorIfFailed(namespace, removeCommitted(collection, uploadID+traceExtension, (*os.Root).Remove))
 }
 
 type DeleteAllResult struct {

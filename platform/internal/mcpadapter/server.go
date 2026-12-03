@@ -35,7 +35,10 @@ type ServerOptions struct {
 	TraceResolver  TraceResolver
 	TraceAnalysis  TraceAnalysisService
 	TraceInventory TraceInventoryService
+	SavedUploads   LocalSavedUploadService
 	Now            func() time.Time
+	cloud          bool
+	persistent     PersistentTraceOperations
 }
 
 type TraceInventoryService interface {
@@ -63,7 +66,10 @@ func NewServer(options ServerOptions) *Server {
 	addSkillTools(sdk, options)
 	addExecutionTools(sdk, options)
 	addActivityTool(sdk, options)
-	addTraceTools(sdk, options)
+	options.persistent = localSavedOperations(options.SavedUploads)
+	traceOptions := func(context.Context) ServerOptions { return options }
+	addTraceTools(sdk, false, traceOptions)
+	addSavedUploadTools(sdk, false, traceOptions)
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sdk }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxRequestBody, PropagateRequestCancellation: true,
 	})
@@ -96,6 +102,9 @@ func publicationDomain(options ServerOptions, scope target.Scope) *consolecore.E
 }
 
 func authenticationGenerationError(ctx context.Context, options ServerOptions) error {
+	if options.cloud {
+		return nil
+	}
 	if options.Credentials == nil {
 		return fmt.Errorf("INTERNAL: MCP authentication is unavailable")
 	}

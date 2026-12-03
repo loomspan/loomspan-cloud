@@ -652,7 +652,7 @@ func TestTraceOpaqueTokenErrorsGiveTraceIDRecoveryWithoutHandleTerms(t *testing.
 		{consolecore.NewError(consolecore.CodeInvalidArgument, "The content reference is invalid.", "scope", consolecore.Details{}, nil), false, true, "Re-query the relevant record descriptor by traceId."},
 		{consolecore.NewError(consolecore.CodeArtifactExpired, "old handle expired", "scope", consolecore.Details{}, nil), false, false, "Retry inspection by traceId"},
 	} {
-		mapped := mapTraceAnalysisError(test.domain, "trace-1", test.continuation, test.payload)
+		mapped := mapTraceAnalysisError(test.domain, evidence.SourceImported, test.continuation, test.payload)
 		if !strings.Contains(mapped.Message, test.want) || strings.Contains(strings.ToLower(mapped.Message), "handle") || mapped.TargetScopeID != "" {
 			t.Fatalf("mapped=%#v", mapped)
 		}

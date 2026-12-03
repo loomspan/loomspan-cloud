@@ -40,7 +40,9 @@ func (session *Session) Close() error { return session.client.Close() }
 
 type Tool struct {
 	Name        string
+	Description string
 	InputSchema json.RawMessage
+	Annotations *mcp.ToolAnnotations
 }
 
 func (session *Session) Tools(ctx context.Context) ([]Tool, error) {
@@ -53,7 +55,7 @@ func (session *Session) Tools(ctx context.Context) ([]Tool, error) {
 		if err != nil {
 			return nil, err
 		}
-		tools = append(tools, Tool{tool.Name, schema})
+		tools = append(tools, Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema, Annotations: tool.Annotations})
 	}
 	return tools, nil
 }

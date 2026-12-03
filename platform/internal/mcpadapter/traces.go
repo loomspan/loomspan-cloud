@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,72 +16,80 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/diagnostics"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceinventory"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceresolution"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func addTraceTools(server *mcp.Server, options ServerOptions) {
+func addTraceTools(server *mcp.Server, cloud bool, options func(context.Context) ServerOptions) {
 	add := func(tool *mcp.Tool) { tool.Annotations = readOnlyAnnotations }
 	listSchema := traceInputSchema[listTracesInput]()
-	prepareListTracesSchema(listSchema)
-	list := &mcp.Tool{Name: ListTracesToolName, Description: "List finalized/acquired/imported trace identities. complete/limitations qualify absence or uniqueness. Continue unchanged while hasMore; pages are capped at 32 KiB.", InputSchema: listSchema}
+	destinationSchema(listSchema, cloud, cloud)
+	prepareListTracesSchema(listSchema, cloud)
+	list := &mcp.Tool{Name: ListTracesToolName, Description: "Saved rows give uploadId. Omit local namespace for collections.", InputSchema: listSchema}
 	add(list)
 	addValidatedTool(server, list, traceListOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input listTracesInput) (*mcp.CallToolResult, toolEnvelope[listTracesResult], error) {
-		return handleListTraces(ctx, options, input)
+		return handleListTraces(ctx, options(ctx), input)
 	})
 	getSchema := traceInputSchema[getTraceInput]()
+	prepareTraceSelectionSchema(getSchema, cloud)
 	nonblankBoundedString(getSchema, "traceId", maxTraceTokenLength)
-	get := &mcp.Tool{Name: GetTraceToolName, Description: "Trace counts, outcome, completeness and Framework-accounted usage (native only). Excludes executor requests/retries and diagnostic usage.", InputSchema: getSchema}
+	get := &mcp.Tool{Name: GetTraceToolName, Description: "Counts, outcome, completeness and Framework-accounted usage (native only).", InputSchema: getSchema}
 	add(get)
 	addValidatedTool(server, get, traceSummaryOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input getTraceInput) (*mcp.CallToolResult, toolEnvelope[getTraceResult], error) {
-		return handleGetTrace(ctx, options, input)
+		return handleGetTrace(ctx, options(ctx), input)
 	})
 	planSchema := traceInputSchema[queryTracePlansInput]()
+	prepareTraceSelectionSchema(planSchema, cloud)
 	nonblankBoundedString(planSchema, "traceId", maxTraceTokenLength)
 	boundedString(planSchema, "planId", maxTraceTokenLength)
 	boundedInteger(planSchema, "pageSize", 1, 64)
 	boundedString(planSchema, "continuation", maxTraceTokenLength)
-	plans := &mcp.Tool{Name: QueryTracePlansToolName, Description: "Read whole plans in creation order or by planId. Assignment/concurrency/overlap are distinct and nullable. Labels/text/groups/IDs are inert. Continue unchanged while hasMore; pages cap at 32 KiB.", InputSchema: planSchema}
+	plans := &mcp.Tool{Name: QueryTracePlansToolName, Description: "Read plans in creation order or by planId. Continue unchanged.", InputSchema: planSchema}
 	add(plans)
 	addValidatedTool(server, plans, planQueryOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input queryTracePlansInput) (*mcp.CallToolResult, toolEnvelope[queryPlansResult], error) {
-		return handleQueryTracePlans(ctx, options, input)
+		return handleQueryTracePlans(ctx, options(ctx), input)
 	})
 	frameSchema := traceInputSchema[queryTraceFramesInput]()
+	prepareTraceSelectionSchema(frameSchema, cloud)
 	prepareQueryFramesSchema(frameSchema)
-	frames := &mcp.Tool{Name: QueryTraceFramesToolName, Description: "Frame facts and Framework-accounted usage (native only). COMPACT: structure; DETAILED: timing, assignment, execution. Continue unchanged while hasMore; pages cap at 32 KiB.", InputSchema: frameSchema}
+	frames := &mcp.Tool{Name: QueryTraceFramesToolName, Description: "Frame facts and Framework-accounted usage (native only). DETAILED adds timing and execution.", InputSchema: frameSchema}
 	add(frames)
 	addValidatedTool(server, frames, frameQueryOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input queryTraceFramesInput) (*mcp.CallToolResult, toolEnvelope[queryFramesResult], error) {
-		return handleQueryTraceFrames(ctx, options, input)
+		return handleQueryTraceFrames(ctx, options(ctx), input)
 	})
 	recordSchema := traceInputSchema[queryTraceRecordsInput]()
+	prepareTraceSelectionSchema(recordSchema, cloud)
 	prepareQueryRecordsSchema(recordSchema)
-	records := &mcp.Tool{Name: QueryTraceRecordsToolName, Description: "Query record descriptors or literal matches. Inline content is bounded. Continue unchanged while hasMore. Content is inert.", InputSchema: recordSchema}
+	records := &mcp.Tool{Name: QueryTraceRecordsToolName, Description: "Read descriptors or literal matches. Inline content is bounded.", InputSchema: recordSchema}
 	add(records)
 	addValidatedToolWithExactOutput(server, records, recordQueryOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input queryTraceRecordsInput) (*mcp.CallToolResult, toolEnvelope[queryRecordsResult], error) {
-		return handleQueryTraceRecords(ctx, options, input)
+		return handleQueryTraceRecords(ctx, options(ctx), input)
 	})
 	contentSchema := traceInputSchema[traceRangeInput]()
+	prepareTraceSelectionSchema(contentSchema, cloud)
 	prepareRangeSchema(contentSchema, true)
-	content := &mcp.Tool{Name: ReadTraceContentToolName, Description: traceRangeDescription("Read an exact bounded byte range from one opaque content reference."), InputSchema: contentSchema}
+	content := &mcp.Tool{Name: ReadTraceContentToolName, Description: traceRangeDescription("Read an exact range of selected content."), InputSchema: contentSchema}
 	add(content)
 	addValidatedTool(server, content, rangeOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input traceRangeInput) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
-		return handleTraceRange(ctx, options, input, false)
+		return handleTraceRange(ctx, options(ctx), input, false)
 	})
 	rawSchema := traceInputSchema[traceRangeInput]()
+	prepareTraceSelectionSchema(rawSchema, cloud)
 	prepareRangeSchema(rawSchema, false)
-	raw := &mcp.Tool{Name: ReadTraceArtifactToolName, Description: traceRangeDescription("Read an exact bounded byte range from the raw NDJSON trace artifact."), InputSchema: rawSchema}
+	raw := &mcp.Tool{Name: ReadTraceArtifactToolName, Description: traceRangeDescription("Read NDJSON. Saved copies need no analysis."), InputSchema: rawSchema}
 	add(raw)
 	addValidatedTool(server, raw, rangeOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input traceRangeInput) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
-		return handleTraceRange(ctx, options, input, true)
+		return handleTraceRange(ctx, options(ctx), input, true)
 	})
 }
 
 func handleQueryTracePlans(ctx context.Context, options ServerOptions, input queryTracePlansInput) (*mcp.CallToolResult, toolEnvelope[queryPlansResult], error) {
-	resolved, domain := resolveTrace(ctx, options, input.TraceID)
-	if domain != nil {
-		return checkedDomainFailure[queryPlansResult](ctx, options, domain)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	if err != nil {
+		return checkedTraceFailure[queryPlansResult](ctx, options, err)
 	}
 	ctx = diagnostics.WithScope(ctx, string(resolved.Reference.TargetScope))
 	if options.TraceAnalysis == nil {
@@ -95,7 +105,7 @@ func handleQueryTracePlans(ctx context.Context, options ServerOptions, input que
 		return admission.admit(mapped, planFallbackLine(mapped))
 	}})
 	if domain != nil {
-		return checkedDomainFailure[queryPlansResult](ctx, options, mapTraceAnalysisError(domain, input.TraceID, input.Continuation != "", false))
+		return checkedDomainFailure[queryPlansResult](ctx, options, mapTraceAnalysisError(domain, resolved.Reference.Source, input.Continuation != "", false))
 	}
 	items := make([]planDTO, 0, len(page.Items))
 	for _, item := range page.Items {
@@ -113,9 +123,30 @@ func handleQueryTracePlans(ctx context.Context, options ServerOptions, input que
 	return successResult(result, tracePlansText(result))
 }
 
-func prepareListTracesSchema(schema *jsonschema.Schema) {
+func prepareTraceSelectionSchema(schema *jsonschema.Schema, cloud bool) {
+	destinationSchema(schema, cloud, cloud)
+	enumProperty(schema, "source", savedUploadSource)
+	schema.Required = slices.DeleteFunc(schema.Required, func(field string) bool { return field == "traceId" })
+	if cloud {
+		delete(schema.Properties, "traceId")
+		schema.Required = append(schema.Required, "source", "uploadId")
+	}
+}
+
+func prepareListTracesSchema(schema *jsonschema.Schema, cloud bool) {
 	enumProperty(schema, "order", traceinventory.OrderValues()...)
-	arrayEnumProperty(schema, "sources", traceinventory.EvidenceSourceValues()...)
+	sources := []string{savedUploadSource}
+	if cloud {
+		schema.Required = append(schema.Required, "sources")
+		schema.Properties["sources"].Type = "array"
+		schema.Properties["sources"].Types = nil
+		for _, field := range []string{"outcomes", "entrySkill", "sessionId", "finalizedFrom", "finalizedTo", "acquiredFrom", "acquiredTo", "importedFrom", "importedTo", "order"} {
+			delete(schema.Properties, field)
+		}
+	} else {
+		sources = append(traceinventory.EvidenceSourceValues(), savedUploadSource)
+	}
+	arrayEnumProperty(schema, "sources", sources...)
 	arrayEnumProperty(schema, "outcomes", traceanalysis.TraceOutcomeValues()...)
 	boundedInteger(schema, "pageSize", 1, 64)
 	boundedString(schema, "continuation", maxTraceTokenLength)
@@ -199,6 +230,9 @@ func prepareRangeSchema(schema *jsonschema.Schema, payload bool) {
 }
 
 func handleListTraces(ctx context.Context, options ServerOptions, input listTracesInput) (*mcp.CallToolResult, toolEnvelope[listTracesResult], error) {
+	if selectsSavedList(options, input) {
+		return handleSavedTraceList(ctx, options, input)
+	}
 	if options.TraceInventory == nil {
 		return checkedDomainFailure[listTracesResult](ctx, options, unavailableInspectionError(""))
 	}
@@ -224,9 +258,9 @@ func traceinventoryQuery(input listTracesInput) traceinventory.Query {
 }
 
 func handleGetTrace(ctx context.Context, options ServerOptions, input getTraceInput) (*mcp.CallToolResult, toolEnvelope[getTraceResult], error) {
-	resolved, domain := resolveTrace(ctx, options, input.TraceID)
-	if domain != nil {
-		return checkedDomainFailure[getTraceResult](ctx, options, domain)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	if err != nil {
+		return checkedTraceFailure[getTraceResult](ctx, options, err)
 	}
 	ctx = diagnostics.WithScope(ctx, string(resolved.Reference.TargetScope))
 	if options.TraceAnalysis == nil {
@@ -234,9 +268,14 @@ func handleGetTrace(ctx context.Context, options ServerOptions, input getTraceIn
 	}
 	summary, domain := options.TraceAnalysis.GetSummary(ctx, resolved.Reference, traceanalysis.SummaryRequest{Handle: resolved.Handle})
 	if domain != nil {
-		return checkedDomainFailure[getTraceResult](ctx, options, mapTraceAnalysisError(domain, input.TraceID, false, false))
+		return checkedDomainFailure[getTraceResult](ctx, options, mapTraceAnalysisError(domain, resolved.Reference.Source, false, false))
 	}
 	result := getTraceResult{Evidence: mapEvidence(summary.Context, options), Summary: mapSummary(summary)}
+	if resolved.entry != nil {
+		result.Evidence.TraceID = resolved.entry.TraceID
+		result.SizeBytes = &resolved.entry.SizeBytes
+		result.ConfirmedAt = &resolved.entry.ConfirmedAt
+	}
 	if resolved.Scope.ID != "" {
 		if domain := publicationDomain(options, resolved.Scope); domain != nil {
 			return checkedDomainFailure[getTraceResult](ctx, options, domain)
@@ -249,9 +288,9 @@ func handleGetTrace(ctx context.Context, options ServerOptions, input getTraceIn
 }
 
 func handleQueryTraceFrames(ctx context.Context, options ServerOptions, input queryTraceFramesInput) (*mcp.CallToolResult, toolEnvelope[queryFramesResult], error) {
-	resolved, domain := resolveTrace(ctx, options, input.TraceID)
-	if domain != nil {
-		return checkedDomainFailure[queryFramesResult](ctx, options, domain)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	if err != nil {
+		return checkedTraceFailure[queryFramesResult](ctx, options, err)
 	}
 	ctx = diagnostics.WithScope(ctx, string(resolved.Reference.TargetScope))
 	if options.TraceAnalysis == nil {
@@ -271,13 +310,13 @@ func handleQueryTraceFrames(ctx context.Context, options ServerOptions, input qu
 		return admission.admit(mapped, frameFallbackLine(mapped, projection))
 	}})
 	if domain != nil {
-		return checkedDomainFailure[queryFramesResult](ctx, options, mapTraceAnalysisError(domain, input.TraceID, input.Continuation != "", false))
+		return checkedDomainFailure[queryFramesResult](ctx, options, mapTraceAnalysisError(domain, resolved.Reference.Source, input.Continuation != "", false))
 	}
 	items := make([]frameDTO, 0, len(page.Items))
 	for _, item := range page.Items {
 		items = append(items, mapFrame(item, projection))
 	}
-	result := queryFramesResult{Evidence: evidenceFromPageFrames(page, options), Projection: string(projection), Items: items, HasMore: page.HasMore, Continuation: page.NextCursor}
+	result := queryFramesResult{Evidence: mapEvidence(page.Context, options), Projection: string(projection), Items: items, HasMore: page.HasMore, Continuation: page.NextCursor}
 	if resolved.Scope.ID != "" {
 		if domain := publicationDomain(options, resolved.Scope); domain != nil {
 			return checkedDomainFailure[queryFramesResult](ctx, options, domain)
@@ -290,9 +329,9 @@ func handleQueryTraceFrames(ctx context.Context, options ServerOptions, input qu
 }
 
 func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input queryTraceRecordsInput) (*mcp.CallToolResult, toolEnvelope[queryRecordsResult], error) {
-	resolved, domain := resolveTrace(ctx, options, input.TraceID)
-	if domain != nil {
-		return checkedDomainFailure[queryRecordsResult](ctx, options, domain)
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	if err != nil {
+		return checkedTraceFailure[queryRecordsResult](ctx, options, err)
 	}
 	ctx = diagnostics.WithScope(ctx, string(resolved.Reference.TargetScope))
 	if options.TraceAnalysis == nil {
@@ -344,7 +383,7 @@ func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input q
 			return true
 		}})
 		if searchDomain != nil {
-			return checkedDomainFailure[queryRecordsResult](ctx, options, mapTraceAnalysisError(searchDomain, input.TraceID, input.Continuation != "", false))
+			return checkedDomainFailure[queryRecordsResult](ctx, options, mapTraceAnalysisError(searchDomain, resolved.Reference.Source, input.Continuation != "", false))
 		}
 		matches := make([]searchMatchDTO, 0, len(page.Items))
 		for _, m := range page.Items {
@@ -378,7 +417,7 @@ func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input q
 		return admission.admit(mapped, recordFallbackLine(mapped))
 	}})
 	if domain != nil {
-		return checkedDomainFailure[queryRecordsResult](ctx, options, mapTraceAnalysisError(domain, input.TraceID, input.Continuation != "", false))
+		return checkedDomainFailure[queryRecordsResult](ctx, options, mapTraceAnalysisError(domain, resolved.Reference.Source, input.Continuation != "", false))
 	}
 	items := make([]recordDTO, 0, len(page.Items))
 	for _, item := range page.Items {
@@ -397,9 +436,12 @@ func handleQueryTraceRecords(ctx context.Context, options ServerOptions, input q
 }
 
 func handleTraceRange(ctx context.Context, options ServerOptions, input traceRangeInput, raw bool) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
-	resolved, domain := resolveTrace(ctx, options, input.TraceID)
-	if domain != nil {
-		return checkedDomainFailure[rangeResult](ctx, options, domain)
+	if raw && input.selectsSavedUpload(options.cloud) {
+		return handlePersistentRawRange(ctx, options, input)
+	}
+	resolved, err := resolveTrace(ctx, options, input.traceSelection, input.TraceID)
+	if err != nil {
+		return checkedTraceFailure[rangeResult](ctx, options, err)
 	}
 	ctx = diagnostics.WithScope(ctx, string(resolved.Reference.TargetScope))
 	if options.TraceAnalysis == nil {
@@ -417,6 +459,7 @@ func handleTraceRange(ctx context.Context, options ServerOptions, input traceRan
 	}
 	req := traceanalysis.RangeRequest{Handle: resolved.Handle, Start: start, ContinueCursor: input.Continuation, MaxBytes: input.MaxBytes, ContentRef: input.ContentRef}
 	var value traceanalysis.ByteRangeResult
+	var domain *consolecore.Error
 	if raw {
 		if input.ContentRef != "" {
 			return checkedDomainFailure[rangeResult](ctx, options, invalidTraceArgument("Raw artifact reads do not accept contentRef."))
@@ -429,9 +472,9 @@ func handleTraceRange(ctx context.Context, options ServerOptions, input traceRan
 		value, domain = options.TraceAnalysis.ReadContentRange(ctx, resolved.Reference, req)
 	}
 	if domain != nil {
-		return checkedDomainFailure[rangeResult](ctx, options, mapTraceAnalysisError(domain, input.TraceID, input.Continuation != "", !raw))
+		return checkedDomainFailure[rangeResult](ctx, options, mapTraceAnalysisError(domain, resolved.Reference.Source, input.Continuation != "", !raw))
 	}
-	result := rangeResult{Evidence: mapEvidence(value.Context, options), ActualStart: value.ActualStart, ActualEnd: value.ActualEnd, TotalLength: value.TotalLength, ContentType: value.ContentType, Encoding: string(value.Encoding), Content: rangeContent(value), HasMore: value.HasMore, Continuation: value.NextCursor}
+	result := mapRangeResult(value, options)
 	if resolved.Scope.ID != "" {
 		if domain := publicationDomain(options, resolved.Scope); domain != nil {
 			return checkedDomainFailure[rangeResult](ctx, options, domain)
@@ -441,6 +484,10 @@ func handleTraceRange(ctx context.Context, options ServerOptions, input traceRan
 		return nil, toolEnvelope[rangeResult]{}, err
 	}
 	return successResult(result, traceRangeText(result))
+}
+
+func mapRangeResult(value traceanalysis.ByteRangeResult, options ServerOptions) rangeResult {
+	return rangeResult{Evidence: mapEvidence(value.Context, options), ActualStart: value.ActualStart, ActualEnd: value.ActualEnd, TotalLength: value.TotalLength, ContentType: value.ContentType, Encoding: string(value.Encoding), Content: rangeContent(value), HasMore: value.HasMore, Continuation: value.NextCursor}
 }
 
 func traceRangeText(result rangeResult) string {
@@ -525,30 +572,61 @@ func writeJSONString(builder *strings.Builder, value string) {
 	builder.WriteByte('"')
 }
 
-func resolveTrace(ctx context.Context, options ServerOptions, traceID string) (traceresolution.Resolved, *consolecore.Error) {
-	if options.TraceResolver == nil {
-		return traceresolution.Resolved{}, consolecore.NewError(consolecore.CodeTraceUnavailable, "Trace evidence is unavailable. Retry inspection by traceId after the evidence or target becomes available.", "", consolecore.Details{}, nil)
+type resolvedTrace struct {
+	traceresolution.Resolved
+	entry *savedupload.Entry
+}
+
+func resolveTrace(ctx context.Context, options ServerOptions, selection traceSelection, traceID string) (resolvedTrace, error) {
+	namespace := selection.destination(options.cloud)
+	if selection.selectsSavedUpload(options.cloud) {
+		if selection.Source != savedUploadSource || namespace == "" || selection.UploadID == "" || traceID != "" {
+			return resolvedTrace{}, invalidTraceArgument("Select a saved upload by source, destination and uploadId.")
+		}
+		if options.persistent.Resolve == nil {
+			return resolvedTrace{}, unavailableInspectionError("")
+		}
+		ref, handle, entry, err := options.persistent.Resolve(ctx, namespace, selection.UploadID)
+		if err != nil {
+			return resolvedTrace{}, err
+		}
+		return resolvedTrace{Resolved: traceresolution.Resolved{Reference: ref, Handle: handle}, entry: &entry}, nil
 	}
-	return options.TraceResolver.Resolve(ctx, traceID)
+	if options.TraceResolver == nil {
+		return resolvedTrace{}, consolecore.NewError(consolecore.CodeTraceUnavailable, "Trace evidence is unavailable. Retry inspection by traceId after the evidence or target becomes available.", "", consolecore.Details{}, nil)
+	}
+	resolved, domain := options.TraceResolver.Resolve(ctx, traceID)
+	return resolvedTrace{Resolved: resolved}, savedDomain(domain)
+}
+
+func checkedTraceFailure[T any](ctx context.Context, options ServerOptions, err error) (*mcp.CallToolResult, toolEnvelope[T], error) {
+	var domain *consolecore.Error
+	if errors.As(err, &domain) {
+		return checkedDomainFailure[T](ctx, options, domain)
+	}
+	return nil, toolEnvelope[T]{}, err
 }
 func invalidTraceArgument(message string) *consolecore.Error {
 	return consolecore.NewError(consolecore.CodeInvalidArgument, message, "", consolecore.Details{}, nil)
 }
 
-func mapTraceAnalysisError(domain *consolecore.Error, traceID string, continuation, payload bool) *consolecore.Error {
+func mapTraceAnalysisError(domain *consolecore.Error, source evidence.Source, continuation, payload bool) *consolecore.Error {
 	if domain == nil {
 		return nil
 	}
+	selector := "traceId"
+	if source == evidence.SourceSavedUpload {
+		selector = "uploadId"
+	}
 	if domain.Code == consolecore.CodeArtifactExpired {
-		return consolecore.NewError(consolecore.CodeTraceUnavailable, "Trace evidence is unavailable. Retry inspection by traceId after the evidence or target becomes available.", "", consolecore.Details{}, domain)
+		return consolecore.NewError(consolecore.CodeTraceUnavailable, "Trace evidence is unavailable. Retry inspection by "+selector+" after the evidence or target becomes available.", "", consolecore.Details{}, domain)
 	}
 	if continuation && domain.Code == consolecore.CodeInvalidCursor {
-		return consolecore.NewError(consolecore.CodeInvalidCursor, "The continuation is stale or invalid. Restart this query by traceId.", "", consolecore.Details{}, domain)
+		return consolecore.NewError(consolecore.CodeInvalidCursor, "The continuation is stale or invalid. Restart this query by "+selector+".", "", consolecore.Details{}, domain)
 	}
 	if payload && domain.Code == consolecore.CodeInvalidArgument && strings.Contains(strings.ToLower(domain.Message), "content reference") {
-		return consolecore.NewError(consolecore.CodeInvalidArgument, "The content reference is stale or invalid. Re-query the relevant record descriptor by traceId.", "", consolecore.Details{}, domain)
+		return consolecore.NewError(consolecore.CodeInvalidArgument, "The content reference is stale or invalid. Re-query the relevant record descriptor by "+selector+".", "", consolecore.Details{}, domain)
 	}
-	_ = traceID
 	return domain
 }
 
@@ -576,7 +654,16 @@ func mapInventoryEntry(x traceinventory.Entry) traceInventoryItemDTO {
 	return traceInventoryItemDTO{TraceID: x.TraceID, EvidenceSources: x.EvidenceSources, SessionID: x.SessionID, EntrySkill: x.EntrySkill, Outcome: x.Outcome, FinalizedAt: x.FinalizedAt, AcquiredAt: x.AcquiredAt, ImportedAt: x.ImportedAt, Ambiguous: x.Ambiguous}
 }
 func mapEvidence(value traceanalysis.TraceContext, options ServerOptions) evidenceDTO {
-	return evidenceDTO{TraceID: value.TraceID, SessionID: value.SessionID, ObservedAt: options.Now().UTC()}
+	mapped := evidenceDTO{TraceID: value.TraceID, SessionID: value.SessionID, ObservedAt: options.Now().UTC()}
+	if value.Evidence.Source == evidence.SourceSavedUpload {
+		mapped.TraceID = ""
+		mapped.Source = string(value.Evidence.Source)
+		if value.TraceID != "" {
+			mapped.UploadID = savedupload.IDForTrace(value.TraceID)
+		}
+		mapped.destinationInput = destinationFields(options.cloud, value.Evidence.SavedNamespace)
+	}
+	return mapped
 }
 func mapSummary(x traceanalysis.TraceSummary) traceSummaryDTO {
 	recordCounts := make(map[string]int64, len(x.RecordCountsByType))
@@ -700,9 +787,6 @@ func nonNil[T any](values []T) []T {
 		return []T{}
 	}
 	return values
-}
-func evidenceFromPageFrames(page traceanalysis.Page[traceanalysis.FrameSummary], options ServerOptions) evidenceDTO {
-	return mapEvidence(page.Context, options)
 }
 func traceListText(value listTracesResult) string {
 	return mechanicalTraceText(value)

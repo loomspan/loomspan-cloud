@@ -10,6 +10,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
 type manualUploadQuotaError struct {
@@ -18,9 +19,21 @@ type manualUploadQuotaError struct {
 	ExcessBytes         uint64 `json:"excessBytes"`
 }
 
+type manualUploadQuotaRejection struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	*manualUploadQuotaError
+}
+
+func (quota *manualUploadQuotaError) rejection() manualUploadQuotaRejection {
+	return manualUploadQuotaRejection{"manual_upload_quota_exceeded", quota.Error(), quota}
+}
+
 func (*manualUploadQuotaError) Error() string {
 	return "The save would exceed the application's manual upload quota."
 }
+
+const manualUploadQuotaUnavailableMessage = "The application's manual upload quota is unavailable."
 
 var errManualUploadQuotaUnavailable = errors.New("the application's manual upload quota is unavailable")
 
@@ -86,7 +99,7 @@ func (backend *Backend) checkManualUploadQuota(store *savedupload.Store, namespa
 	return func(_ context.Context, observation savedupload.SaveObservation) *consolecore.Error {
 		limit, ok := backend.manualUploadLimit(namespace)
 		if !ok {
-			return consolecore.NewError(consolecore.CodeLocalStorageUnavailable, "The application's manual upload quota is unavailable.", namespace, consolecore.Details{}, errManualUploadQuotaUnavailable)
+			return consolecore.NewError(consolecore.CodeLocalStorageUnavailable, manualUploadQuotaUnavailableMessage, namespace, consolecore.Details{}, errManualUploadQuotaUnavailable)
 		}
 		delta := observation.IncomingSizeBytes
 		if observation.Replaced != nil {
@@ -135,23 +148,38 @@ func (state *RuntimeState) OpenSavedUpload(ctx context.Context, caller cloudauth
 	return file, entry, uploadDomain(domain)
 }
 
+func (state *RuntimeState) openSavedUploadRange(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (traceanalysis.RawSnapshot, error) {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
+		return traceanalysis.RawSnapshot{}, err
+	}
+	snapshot, domain := state.SavedUploads.OpenRawRange(app.Namespace, uploadID)
+	return snapshot, uploadDomain(domain)
+}
+
 func (state *RuntimeState) DeleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, traceID string) error {
+	return state.deleteSavedUpload(ctx, caller, namespace, traceID, state.SavedUploads.Delete)
+}
+
+func (state *RuntimeState) deleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, id string, remove func(string, string) *consolecore.Error) error {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
-	return uploadDomain(state.SavedUploads.Delete(app.Namespace, traceID))
+	return uploadDomain(remove(app.Namespace, id))
 }
 
-func (state *RuntimeState) authorizeSavedUploadAnalysis(ctx context.Context, caller cloudauth.Caller, namespace string) (
-	func(string) (evidence.Reference, artifact.Handle, *consolecore.Error), error,
+func (state *RuntimeState) authorizeSavedUploadAnalysis(ctx context.Context, caller cloudauth.Caller, namespace string,
+	resolve func(context.Context, *artifact.Service, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error),
+) (
+	func(string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error), error,
 ) {
 	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return nil, err
 	}
-	return func(traceID string) (evidence.Reference, artifact.Handle, *consolecore.Error) {
-		return state.SavedUploads.ResolveAnalysis(ctx, state.savedAnalysis.artifacts, app.Namespace, traceID)
+	return func(id string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
+		return resolve(ctx, state.savedAnalysis.artifacts, app.Namespace, id)
 	}, nil
 }
 

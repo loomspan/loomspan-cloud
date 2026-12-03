@@ -39,7 +39,7 @@ func TestTraceToolSchemasAreClosedBoundedAndUseSettledBranches(t *testing.T) {
 
 func TestClosedTraceVocabulariesUseAuthoritativeServiceInventories(t *testing.T) {
 	list := traceInputSchema[listTracesInput]()
-	prepareListTracesSchema(list)
+	prepareListTracesSchema(list, false)
 	frames := traceInputSchema[queryTraceFramesInput]()
 	prepareQueryFramesSchema(frames)
 	records := traceInputSchema[queryTraceRecordsInput]()
@@ -55,7 +55,7 @@ func TestClosedTraceVocabulariesUseAuthoritativeServiceInventories(t *testing.T)
 		}
 	}
 	assertSchemaEnum("inventory order", list.Properties["order"], traceinventory.OrderValues())
-	assertSchemaEnum("inventory sources", list.Properties["sources"].Items, traceinventory.EvidenceSourceValues())
+	assertSchemaEnum("inventory sources", list.Properties["sources"].Items, append(traceinventory.EvidenceSourceValues(), savedUploadSource))
 	assertSchemaEnum("inventory outcomes", list.Properties["outcomes"].Items, traceanalysis.TraceOutcomeValues())
 	assertSchemaEnum("frame order", frames.Properties["order"], traceanalysis.FrameOrderValues())
 	assertSchemaEnum("frame projection", frames.Properties["projection"], traceanalysis.FrameProjectionValues())
@@ -96,7 +96,7 @@ func TestTraceToolSchemasExposeOnlyDeveloperIntentIdentity(t *testing.T) {
 	prepareRangeSchema(rawSchema, false)
 	tests := []struct {
 		name       string
-		schema     any
+		schema     *jsonschema.Schema
 		properties []string
 	}{
 		{ListTracesToolName, traceInputSchema[listTracesInput](), []string{"acquiredFrom", "acquiredTo", "continuation", "entrySkill", "finalizedFrom", "finalizedTo", "importedFrom", "importedTo", "order", "outcomes", "pageSize", "sessionId", "sources"}},
@@ -108,6 +108,14 @@ func TestTraceToolSchemasExposeOnlyDeveloperIntentIdentity(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.name == ListTracesToolName {
+				destinationSchema(test.schema, false, false)
+			} else {
+				prepareTraceSelectionSchema(test.schema, false)
+				test.properties = append(test.properties, "source", "uploadId")
+			}
+			test.properties = append(test.properties, "namespace")
+			slices.Sort(test.properties)
 			body, err := json.Marshal(test.schema)
 			if err != nil {
 				t.Fatal(err)

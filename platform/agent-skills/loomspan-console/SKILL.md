@@ -1,6 +1,6 @@
 ---
 name: loomspan-console
-description: Investigate Loomspan runtime status, plans, model and tool content, structured output, failures, usage, retries, searches, and nested skill paths through the read-only Loomspan Console MCP tools.
+description: Investigate Loomspan runtime status, plans, model and tool content, failures, usage, retries, searches, and nested skill paths, and manage saved trace evidence through Loomspan Console MCP.
 license: Apache-2.0
 compatibility: Requires a local client that can use Agent Skills and an already configured Loomspan Console MCP connection for live inspection.
 metadata:
@@ -12,16 +12,14 @@ metadata:
 
 Use this skill when a developer asks about Loomspan runtime status, all active
 executions, a failed or slow execution, retries or validation, unexpectedly high usage, or an
-unfamiliar nested skill path. The Loomspan Console MCP surface is read-only.
-This procedure explains evidence; it does not operate the target or prove a
-root cause.
+unfamiliar nested skill path. Use read-only tools for investigations. Use the
+saved trace mutations when the developer asks to save, replace, or delete a copy.
 
 ## Start with runtime and tool discovery
 
 Use the client's installed MCP tool list as the surface inventory. The current
-Loomspan Console exposes fourteen tools; `LOOMSPAN_get_runtime` is one of them
-and reports only current Console, target, authentication, compatibility, and
-live-monitoring status. It does not advertise a capability list.
+Loomspan Console exposes sixteen tools. `LOOMSPAN_get_runtime` reports current
+Console, target, authentication, compatibility, and live-monitoring status.
 
 Before depending on a route, verify its tool is installed. If a tool is absent,
 name that limitation and stop only the dependent part. Without
@@ -69,6 +67,7 @@ references required by the interpretation:
 | What did an executor report? | Query both executor diagnostic record types in the selected frame, then read selected DATA content; see [executor playbook](references/debugging-playbooks.md#wf-executor-diagnostics). |
 | Why does this nested skill path exist? | Frame hierarchy first, then only the exact registered skill YAML needed to explain the selected path. |
 | What executor skill is registered, and what evidence did it record? | `LOOMSPAN_list_skills` / `LOOMSPAN_get_skill` for `JAVA` execution with YAML provenance and executor locations; then existing diagnostic record descriptors and selected content reads. See [Executor inspection](references/debugging-playbooks.md#wf-executor-inspection). |
+| How do I save or retrieve a trace file? | Follow the [saved evidence workflow](references/mcp-tool-guide.md#saved-trace-evidence) for `import_trace`, scoped inspection and download, and `delete_saved_upload`. |
 
 Tool arguments are exact. Use `pageSize`, not `limit`; trace outcome filtering
 uses the `outcomes` array, not `status`; record selectors belong under

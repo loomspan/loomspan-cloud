@@ -188,7 +188,28 @@ func (service *Service) readRawArtifactRange(ctx context.Context, lease *artifac
 	if err != nil {
 		return ByteRangeResult{}, storageError(scopeID.ID(), err)
 	}
-	start, maxBytes, domain := resolveRangeBounds(scopeID, req, totalLength)
+	var reader io.ReadSeekCloser
+	defer func() {
+		if reader != nil {
+			reader.Close()
+		}
+	}()
+	return readBoundedRawRange(ctx, traceCtx, req, totalLength, func() (io.ReadSeekCloser, error) {
+		var err error
+		reader, err = lease.OpenComponent(artifact.ComponentRawArtifact)
+		return reader, err
+	}, func(end int64) (string, error) {
+		return encodeRangeCursor(cursorOpRawArtifactRange, ownerCursorKey(lease.Owner()), handle, fingerprint, end)
+	})
+}
+
+func readBoundedRawRange(ctx context.Context, traceCtx TraceContext, req RangeRequest, totalLength int64,
+	open func() (io.ReadSeekCloser, error), next func(int64) (string, error),
+) (ByteRangeResult, *consolecore.Error) {
+	if err := ctx.Err(); err != nil {
+		return ByteRangeResult{}, canceledError(err)
+	}
+	start, maxBytes, domain := resolveRangeBounds(traceCtx.Evidence, req, totalLength)
 	if domain != nil {
 		return ByteRangeResult{}, domain
 	}
@@ -204,21 +225,20 @@ func (service *Service) readRawArtifactRange(ctx context.Context, lease *artifac
 			HasMore:     false,
 		}, nil
 	}
-	reader, err := lease.OpenComponent(artifact.ComponentRawArtifact)
+	reader, err := open()
 	if err != nil {
-		return ByteRangeResult{}, storageError(scopeID.ID(), err)
+		return ByteRangeResult{}, storageError(traceCtx.Evidence.ID(), err)
 	}
-	defer reader.Close()
 	if _, err := reader.Seek(start, io.SeekStart); err != nil {
-		return ByteRangeResult{}, storageError(scopeID.ID(), err)
+		return ByteRangeResult{}, storageError(traceCtx.Evidence.ID(), err)
 	}
 	buf := make([]byte, maxBytes)
 	n, err := readRangeBytes(ctx, reader, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	if err != nil {
 		if ctx.Err() != nil {
 			return ByteRangeResult{}, canceledError(ctx.Err())
 		}
-		return ByteRangeResult{}, storageError(scopeID.ID(), err)
+		return ByteRangeResult{}, storageError(traceCtx.Evidence.ID(), err)
 	}
 	buf = buf[:n]
 	actualStart := start
@@ -229,9 +249,9 @@ func (service *Service) readRawArtifactRange(ctx context.Context, lease *artifac
 	hasMore := actualEnd < totalLength
 	var nextCursor string
 	if hasMore {
-		nextCursor, err = encodeRangeCursor(cursorOpRawArtifactRange, ownerCursorKey(lease.Owner()), handle, fingerprint, actualEnd)
+		nextCursor, err = next(actualEnd)
 		if err != nil {
-			return ByteRangeResult{}, cursorError(scopeID.ID(), err)
+			return ByteRangeResult{}, cursorError(traceCtx.Evidence.ID(), err)
 		}
 	}
 	return ByteRangeResult{

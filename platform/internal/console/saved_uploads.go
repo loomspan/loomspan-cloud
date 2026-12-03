@@ -55,8 +55,12 @@ func (uploads localSavedUploads) SaveUpload(ctx context.Context, namespace strin
 	return result, domain
 }
 
-func (uploads localSavedUploads) SelectAnalysis(ctx context.Context, namespace, traceID string) (evidence.Reference, artifact.Handle, *consolecore.Error) {
+func (uploads localSavedUploads) SelectAnalysis(ctx context.Context, namespace, traceID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
 	return uploads.ResolveAnalysis(ctx, uploads.artifacts, namespace, traceID)
+}
+
+func (uploads localSavedUploads) SelectAnalysisByID(ctx context.Context, namespace, uploadID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
+	return uploads.ResolveAnalysisByID(ctx, uploads.artifacts, namespace, uploadID)
 }
 
 func (uploads localSavedUploads) destinations(ctx context.Context, namespace string) (target.Scope, []string, *consolecore.Error) {

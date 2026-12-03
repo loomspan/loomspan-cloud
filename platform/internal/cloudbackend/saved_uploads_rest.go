@@ -100,14 +100,14 @@ func (backend *Backend) savedUploadAnalysis(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	namespace, traceID := r.PathValue("applicationId"), r.PathValue("traceId")
-	resolve, err := state.authorizeSavedUploadAnalysis(r.Context(), caller, namespace)
+	resolve, err := state.authorizeSavedUploadAnalysis(r.Context(), caller, namespace, state.SavedUploads.ResolveAnalysis)
 	if err != nil {
 		writeSavedUploadRESTError(w, state.logger, err)
 		return
 	}
 	browserapi.ServeSavedAnalysis(w, r, r.PathValue("operation"), traceID, state.savedAnalysis.queries,
 		func(w http.ResponseWriter, _ *http.Request) (evidence.Reference, artifact.Handle, bool) {
-			ref, handle, domain := resolve(traceID)
+			ref, handle, _, domain := resolve(traceID)
 			if domain != nil {
 				writeSavedUploadRESTError(w, state.logger, domain)
 			}
@@ -131,14 +131,10 @@ func writeSavedUploadRESTError(w http.ResponseWriter, logger *slog.Logger, err e
 	var domain *consolecore.Error
 	switch {
 	case errors.As(err, &quota):
-		writeJSON(w, http.StatusConflict, struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			*manualUploadQuotaError
-		}{"manual_upload_quota_exceeded", quota.Error(), quota})
+		writeJSON(w, http.StatusConflict, quota.rejection())
 	case errors.Is(err, errManualUploadQuotaUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"code": string(consolecore.CodeLocalStorageUnavailable), "message": "The application's manual upload quota is unavailable.",
+			"code": string(consolecore.CodeLocalStorageUnavailable), "message": manualUploadQuotaUnavailableMessage,
 		})
 	case errors.As(err, &domain):
 		if cause := domain.Unwrap(); domain.Code == consolecore.CodeLocalStorageUnavailable && cause != nil {

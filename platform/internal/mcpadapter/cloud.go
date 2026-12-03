@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
@@ -31,6 +32,15 @@ func (err CloudToolError) Error() string { return err.Message }
 
 func NewCloudServer() *CloudServer {
 	return &CloudServer{sdk: mcp.NewServer(&mcp.Implementation{Name: "loomspan-cloud", Version: release.ProductVersion()}, nil)}
+}
+
+func (server *CloudServer) AddPersistentTraceTools(selectOperations func(context.Context) (PersistentTraceOperations, TraceAnalysisService)) {
+	options := func(ctx context.Context) ServerOptions {
+		operations, queries := selectOperations(ctx)
+		return ServerOptions{cloud: true, persistent: operations, TraceAnalysis: queries, Now: time.Now}
+	}
+	addTraceTools(server.sdk, true, options)
+	addSavedUploadTools(server.sdk, true, options)
 }
 
 func (server *CloudServer) Handler(maxBodyBytes int64) http.Handler {

@@ -175,8 +175,13 @@ func NamespaceDirectory(namespace string) (string, bool) {
 }
 
 func traceFilename(traceID string) string {
+	return IDForTrace(traceID) + traceExtension
+}
+
+// IDForTrace identifies the saved copy of a recorded trace within a destination.
+func IDForTrace(traceID string) string {
 	digest := sha256.Sum256([]byte(traceID))
-	return hex.EncodeToString(digest[:]) + traceExtension
+	return hex.EncodeToString(digest[:])
 }
 
 func openDirectory(info os.FileInfo, open func() (*os.Root, error)) (*os.Root, error) {

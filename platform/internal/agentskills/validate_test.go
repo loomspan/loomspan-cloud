@@ -43,11 +43,14 @@ func TestRuntimeDebuggingSkillMatchesInstalledPR52Contract(t *testing.T) {
 	all := ""
 	for _, relative := range RuntimeDebuggingFiles {
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		all += "\n" + string(content)
 	}
 	required := []string{
-		"fourteen", "LOOMSPAN_get_runtime", "LOOMSPAN_get_instance", "LOOMSPAN_list_skills", "LOOMSPAN_get_skill",
+		"sixteen", "LOOMSPAN_get_runtime", "LOOMSPAN_get_instance", "LOOMSPAN_list_skills", "LOOMSPAN_get_skill",
+		"import_trace", "delete_saved_upload", "SAVED_UPLOAD",
 		"LOOMSPAN_list_executions", "LOOMSPAN_get_execution", "LOOMSPAN_get_execution_activity",
 		"LOOMSPAN_list_traces", "LOOMSPAN_get_trace", "LOOMSPAN_query_trace_plans",
 		"LOOMSPAN_query_trace_frames", "LOOMSPAN_query_trace_records",
@@ -56,7 +59,9 @@ func TestRuntimeDebuggingSkillMatchesInstalledPR52Contract(t *testing.T) {
 		"omits duration, assignment, usage, identity, and outcome", "deterministic text fallback",
 	}
 	for _, value := range required {
-		if !strings.Contains(all, value) { t.Errorf("canonical skill does not route %q", value) }
+		if !strings.Contains(all, value) {
+			t.Errorf("canonical skill does not route %q", value)
+		}
 	}
 	for _, retired := range []string{
 		"loomspan.runtime-status.v1", "loomspan.skill-inspection.v1",

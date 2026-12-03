@@ -27,7 +27,7 @@ type SavedUploadService interface {
 	OpenRaw(string, string) (io.ReadSeekCloser, savedupload.Entry, *consolecore.Error)
 	Delete(string, string) *consolecore.Error
 	DeleteAll() (savedupload.DeleteAllResult, *consolecore.Error)
-	SelectAnalysis(context.Context, string, string) (evidence.Reference, artifact.Handle, *consolecore.Error)
+	SelectAnalysis(context.Context, string, string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error)
 }
 
 type SavedUploadImport struct {
@@ -103,7 +103,7 @@ func (router *Router) dispatchSavedUploads(w http.ResponseWriter, r *http.Reques
 		router.withSession(w, r, false, func(w http.ResponseWriter, r *http.Request, _ string) {
 			if uploads := router.savedUploads(w); uploads != nil {
 				ServeSavedAnalysis(w, r, parts[3], traceID, router.options.TraceAnalysis, func(w http.ResponseWriter, r *http.Request) (evidence.Reference, artifact.Handle, bool) {
-					ref, handle, domain := uploads.SelectAnalysis(r.Context(), namespace, traceID)
+					ref, handle, _, domain := uploads.SelectAnalysis(r.Context(), namespace, traceID)
 					if domain != nil {
 						writeUnscopedDomainError(w, domain)
 					}

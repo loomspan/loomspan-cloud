@@ -214,7 +214,7 @@ func walkMCPProperties(t *testing.T, typ reflect.Type, path string, forbidden ma
 			continue
 		}
 		fieldPath := path + "." + name
-		if forbidden[name] && !(name == "source" && (typ == reflect.TypeOf(skillSummaryDTO{}) || typ == reflect.TypeOf(skillDetailDTO{}))) {
+		if forbidden[name] && !(name == "source" && (typ == reflect.TypeOf(skillSummaryDTO{}) || typ == reflect.TypeOf(skillDetailDTO{}) || typ == reflect.TypeOf(evidenceDTO{}))) {
 			t.Errorf("rejected MCP property at %s", fieldPath)
 		}
 		if field.Type.Kind() != reflect.Interface {

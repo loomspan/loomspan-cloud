@@ -2,8 +2,8 @@
 
 Loomspan Console exposes stateless Streamable HTTP at exact `/mcp`, with MCP
 `2026-07-28` and compatible `2025-11-25` negotiation. It requires an exact
-loopback Host and one bearer key. The installed surface contains fourteen
-read-only tools and no resources or resource templates. Ordinary MCP
+loopback Host and one bearer key. The installed surface contains sixteen tools,
+including fourteen read-only tools and two saved-upload mutations. Ordinary MCP
 `tools/list` is the sole installed-surface inventory; runtime status contains
 only target connection, authentication, compatibility, runtime identity, and
 live-monitoring facts. Trace reads retain exact source-byte
@@ -29,7 +29,14 @@ assignment facts. Activity contains only a closed set of selected recorded
 scalars plus continuity and coverage. The trace tools include a whole-item
 authoritative plan query, assignment-aware detailed frames, descriptor-first
 records with integrated literal search, exact selected content reads, and the
-separate raw-NDJSON escape hatch.
+separate raw-NDJSON transfer. Both Console profiles expose preview, confirmed
+save and overwrite, scoped discovery, inspection, exact raw bytes, and
+individual deletion. Both encoded request caps are verified against a valid
+original also uploaded through raw REST. The signed HTTP suite verifies current
+application access, save-time quota, and loss of access to a prior continuation.
+The local HTTP suite verifies persistence across restart with the target offline.
+Raw range tests cover parser-independent reads and replacement of a same-size
+copy with the same modification time.
 
 ## Dual-output boundary and active-result measurements
 
