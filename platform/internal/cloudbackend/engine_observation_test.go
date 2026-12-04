@@ -875,7 +875,7 @@ func writeInstance(w http.ResponseWriter, version, jvm, namespaces string) {
 }
 
 func rowJSON(publication string) string {
-	return fmt.Sprintf(`[{"namespace":"sales","generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, "generation-"+publication, publication)
+	return fmt.Sprintf(`[{"namespace":"sales","generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, "generation-"+publication, publication)
 }
 
 func writeHandshake(w http.ResponseWriter, jvm, cursor string) {

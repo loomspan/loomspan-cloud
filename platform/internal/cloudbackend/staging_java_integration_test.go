@@ -41,6 +41,13 @@ func stageJavaLauncher() string {
 
 func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS, traceRoot string, jvmArgs ...string) (string, string, func()) {
 	t.Helper()
+	return launchStageJavaApplication(t, ctx, jar, tls, traceRoot, true, jvmArgs...)
+}
+
+func launchStageJavaApplication(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS, traceRoot string,
+	milestoneFixture bool, jvmArgs ...string,
+) (string, string, func()) {
+	t.Helper()
 	if !filepath.IsAbs(jar) {
 		t.Fatal("LOOMSPAN_TEST_STAGE_ENGINE_JAR must be an absolute path")
 	}
@@ -49,7 +56,6 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 		traceRoot = filepath.Join(dir, "traces")
 	}
 	tls.writeServerPEM(t, dir)
-	loaderPath := copyStageFixtureClasses(t, filepath.Dir(jar), dir)
 	fileURI := func(name string) string {
 		path := filepath.ToSlash(filepath.Join(dir, name))
 		if !strings.HasPrefix(path, "/") {
@@ -64,11 +70,17 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 	}
 	defer log.Close()
 	runCtx, stop := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, stageJavaLauncher(), append(jvmArgs,
-		"-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Dloader.path="+loaderPath, "-cp", jar,
-		"org.springframework.boot.loader.launch.PropertiesLauncher",
-		"--spring.profiles.active=k3s,milestone-fixture",
-		"--spring.main.sources=ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration",
+	args := append(slices.Clone(jvmArgs), "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
+	if milestoneFixture {
+		loaderPath := copyStageFixtureClasses(t, filepath.Dir(jar), dir)
+		args = append(args, "-Dloader.path="+loaderPath, "-cp", jar,
+			"org.springframework.boot.loader.launch.PropertiesLauncher",
+			"--spring.profiles.active=k3s,milestone-fixture",
+			"--spring.main.sources=ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration")
+	} else {
+		args = append(args, "-jar", jar, "--spring.profiles.active=k3s")
+	}
+	cmd := exec.CommandContext(runCtx, stageJavaLauncher(), append(args,
 		"--server.address=127.0.0.1", "--server.port=0",
 		"--LOOMSPAN_ENGINE_CERTIFICATE="+fileURI("server.pem"), "--LOOMSPAN_ENGINE_PRIVATE_KEY="+fileURI("server.key"),
 		"--LOOMSPAN_ENGINE_TRUST_CERTIFICATE="+fileURI("ca.pem"), "--LOOMSPAN_CONSOLE_API_KEY="+stageKey,
@@ -101,6 +113,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 		select {
 		case err := <-done:
 			done <- err
+			out, _ = os.ReadFile(logPath)
 			t.Fatalf("Java fixture exited before startup: %v\n%s", err, out)
 		case <-time.After(100 * time.Millisecond):
 		}

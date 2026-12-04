@@ -41,7 +41,7 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	const namespace = "u1-sales"
 	const uid = "invoke-fixture"
 	const invokePath = "/internal/v1/invoke"
-	const namespaceRow = `[{"namespace":"u1-sales","generationId":"generation-old","publicationVersion":"observed-old","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+	const namespaceRow = `[{"namespace":"u1-sales","generationId":"generation-old","publicationVersion":"observed-old","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 	backend := New()
 	tlsFixture := makeStageTLS(t)
 	var attempts, invokes, probes, cursors, streams atomic.Int32

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +43,11 @@ func (pod EnginePod) samePeer(other EnginePod) bool {
 	return pod.Namespace == other.Namespace && pod.Name == other.Name && pod.UID == other.UID && pod.IP == other.IP
 }
 
-type podUpdate func(pods map[string]EnginePod, synchronized bool)
+type engineExit struct {
+	identity EngineIdentity
+}
+
+type podUpdate func(pods map[string]EnginePod, synchronized bool, exits ...engineExit)
 type podSource func(context.Context, *slog.Logger, podUpdate)
 
 type podWatcher struct {
@@ -103,12 +108,12 @@ func (watcher *podWatcher) run(ctx context.Context, logger *slog.Logger, update 
 	defer watcher.client.CloseIdleConnections()
 	var lastFailure string
 	for delay := 250 * time.Millisecond; ctx.Err() == nil; {
-		pods, version, err := watcher.list(ctx)
+		pods, version, exits, err := watcher.list(ctx)
 		if err == nil {
-			err = watcher.watch(ctx, pods, version, func(pods map[string]EnginePod, synchronized bool) {
+			err = watcher.watch(ctx, pods, version, exits, func(pods map[string]EnginePod, synchronized bool, exits ...engineExit) {
 				delay = 250 * time.Millisecond
 				lastFailure = ""
-				update(pods, synchronized)
+				update(pods, synchronized, exits...)
 			})
 		}
 		update(nil, false)
@@ -158,8 +163,25 @@ func (watcher *podWatcher) request(ctx context.Context, parameters url.Values) (
 
 type podContainerState struct {
 	Running    *struct{}
-	Terminated *struct{}
+	Waiting    *struct{}
+	Terminated *terminatedContainer
 }
+
+func (state podContainerState) conflicting() bool {
+	return state.Running != nil && state.Waiting != nil ||
+		state.Terminated != nil && (state.Running != nil || state.Waiting != nil)
+}
+
+type terminatedContainer struct {
+	ContainerID string
+	FinishedAt  string
+	Message     string
+}
+
+const instanceMarker = "loomspan-console-instance="
+
+var canonicalInstanceMarker = regexp.MustCompile(`\n` + instanceMarker +
+	`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\n$`)
 
 type podDocument struct {
 	Metadata struct {
@@ -173,6 +195,7 @@ type podDocument struct {
 		ContainerStatuses []struct {
 			Name, ContainerID string
 			State             podContainerState
+			LastState         podContainerState
 		}
 	}
 }
@@ -215,12 +238,49 @@ func (document podDocument) pod() (EnginePod, error) {
 	return pod, nil
 }
 
-func (watcher *podWatcher) list(parent context.Context) (map[string]EnginePod, string, error) {
+func (document podDocument) engineExits() []engineExit {
+	var exits []engineExit
+	for _, container := range document.Status.ContainerStatuses {
+		if container.Name != engineName {
+			continue
+		}
+		current, previous := container.State, container.LastState
+		if current.conflicting() || previous.conflicting() ||
+			current.Terminated != nil && previous.Terminated != nil &&
+				current.Terminated.ContainerID == previous.Terminated.ContainerID {
+			return nil
+		}
+		for index, state := range []podContainerState{current, previous} {
+			terminated := state.Terminated
+			if terminated == nil || strings.TrimSpace(terminated.ContainerID) == "" ||
+				strings.Count(terminated.Message, instanceMarker) != 1 {
+				continue
+			}
+			if index == 0 && container.ContainerID != "" && terminated.ContainerID != container.ContainerID ||
+				index == 1 && current.Running != nil && terminated.ContainerID == container.ContainerID {
+				continue
+			}
+			marker := canonicalInstanceMarker.FindStringSubmatch(terminated.Message)
+			finishedAt, err := time.Parse(time.RFC3339Nano, terminated.FinishedAt)
+			if err == nil && !finishedAt.IsZero() && len(marker) == 2 {
+				exits = append(exits, engineExit{
+					identity: EngineIdentity{PodUID: document.Metadata.UID, InstanceID: marker[1]},
+				})
+			}
+		}
+	}
+	if len(exits) == 2 && exits[0].identity == exits[1].identity {
+		return nil
+	}
+	return exits
+}
+
+func (watcher *podWatcher) list(parent context.Context) (map[string]EnginePod, string, []engineExit, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	response, err := watcher.request(ctx, url.Values{})
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, podListLimit+1))
@@ -232,20 +292,22 @@ func (watcher *podWatcher) list(parent context.Context) (map[string]EnginePod, s
 	if err != nil || len(data) > podListLimit || json.Unmarshal(data, &list) != nil ||
 		list.Kind != "PodList" || list.Items == nil || strings.TrimSpace(list.Metadata.ResourceVersion) == "" ||
 		list.Metadata.Continue != "" {
-		return nil, "", errors.New("invalid or incomplete Kubernetes Pod list")
+		return nil, "", nil, errors.New("invalid or incomplete Kubernetes Pod list")
 	}
 	pods := make(map[string]EnginePod, len(list.Items))
+	var exits []engineExit
 	for _, item := range list.Items {
 		pod, err := item.pod()
 		if err != nil || pods[pod.UID].UID != "" {
-			return nil, "", errors.New("invalid or duplicate Kubernetes Pod in list")
+			return nil, "", nil, errors.New("invalid or duplicate Kubernetes Pod in list")
 		}
 		pods[pod.UID] = pod
+		exits = append(exits, item.engineExits()...)
 	}
-	return pods, list.Metadata.ResourceVersion, nil
+	return pods, list.Metadata.ResourceVersion, exits, nil
 }
 
-func (watcher *podWatcher) watch(parent context.Context, pods map[string]EnginePod, version string, update podUpdate) error {
+func (watcher *podWatcher) watch(parent context.Context, pods map[string]EnginePod, version string, listedExits []engineExit, update podUpdate) error {
 	ctx, cancel := context.WithTimeout(parent, 310*time.Second)
 	defer cancel()
 	response, err := watcher.request(ctx, url.Values{
@@ -255,7 +317,7 @@ func (watcher *podWatcher) watch(parent context.Context, pods map[string]EngineP
 		return err
 	}
 	defer response.Body.Close()
-	update(pods, true)
+	update(pods, true, listedExits...)
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 8192), podEventLimit)
 	for scanner.Scan() {
@@ -289,7 +351,7 @@ func (watcher *podWatcher) watch(parent context.Context, pods map[string]EngineP
 			} else {
 				pods[pod.UID] = pod
 			}
-			update(pods, true)
+			update(pods, true, item.engineExits()...)
 		case "ERROR":
 			return errors.New("Kubernetes reported a Pod watch error")
 		default:

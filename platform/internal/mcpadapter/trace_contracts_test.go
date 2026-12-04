@@ -139,7 +139,7 @@ func TestTraceToolSchemasExposeOnlyDeveloperIntentIdentity(t *testing.T) {
 }
 
 func TestTraceRangeDescriptionsUseSharedContractBounds(t *testing.T) {
-	want := fmt.Sprintf("The default is %d bytes and the maximum is %d source bytes.", defaultTraceRangeBytes, maxTraceRangeBytes)
+	want := fmt.Sprintf("Default %d, max %d source bytes.", defaultTraceRangeBytes, maxTraceRangeBytes)
 	if got := traceRangeDescription("prefix"); !strings.Contains(got, want) {
 		t.Fatalf("description=%q want fragment=%q", got, want)
 	}

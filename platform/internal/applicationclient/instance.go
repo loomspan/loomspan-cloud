@@ -34,11 +34,12 @@ func (rows *NamespacePublications) UnmarshalJSON(data []byte) error {
 }
 
 type NamespacePublication struct {
-	Namespace              string  `json:"namespace"`
-	GenerationID           string  `json:"generationId"`
-	PublicationVersion     *string `json:"publicationVersion"`
-	TracePersistencePolicy string  `json:"tracePersistencePolicy"`
-	MissionTimeout         string  `json:"missionTimeout"`
+	Namespace               string  `json:"namespace"`
+	GenerationID            string  `json:"generationId"`
+	PublicationVersion      *string `json:"publicationVersion"`
+	TracePersistencePolicy  string  `json:"tracePersistencePolicy"`
+	MissionTimeout          string  `json:"missionTimeout"`
+	PriorGenerationsDrained bool    `json:"priorGenerationsDrained"`
 }
 
 func (namespace *NamespacePublication) UnmarshalJSON(data []byte) error {
@@ -54,6 +55,11 @@ func (namespace *NamespacePublication) UnmarshalJSON(data []byte) error {
 	if _, present := fields["publicationVersion"]; !present {
 		return fmt.Errorf("publicationVersion is required")
 	}
+	drain := string(fields["priorGenerationsDrained"])
+	if drain != "true" && drain != "false" {
+		return fmt.Errorf("priorGenerationsDrained must be a boolean")
+	}
+	decoded.PriorGenerationsDrained = drain == "true"
 	if !skillidentity.ValidNamespace(decoded.Namespace) || strings.TrimSpace(decoded.GenerationID) == "" {
 		return fmt.Errorf("namespace or generation ID is invalid")
 	}

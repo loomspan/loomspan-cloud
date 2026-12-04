@@ -380,7 +380,7 @@ func TestRetainedPackUnknownOutcomeIntegration(t *testing.T) {
 	var observedVersion atomic.Pointer[string]
 	fixture := startReviewedPackFixtureWithObservation(t, "retained_late", func() string {
 		if version := observedVersion.Load(); version != nil {
-			return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+			return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`,
 				stageNamespace, *version)
 		}
 		return "[]"

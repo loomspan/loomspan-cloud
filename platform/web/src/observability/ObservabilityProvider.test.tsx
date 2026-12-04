@@ -284,7 +284,7 @@ test("a late instance response cannot overwrite the newly refreshed generation a
     observedAt: "2026-07-27T00:00:00Z", liveMonitoringAvailable: false,
     registeredSkillCount: 0, activeExecutionCount: 0, catalogedTraceCount: 0,
     tracePersistencePolicy: "PERSISTENT", completionGraceTtl: "PT2M", traceCatalogMetadataTtl: "PT168H",
-    namespaces: [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }],
+    namespaces: [{ namespace: "empty", generationId: "east-8", publicationVersion: "P8", tracePersistencePolicy: "ONERROR", missionTimeout: "60s", priorGenerationsDrained: false }],
   };
   vi.mocked(getObservabilityInstance)
     .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
@@ -294,17 +294,17 @@ test("a late instance response cannot overwrite the newly refreshed generation a
     const status = instance?.status as InstanceStatus | undefined;
     return <>
       <button onClick={() => void loadInstance()}>read</button>
-      <output>{status?.namespaces.map((namespace) => `${namespace.generationId} ${namespace.publicationVersion} ${namespace.tracePersistencePolicy}`).join(",")}</output>
+      <output>{status?.namespaces.map((namespace) => `${namespace.generationId} ${namespace.publicationVersion} ${namespace.tracePersistencePolicy} ${namespace.priorGenerationsDrained}`).join(",")}</output>
     </>;
   }
   render(<ObservabilityProvider><Publications /></ObservabilityProvider>);
   await act(async () => { screen.getByText("read").click(); });
   await act(async () => { screen.getByText("read").click(); });
-  expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR");
+  expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR false");
   await act(async () => {
-    resolveOld({ ...current, namespaces: [{ namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ONERROR", missionTimeout: "60s" }] });
+    resolveOld({ ...current, namespaces: [{ namespace: "empty", generationId: "east-7", publicationVersion: "P7", tracePersistencePolicy: "ONERROR", missionTimeout: "60s", priorGenerationsDrained: true }] });
   });
-  expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR");
+  expect(screen.getByRole("status")).toHaveTextContent("east-8 P8 ONERROR false");
 });
 
 test("successful empty collection loads only once", async () => {

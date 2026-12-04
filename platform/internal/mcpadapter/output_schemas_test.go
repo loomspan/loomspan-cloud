@@ -182,7 +182,7 @@ func TestRecordFailureSchemaValidatesPlannerInabilityKind(t *testing.T) {
 
 func TestInstanceSchemaRequiresNamespacePolicy(t *testing.T) {
 	for _, policy := range []any{"NEVER", "ONERROR", "ALWAYS", nil, "", "UNKNOWN", 1} {
-		row := map[string]any{"namespace": "empty", "generationId": "g7", "publicationVersion": nil, "tracePersistencePolicy": policy, "missionTimeout": "60s"}
+		row := map[string]any{"namespace": "empty", "generationId": "g7", "publicationVersion": nil, "tracePersistencePolicy": policy, "missionTimeout": "60s", "priorGenerationsDrained": true}
 		instance := map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "instanceId": "instance", "namespaces": []any{row}}}
 		valid := policy == "NEVER" || policy == "ONERROR" || policy == "ALWAYS"
 		if err := validateCompactInstance(t, instanceOutputSchema(), instance); (err == nil) != valid {
@@ -191,6 +191,24 @@ func TestInstanceSchemaRequiresNamespacePolicy(t *testing.T) {
 		delete(row, "tracePersistencePolicy")
 		if err := validateCompactInstance(t, instanceOutputSchema(), instance); err == nil {
 			t.Fatal("namespace policy omission was accepted")
+		}
+	}
+}
+
+func TestInstanceSchemaRequiresNamespaceDrainBoolean(t *testing.T) {
+	row := map[string]any{"namespace": "empty", "generationId": "g7", "publicationVersion": nil,
+		"tracePersistencePolicy": "ALWAYS", "missionTimeout": "60s"}
+	instance := map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z",
+		"instanceId": "instance", "namespaces": []any{row}}}
+	schema := instanceOutputSchema()
+	if err := validateCompactInstance(t, schema, instance); err == nil {
+		t.Fatal("missing drain field was accepted")
+	}
+	for _, value := range []any{true, false, nil, "true", 1} {
+		row["priorGenerationsDrained"] = value
+		_, boolean := value.(bool)
+		if err := validateCompactInstance(t, schema, instance); (err == nil) != boolean {
+			t.Fatalf("drain field %v must be a boolean: %v", value, err)
 		}
 	}
 }
@@ -212,7 +230,7 @@ func TestCompactSchemasRetainDecisionAndNavigationFields(t *testing.T) {
 		instance any
 	}{
 		{"runtime", runtimeOutputSchema(), map[string]any{"observedAt": "2026-08-19T00:00:00Z", "targetSelection": "NONE", "targetConnection": "DISCONNECTED", "targetAuthentication": "UNKNOWN", "javaGoCompatibility": "UNKNOWN", "runtimeIdentity": "UNKNOWN", "liveMonitoring": "UNAVAILABLE"}},
-		{"instance", instanceOutputSchema(), map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "instanceId": "instance", "namespaces": []any{map[string]any{"namespace": "empty", "generationId": "g7", "publicationVersion": nil, "tracePersistencePolicy": "ONERROR", "missionTimeout": "60s"}}}}},
+		{"instance", instanceOutputSchema(), map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "instanceId": "instance", "namespaces": []any{map[string]any{"namespace": "empty", "generationId": "g7", "publicationVersion": nil, "tracePersistencePolicy": "ONERROR", "missionTimeout": "60s", "priorGenerationsDrained": true}}}}},
 		{"skills-list", skillListOutputSchema(), map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "items": []any{map[string]any{"registeredName": "default:skill", "namespace": "default", "localName": "skill", "kind": "YAML", "declaration": "YAML", "sourcePath": "skill.yaml"}}, "hasMore": false}}},
 		{"skill-detail", skillDetailOutputSchema(), map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "skill": map[string]any{"registeredName": "default:skill", "namespace": "default", "localName": "skill", "kind": "YAML", "declaration": "YAML", "sourcePath": "skill.yaml", "yaml": "name: skill", "outputSchema": nil}}}},
 		{"executions-list", executionListOutputSchema(), map[string]any{"result": map[string]any{"observedAt": "2026-08-19T00:00:00Z", "items": []any{map[string]any{"sessionId": "s", "traceId": "t", "status": "RUNNING", "phase": "STEP", "updatedAt": "2026-08-19T00:00:00Z", "activeBranchCount": 0}}, "hasMore": false}}},

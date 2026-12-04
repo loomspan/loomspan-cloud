@@ -226,8 +226,8 @@ func TestApplicationLifecycleStatusIntegration(t *testing.T) {
 		t.Fatalf("unpublished status = %+v", unpublished)
 	}
 	seedConfirmedPublication(t, db, namespace, staged.RevisionID, version)
-	rows.Store(fmt.Sprintf(`[{"namespace":"u99-other","generationId":"other","publicationVersion":"other","tracePersistencePolicy":"NEVER","missionTimeout":"10s"},
-		{"namespace":%q,"generationId":"generation","publicationVersion":"another-version","tracePersistencePolicy":"ONERROR","missionTimeout":"73s"}]`, namespace))
+	rows.Store(fmt.Sprintf(`[{"namespace":"u99-other","generationId":"other","publicationVersion":"other","tracePersistencePolicy":"NEVER","missionTimeout":"10s","priorGenerationsDrained":true},
+		{"namespace":%q,"generationId":"generation","publicationVersion":"another-version","tracePersistencePolicy":"ONERROR","missionTimeout":"73s","priorGenerationsDrained":true}]`, namespace))
 	write("/settings/trace-policy", `{"tracePersistencePolicy":"ALWAYS"}`)
 	write("/settings/mission-timeout", `{"override":"70.125s"}`)
 	readyFalse := status()

@@ -84,7 +84,8 @@ func TestClientConsumesCommittedInstanceFixtureOnlyAfterExactCompatibility(t *te
 	}
 	if len(instance.Namespaces) != 3 || instance.Namespaces[0].PublicationVersion != nil ||
 		instance.Namespaces[1].GenerationID != "generation-empty" || *instance.Namespaces[1].PublicationVersion != "P7" ||
-		instance.Namespaces[1].TracePersistencePolicy != "ALWAYS" || instance.Namespaces[1].MissionTimeout != "70.125s" {
+		instance.Namespaces[1].TracePersistencePolicy != "ALWAYS" || instance.Namespaces[1].MissionTimeout != "70.125s" ||
+		instance.Namespaces[0].PriorGenerationsDrained || !instance.Namespaces[1].PriorGenerationsDrained {
 		t.Fatal("pinned snapshot publication identity was lost")
 	}
 	value["consoleCompatibilityVersion"] = "0.1.0"
@@ -98,7 +99,7 @@ func TestClientConsumesCommittedInstanceFixtureOnlyAfterExactCompatibility(t *te
 
 func TestInstancePreservesNamespacePublicationIdentity(t *testing.T) {
 	const jvm = "11111111-1111-4111-8111-111111111111"
-	const validRow = `{"namespace":"sales","generationId":"opaque generation","publicationVersion":"P7:opaque","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}`
+	const validRow = `{"namespace":"sales","generationId":"opaque generation","publicationVersion":"P7:opaque","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}`
 	const field = `,"namespaces":[]`
 	client := &Client{expectedVersion: "locked"}
 	decode := func(namespaces string) (Instance, error) {
@@ -110,8 +111,18 @@ func TestInstancePreservesNamespacePublicationIdentity(t *testing.T) {
 	}
 	row := snapshot.Namespaces[0]
 	if row.Namespace != "sales" || row.GenerationID != "opaque generation" || *row.PublicationVersion != "P7:opaque" ||
-		row.TracePersistencePolicy != "ONERROR" || row.MissionTimeout != "60s" {
+		row.TracePersistencePolicy != "ONERROR" || row.MissionTimeout != "60s" || !row.PriorGenerationsDrained {
 		t.Fatal("snapshot discarded opaque publication fields")
+	}
+	pending, err := decode(`,"namespaces":[` + strings.Replace(validRow, `"priorGenerationsDrained":true`, `"priorGenerationsDrained":false`, 1) + "]")
+	if err != nil || pending.Namespaces[0].PriorGenerationsDrained {
+		t.Fatalf("false drain was lost: %v", err)
+	}
+	for _, input := range []string{`null`, `0`, `"true"`, `{}`, `[]`} {
+		changed := strings.Replace(validRow, `"priorGenerationsDrained":true`, `"priorGenerationsDrained":`+input, 1)
+		if _, err := decode(`,"namespaces":[` + changed + "]"); err == nil {
+			t.Fatalf("invalid drain accepted: %s", input)
+		}
 	}
 	for _, timeout := range []string{"0.000000001s", "9223372036854775807.999999999s"} {
 		changed := strings.Replace(validRow, "60s", timeout, 1)
@@ -135,6 +146,7 @@ func TestInstancePreservesNamespacePublicationIdentity(t *testing.T) {
 		`,"namespaces":[` + strings.Replace(validRow, `"opaque generation"`, "null", 1) + "]",
 		`,"namespaces":[` + strings.Replace(validRow, `"ONERROR"`, `"UNKNOWN"`, 1) + "]",
 		`,"namespaces":[` + strings.Replace(validRow, `,"missionTimeout":"60s"`, "", 1) + "]",
+		`,"namespaces":[` + strings.Replace(validRow, `,"priorGenerationsDrained":true`, "", 1) + "]",
 	} {
 		if _, err := decode(invalid); err == nil {
 			t.Fatalf("invalid namespaces accepted: %s", invalid)

@@ -20,7 +20,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
-const historyNSObservation = `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+const historyNSObservation = `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 
 func TestPostgresInvocationHistoryIntegration(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)

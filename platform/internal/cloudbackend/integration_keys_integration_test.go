@@ -186,8 +186,8 @@ func TestPostgresIntegrationInvokeIntegration(t *testing.T) {
 	release := make(chan struct{})
 	var dispatches atomic.Int32
 	fixture := startReviewedPackFixtureWithStartup(t, "integration_invoke", func() string {
-		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"},` +
-			`{"namespace":"u1-wrong-key","generationId":"gen-b","publicationVersion":"version-b","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true},` +
+			`{"namespace":"u1-wrong-key","generationId":"gen-b","publicationVersion":"version-b","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 	}, func(writer http.ResponseWriter, request *http.Request) {
 		dispatches.Add(1)
 		var call engineCall

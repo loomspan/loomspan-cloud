@@ -62,6 +62,7 @@ type engineObserver struct {
 	workers      sync.WaitGroup
 	changes      chan struct{}
 	bindings     map[string]string
+	drainGates   map[*namespaceDrainGate]struct{}
 }
 
 type EngineIdentity struct {
@@ -223,10 +224,14 @@ func (observer *engineObserver) targetLocked(invoke bool, namespace string) (tar
 // Pod/JVM. A reconnect can serve a new refresh for that same identity. A
 // refresh already in flight belongs to the session on which it began.
 func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdentity) (applicationclient.Instance, error) {
+	return backend.refreshEngine(ctx, identity, nil)
+}
+
+func (backend *Backend) refreshEngine(ctx context.Context, identity EngineIdentity, expected *engineSession) (applicationclient.Instance, error) {
 	observer := &backend.proxy.observer
 	observer.mu.Lock()
 	worker := observer.worker
-	if worker == nil || worker.session == nil || worker.pod.UID != identity.PodUID ||
+	if worker == nil || worker.session == nil || expected != nil && worker.session != expected || worker.pod.UID != identity.PodUID ||
 		worker.session.snapshot.InstanceID != identity.InstanceID || worker.session.ctx.Err() != nil {
 		observer.mu.Unlock()
 		return applicationclient.Instance{}, ErrEngineObservationUnavailable
@@ -283,8 +288,8 @@ func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdenti
 }
 
 func (observer *engineObserver) run(ctx context.Context, logger *slog.Logger) {
-	observer.source(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
-		observer.updatePods(ctx, logger, pods, synchronized)
+	observer.source(ctx, logger, func(pods map[string]EnginePod, synchronized bool, exits ...engineExit) {
+		observer.updatePods(ctx, logger, pods, synchronized, exits...)
 	})
 	observer.mu.Lock()
 	observer.synchronized = false
@@ -293,7 +298,7 @@ func (observer *engineObserver) run(ctx context.Context, logger *slog.Logger) {
 	observer.workers.Wait()
 }
 
-func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Logger, pods map[string]EnginePod, synchronized bool) {
+func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Logger, pods map[string]EnginePod, synchronized bool, exits ...engineExit) {
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
 	if observer.synchronized != synchronized || synchronized && len(observer.pods) != len(pods) {
@@ -308,6 +313,13 @@ func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Log
 	if !synchronized {
 		observer.diagnostics.setConnected(false)
 		return
+	}
+	for _, exit := range exits {
+		for gate := range observer.drainGates {
+			if gate.writer == exit.identity {
+				gate.exited = true
+			}
+		}
 	}
 	if worker := observer.worker; worker != nil {
 		current := pods[worker.pod.UID]

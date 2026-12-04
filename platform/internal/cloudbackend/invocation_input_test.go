@@ -17,7 +17,7 @@ import (
 func TestInvokeFileStructure(t *testing.T) {
 	var dispatches atomic.Int32
 	fixture := startReviewedPackFixtureWithInvoke(t, "invoke_file_structure", func() string {
-		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 	}, func(writer http.ResponseWriter, request *http.Request) {
 		dispatches.Add(1)
 		writer.Header().Set("Content-Type", "application/json")

@@ -79,7 +79,7 @@ func addTraceTools(server *mcp.Server, cloud bool, options func(context.Context)
 	contentSchema := traceInputSchema[traceRangeInput]()
 	prepareTraceSelectionSchema(contentSchema, cloud)
 	prepareRangeSchema(contentSchema, true)
-	content := &mcp.Tool{Name: ReadTraceContentToolName, Description: traceRangeDescription("Read an exact range of selected content."), InputSchema: contentSchema}
+	content := &mcp.Tool{Name: ReadTraceContentToolName, Description: traceRangeDescription("Read selected content by range."), InputSchema: contentSchema}
 	add(content)
 	addValidatedTool(server, content, rangeOutputSchema(), func(ctx context.Context, _ *mcp.CallToolRequest, input traceRangeInput) (*mcp.CallToolResult, toolEnvelope[rangeResult], error) {
 		return handleTraceRange(ctx, options(ctx), input, false)
@@ -210,7 +210,7 @@ func prepareQueryRecordsSchema(schema *jsonschema.Schema) {
 }
 
 func traceRangeDescription(prefix string) string {
-	return fmt.Sprintf("%s The default is %d bytes and the maximum is %d source bytes.", prefix, defaultTraceRangeBytes, maxTraceRangeBytes)
+	return fmt.Sprintf("%s Default %d, max %d source bytes.", prefix, defaultTraceRangeBytes, maxTraceRangeBytes)
 }
 
 func setStringEnum(schema *jsonschema.Schema, values ...string) {

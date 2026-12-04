@@ -218,8 +218,8 @@ func TestPostgresInvokeSkillRolesIntegration(t *testing.T) {
 	engineCalls := make(chan engineCall, 8)
 	var dispatches atomic.Int32
 	fixture := startReviewedPackFixtureWithInvoke(t, "invoke_skill_roles", func() string {
-		return fmt.Sprintf(`[{"namespace":%q,"generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"},
-			{"namespace":%q,"generationId":"gen-b","publicationVersion":"version-b","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, first, second)
+		return fmt.Sprintf(`[{"namespace":%q,"generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true},
+			{"namespace":%q,"generationId":"gen-b","publicationVersion":"version-b","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, first, second)
 	}, func(w http.ResponseWriter, r *http.Request) {
 		dispatches.Add(1)
 		var call engineCall

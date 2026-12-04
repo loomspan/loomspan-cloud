@@ -27,7 +27,7 @@ func restartObservationRows(row *restartObservation) string {
 	if row == nil {
 		return `[]`
 	}
-	return fmt.Sprintf(`[{"namespace":%q,"generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+	return fmt.Sprintf(`[{"namespace":%q,"generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`,
 		stageNamespace, row.generation, row.version)
 }
 

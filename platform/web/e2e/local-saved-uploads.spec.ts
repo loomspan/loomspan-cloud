@@ -47,7 +47,7 @@ async function target(number: number, namespaces = ["default", "warehouse"]) {
       registeredSkillCount: 0, activeExecutionCount: 0, catalogedTraceCount: 0,
       tracePersistencePolicy: "PERSISTENT", completionGraceTtl: "PT2M", traceCatalogMetadataTtl: "PT168H",
       namespaces: namespaces.map((namespace) => ({ namespace, generationId: "generation", publicationVersion: null,
-        tracePersistencePolicy: "ALWAYS", missionTimeout: "5s" })),
+        tracePersistencePolicy: "ALWAYS", missionTimeout: "5s", priorGenerationsDrained: true })),
     }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

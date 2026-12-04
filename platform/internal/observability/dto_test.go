@@ -27,8 +27,8 @@ func TestInstanceStatusDecodesFromFixture(t *testing.T) {
 	label := "P7"
 	want := []NamespacePublication{
 		{Namespace: "default", GenerationID: "generation-fixture", TracePersistencePolicy: "ONERROR", MissionTimeout: "60s"},
-		{Namespace: "empty", GenerationID: "generation-empty", PublicationVersion: &label, TracePersistencePolicy: "ALWAYS", MissionTimeout: "70.125s"},
-		{Namespace: "unlabeled", GenerationID: "generation-unlabeled", TracePersistencePolicy: "NEVER", MissionTimeout: "45s"},
+		{Namespace: "empty", GenerationID: "generation-empty", PublicationVersion: &label, TracePersistencePolicy: "ALWAYS", MissionTimeout: "70.125s", PriorGenerationsDrained: true},
+		{Namespace: "unlabeled", GenerationID: "generation-unlabeled", TracePersistencePolicy: "NEVER", MissionTimeout: "45s", PriorGenerationsDrained: true},
 	}
 	if !reflect.DeepEqual(status.Namespaces, want) {
 		t.Fatalf("namespace publications disagree with Java fixture: %#v", status.Namespaces)
@@ -414,7 +414,7 @@ func TestSkillDecodersRejectInapplicableFieldsByPresence(t *testing.T) {
 }
 
 func TestInstanceNamespaceWireValidation(t *testing.T) {
-	valid := []string{`[]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"NEVER","missionTimeout":"60s"}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"ALWAYS","missionTimeout":"60s"}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":"","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":"  P7 ☃\n<b>  ","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`}
+	valid := []string{`[]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"NEVER","missionTimeout":"60s","priorGenerationsDrained":true}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"ALWAYS","missionTimeout":"60s","priorGenerationsDrained":true}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":"","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, `[{"namespace":"empty","generationId":"g7","publicationVersion":"  P7 ☃\n<b>  ","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`}
 	for _, namespaces := range valid {
 		var status InstanceStatus
 		if err := json.Unmarshal([]byte(`{"namespaces":`+namespaces+`}`), &status); err != nil {
@@ -428,22 +428,41 @@ func TestInstanceNamespaceWireValidation(t *testing.T) {
 	}
 	invalid := []string{
 		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":null,"missionTimeout":"60s"}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"","missionTimeout":"60s"}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"UNKNOWN","missionTimeout":"60s"}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":null,"missionTimeout":"60s","priorGenerationsDrained":true}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"UNKNOWN","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
 		`{}`, `{"namespaces":null}`, `{"namespaces":{}}`,
 		`{"namespaces":[null]}`, `{"namespaces":[{}]}`,
-		`{"namespaces":[{"namespace":"bad_name","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":" ","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]}`,
+		`{"namespaces":[{"namespace":"bad_name","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":" ","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
 		`{"namespaces":[{"namespace":"empty","publicationVersion":null,"tracePersistencePolicy":"ONERROR"}]}`,
 		`{"namespaces":[{"namespace":"empty","generationId":"g"}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":7,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]}`,
-		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"},{"namespace":"empty","generationId":"h","publicationVersion":"P8","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":7,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
+		`{"namespaces":[{"namespace":"empty","generationId":"g","publicationVersion":null,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true},{"namespace":"empty","generationId":"h","publicationVersion":"P8","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]}`,
 	}
 	for _, wire := range invalid {
 		var status InstanceStatus
 		if err := json.Unmarshal([]byte(wire), &status); err == nil {
 			t.Fatalf("accepted invalid %s", wire)
+		}
+	}
+}
+
+func TestInstanceNamespaceDrainPreservesFalseAndRejectsNonBooleans(t *testing.T) {
+	const pending = `{"namespaces":[{"namespace":"sales","generationId":"empty","publicationVersion":"P7",
+		"tracePersistencePolicy":"ALWAYS","missionTimeout":"60s","priorGenerationsDrained":false}]}`
+	var status InstanceStatus
+	if err := json.Unmarshal([]byte(pending), &status); err != nil || len(status.Namespaces) != 1 || status.Namespaces[0].PriorGenerationsDrained {
+		t.Fatalf("pending REST namespace: %+v, %v", status.Namespaces, err)
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil || !strings.Contains(string(encoded), `"priorGenerationsDrained":false`) {
+		t.Fatalf("false was dropped from REST wire: %s, %v", encoded, err)
+	}
+	for _, replacement := range []string{"", `,"priorGenerationsDrained":null`, `,"priorGenerationsDrained":"false"`} {
+		var invalid InstanceStatus
+		if err := json.Unmarshal([]byte(strings.Replace(pending, `,"priorGenerationsDrained":false`, replacement, 1)), &invalid); err == nil {
+			t.Fatalf("REST accepted invalid drain field %q", replacement)
 		}
 	}
 }

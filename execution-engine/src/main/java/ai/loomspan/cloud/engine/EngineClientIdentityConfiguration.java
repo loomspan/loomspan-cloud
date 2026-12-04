@@ -1,10 +1,12 @@
 package ai.loomspan.cloud.engine;
 
+import ai.loomspan.internal.observability.ObservabilityActivationCoordinator;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.availability.ReadinessState;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -15,6 +17,10 @@ import org.springframework.context.event.EventListener;
 import org.springframework.core.Ordered;
 
 import java.security.cert.CertificateException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.cert.X509Certificate;
 import java.util.EnumSet;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,14 +33,18 @@ class EngineClientIdentityConfiguration {
     private static final int URI_GENERAL_NAME = 6;
     private static final String OBSERVABILITY = "/_loomspan/observability/v1";
     private final AtomicBoolean closing = new AtomicBoolean();
+    private volatile boolean instanceMarkerWritten;
 
     @Bean
     FilterRegistrationBean<Filter> engineClientIdentityFilter(
             @Value("${loomspan.cloud.engine.management-client-uri:" + MANAGEMENT_CLIENT_IDENTITY + "}")
-            String expectedIdentity, ApplicationAvailability availability) {
+            String expectedIdentity, ApplicationAvailability availability,
+            @Value("${loomspan.cloud.engine.termination-message-path:}") String terminationMessagePath,
+            ObjectProvider<ObservabilityActivationCoordinator> activation) {
         if (expectedIdentity.isBlank() || expectedIdentity.equals(READINESS_CLIENT_IDENTITY)) {
             throw new IllegalArgumentException("loomspan.cloud.engine.management-client-uri must identify the management backend");
         }
+        Path terminationMessage = terminationMessagePath.isEmpty() ? null : Path.of(terminationMessagePath);
         Filter filter = (request, response, chain) -> {
             var http = (HttpServletRequest) request;
             if (!hasIdentity(http, expectedIdentity) &&
@@ -42,11 +52,35 @@ class EngineClientIdentityConfiguration {
                 reject((HttpServletResponse) response);
                 return;
             }
+            if (terminationMessage != null && !instanceMarkerWritten && !writeInstanceMarker(terminationMessage, activation)) {
+                ((HttpServletResponse) response).setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+                return;
+            }
             chain.doFilter(request, response);
         };
 
         return registration("LoomspanCloudEngineClientIdentityFilter", filter, "/internal/v1", "/internal/v1/*",
                 OBSERVABILITY, OBSERVABILITY + "/*");
+    }
+
+    private synchronized boolean writeInstanceMarker(Path path, ObjectProvider<ObservabilityActivationCoordinator> activation) {
+        if (instanceMarkerWritten) {
+            return true;
+        }
+        var coordinator = activation.getIfAvailable();
+        var runtime = coordinator == null ? null : coordinator.runtime().orElse(null);
+        if (runtime == null || !coordinator.enabled()) {
+            return false;
+        }
+        try {
+            // Kubelet supplies the existing mount for this container incarnation.
+            Files.writeString(path, "\nloomspan-console-instance=" + runtime.instanceId() + "\n",
+                    StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+            instanceMarkerWritten = true;
+            return true;
+        } catch (IOException ex) {
+            return false;
+        }
     }
 
     @Bean

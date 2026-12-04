@@ -88,7 +88,7 @@ func observeInvoke(request *http.Request) (observedInvoke, error) {
 func startInvokeFixture(t *testing.T, suffix string, receive http.HandlerFunc) reviewedPackFixture {
 	t.Helper()
 	fixture := startReviewedPackFixtureWithInvoke(t, suffix, func() string {
-		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`
+		return `[{"namespace":"u1-sales","generationId":"gen-a","publicationVersion":"version-a","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 	}, receive)
 	return confirmInvokeFixturePublication(t, fixture)
 }

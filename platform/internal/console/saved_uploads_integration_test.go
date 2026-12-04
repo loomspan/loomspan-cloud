@@ -224,7 +224,7 @@ func savedUploadTarget(t *testing.T, instance *atomic.Value, key string, namespa
 	t.Helper()
 	rows := []string{}
 	for _, namespace := range namespaces {
-		rows = append(rows, fmt.Sprintf(`{"namespace":%q,"generationId":"generation","publicationVersion":null,"tracePersistencePolicy":"ALWAYS","missionTimeout":"5s"}`, namespace))
+		rows = append(rows, fmt.Sprintf(`{"namespace":%q,"generationId":"generation","publicationVersion":null,"tracePersistencePolicy":"ALWAYS","missionTimeout":"5s","priorGenerationsDrained":true}`, namespace))
 	}
 	var probeCount atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

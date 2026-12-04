@@ -87,7 +87,7 @@ func (peer *catalogTestPeer) handle(w http.ResponseWriter, r *http.Request) {
 		peer.probes.Add(1)
 		namespaces := "[]"
 		if current.namespace != "" {
-			namespaces = fmt.Sprintf(`[{"namespace":%q,"generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+			namespaces = fmt.Sprintf(`[{"namespace":%q,"generationId":%q,"publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`,
 				current.namespace, current.generation, current.version)
 		}
 		writeInstance(w, "1.0.0-beta.10-SNAPSHOT", current.instance, namespaces)
@@ -150,12 +150,12 @@ func (peer *catalogTestPeer) connect(t *testing.T, backend *Backend) stagePodSou
 	run := source.run
 	if peer.invoke != nil {
 		run = func(ctx context.Context, logger *slog.Logger, update podUpdate) {
-			source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool) {
+			source.run(ctx, logger, func(pods map[string]EnginePod, synchronized bool, exits ...engineExit) {
 				for uid, pod := range pods {
 					pod.Ready = true
 					pods[uid] = pod
 				}
-				update(pods, synchronized)
+				update(pods, synchronized, exits...)
 			})
 		}
 	}

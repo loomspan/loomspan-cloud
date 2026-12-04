@@ -30,7 +30,7 @@ type authTransport struct {
 
 func TestCompatible2025ProtocolInitializesListsAndCallsRealRuntimeTool(t *testing.T) {
 	const (
-		expectedToolsListResponseBytes = 26601
+		expectedToolsListResponseBytes = 26609
 	)
 	credentials := fakeCredentials{state: mcpcredential.Snapshot{State: mcpcredential.Enabled, Generation: 4}, key: "secret"}
 	options := newMCPTestOptions(t, func(endpoint string) ([]byte, error) {

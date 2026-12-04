@@ -20,7 +20,7 @@ func instanceWire(version any, generation string) []byte {
 		"observedAt": "2026-08-13T20:30:00.000000123Z", "liveMonitoringAvailable": true,
 		"registeredSkillCount": 0, "activeExecutionCount": 0, "catalogedTraceCount": 0,
 		"tracePersistencePolicy": "PERSISTENT", "completionGraceTtl": "PT2M", "traceCatalogMetadataTtl": "PT168H",
-		"namespaces": []any{map[string]any{"namespace": "empty", "generationId": generation, "publicationVersion": version, "tracePersistencePolicy": "NEVER", "missionTimeout": "70.125s"}},
+		"namespaces": []any{map[string]any{"namespace": "empty", "generationId": generation, "publicationVersion": version, "tracePersistencePolicy": "NEVER", "missionTimeout": "70.125s", "priorGenerationsDrained": version != nil}},
 	})
 	return encoded
 }
@@ -44,6 +44,10 @@ func TestInstanceReadPreservesExactLabelsAndOmissionBeforeExecution(t *testing.T
 				namespace.MissionTimeout != "70.125s" || !containsLine(body, `namespaces[0].missionTimeout: "70.125s"`) ||
 				namespace.GenerationID != "g7" || envelope.Result.InstanceID != mcpTestInstanceID {
 				t.Fatalf("wrong facts %#v", envelope.Result)
+			}
+			if namespace.PriorGenerationsDrained != (label != nil) ||
+				!containsLine(body, fmt.Sprintf("namespaces[0].priorGenerationsDrained: %t", label != nil)) {
+				t.Fatalf("structured and text drain disagree: %+v, %s", namespace, body)
 			}
 			if label == nil {
 				if namespace.PublicationVersion != nil || !strings.Contains(result.Content[0].(*mcp.TextContent).Text, "publicationVersion: null") {

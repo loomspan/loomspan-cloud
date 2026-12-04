@@ -517,7 +517,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		before := probes.Load()
 		firstResponse := post(a)
 		first := firstResponse.receipt(t, 200, publicationSucceeded)
-		serving := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"generation-one","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, namespace, first.TargetVersion)
+		serving := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"generation-one","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, namespace, first.TargetVersion)
 		activeSnapshot.Store(&serving)
 		if lookup := get(first.RequestID); !bytes.Equal(lookup.body, firstResponse.body) {
 			t.Fatalf("POST and GET returned distinct success: %s / %s", firstResponse.body, lookup.body)
@@ -832,7 +832,7 @@ func TestPublishPlacement(t *testing.T) {
 		if version == nil {
 			return "[]"
 		}
-		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`, stageNamespace, *version)
+		return fmt.Sprintf(`[{"namespace":%q,"generationId":"installed","publicationVersion":%q,"tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`, stageNamespace, *version)
 	}))
 	engine := tls.client(t, peer, backend.proxy.expectedVersion)
 	setStageObserver(backend, engine, source.run)

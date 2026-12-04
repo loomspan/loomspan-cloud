@@ -1,5 +1,5 @@
 {
-  "commit": "982497f6868dc3a2b5e12346116fca16b028afc0",
+  "commit": "35dadbf879b303bb38d6d7e196b5f9660b56bb3f",
   "files": {
     "loomspan-console-fixtures/README.md": "97c95316f7c0f5959b5a9963f92a5759cc49a89fadb3a1d3ce6e4dfc758376eb",
     "loomspan-console-fixtures/application-artifact/download-response.json": "47fd0bc8d2c423651751cfc613ad7cdab5f1afca342f516894a2070ddfd8b8e2",
@@ -22,7 +22,7 @@
     "loomspan-console-fixtures/application-rest/continuation-page.json": "fa687f8d6daf492594e9db9b83977bd5ab8b558f409f0e137ebeebb96e202b4c",
     "loomspan-console-fixtures/application-rest/empty-page.json": "d291d721ebd456ba295a2a1ee836cff030344e317c0c42785e5aa68d802aa833",
     "loomspan-console-fixtures/application-rest/forwarding-skill-detail.json": "e0032f9a0a801c2c4a2ceefdda6975cf5d81324558029caf9c5367940d0af6eb",
-    "loomspan-console-fixtures/application-rest/instance-status.json": "666bcbf128a7cc94b47087ab4fe03637b8ea6ccc38a3b77e0ea06150e4a9898e",
+    "loomspan-console-fixtures/application-rest/instance-status.json": "3fb00f5dc7499722247eb6a99192f3ed57d23579bb525890d1276f01c41fb4f0",
     "loomspan-console-fixtures/application-rest/namespace-catalog.json": "9857f6b30c58cbcd920b2a4955139c4929add6383b418a48171f29e28566fb2e",
     "loomspan-console-fixtures/application-rest/problem-application-error.json": "59629d3f7910bc22027226283a42770f23aca6b5df533a9a2fb51c00003c3e47",
     "loomspan-console-fixtures/application-rest/problem-invalid-cursor.json": "31852735be7267c10cf7235ba84cd2727cd57b1c68373fdcebd7252eb42f4527",

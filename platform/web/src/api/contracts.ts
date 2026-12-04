@@ -128,6 +128,7 @@ export type NamespacePublication = {
   publicationVersion: string | null;
   tracePersistencePolicy: "NEVER" | "ONERROR" | "ALWAYS";
   missionTimeout: string;
+  priorGenerationsDrained: boolean;
 };
 
 type SkillLocation =

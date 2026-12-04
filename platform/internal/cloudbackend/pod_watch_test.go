@@ -48,12 +48,12 @@ func TestPodWatchUsesNamespacedListResourceVersion(t *testing.T) {
 	defer kube.Close()
 	watcher := testPodWatcher(t, kube)
 	projection.Store(&watcher.projection)
-	pods, rv, err := watcher.list(t.Context())
+	pods, rv, exits, err := watcher.list(t.Context())
 	if err != nil || len(pods) != 2 || !pods["old"].Terminating || pods["old"].Ready || pods["pending"].IP != "" {
 		t.Fatalf("Pod list lost a terminating or pending match: %v", err)
 	}
 	var updates []map[string]EnginePod
-	err = watcher.watch(t.Context(), pods, rv, func(pods map[string]EnginePod, synced bool) {
+	err = watcher.watch(t.Context(), pods, rv, exits, func(pods map[string]EnginePod, synced bool, _ ...engineExit) {
 		if !synced {
 			t.Error("accepted list/watch did not establish authority")
 		}
@@ -109,7 +109,7 @@ func TestPodWatchRelistsOnEndOrError(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			var sequence []bool
-			watcher.run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ map[string]EnginePod, synced bool) {
+			watcher.run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ map[string]EnginePod, synced bool, _ ...engineExit) {
 				sequence = append(sequence, synced)
 				if lists.Load() == 2 {
 					cancel()
@@ -146,7 +146,7 @@ func TestPodListRejectsInvalidAuthority(t *testing.T) {
 			}))
 			defer kube.Close()
 			watcher := testPodWatcher(t, kube)
-			if _, _, err := watcher.list(t.Context()); err == nil {
+			if _, _, _, err := watcher.list(t.Context()); err == nil {
 				t.Fatal("invalid Pod list acquired authority")
 			}
 			if calls.Load() != 1 {

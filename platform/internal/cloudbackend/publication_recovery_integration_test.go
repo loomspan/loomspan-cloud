@@ -295,7 +295,7 @@ func TestPublicationRecoveryIncludesFirstPendingPublish(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		rows := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"restored","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+		rows := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"restored","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`,
 			input.metadata.Namespace, input.metadata.PublicationVersion)
 		served.Store(&rows)
 		restored <- input
@@ -384,7 +384,7 @@ func TestPublicationRecoveryRechecksConcurrentAcceptance(t *testing.T) {
 			var serving atomic.Pointer[string]
 			entered, resume := make(chan struct{}), make(chan struct{})
 			setServing := func(version string) {
-				data := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"gen","tracePersistencePolicy":"ONERROR","missionTimeout":"60s"}]`,
+				data := fmt.Sprintf(`[{"namespace":%q,"publicationVersion":%q,"generationId":"gen","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`,
 					namespace, version)
 				serving.Store(&data)
 			}
