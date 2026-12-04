@@ -232,12 +232,17 @@ func TestApplicationDeletionManualSaveAndRestart(t *testing.T) {
 
 func savedUploadFixtureBytes(t *testing.T) []byte {
 	t.Helper()
+	return savedUploadFixtureBytesForVersion(t, release.ProductVersion())
+}
+
+func savedUploadFixtureBytesForVersion(t *testing.T, version string) []byte {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(release.ProductVersion())), 1)
+		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(version)), 1)
 }
 
 func savedConfirmation(namespace, recordedNamespace, traceID string, overwrite bool) string {

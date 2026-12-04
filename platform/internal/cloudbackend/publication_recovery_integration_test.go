@@ -145,7 +145,7 @@ func TestPublicationRecoveryRestore(t *testing.T) {
 			}
 			// A previous process lost the candidate reply on another JVM
 			// of this same Pod. The replacement must load only durable P.
-			if err := store.recordDispatch(ctx, candidate); err != nil {
+			if err := store.recordDispatch(ctx, candidate, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.record(ctx, candidate, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
@@ -326,7 +326,7 @@ func TestPublicationRecoveryIncludesFirstPendingPublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordDispatch(ctx, intent); err != nil {
+	if err := store.recordDispatch(ctx, intent, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 		t.Fatal(err)
 	}
 	sentinel, sentinelRevision := stage("sentinel")
@@ -629,7 +629,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordDispatch(t.Context(), later); err != nil {
+	if err := store.recordDispatch(t.Context(), later, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 		t.Fatal(err)
 	}
 	selected, err := store.restoreSelection(t.Context(), db, namespace)

@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,8 +46,9 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	const namespaceRow = `[{"namespace":"u1-sales","generationId":"generation-old","publicationVersion":"observed-old","tracePersistencePolicy":"ONERROR","missionTimeout":"60s","priorGenerationsDrained":true}]`
 	backend := New()
 	tlsFixture := makeStageTLS(t)
-	var attempts, invokes, probes, cursors, streams atomic.Int32
+	var attempts, invokes, cursors, streams atomic.Int32
 	var unsent, loseResult atomic.Bool
+	var reconnectOnce sync.Once
 	breakStream := make(chan struct{})
 	reconnectProbe := make(chan struct{})
 	reconnectEntered := make(chan struct{})
@@ -78,11 +81,14 @@ func TestInvokePlacementIntegration(t *testing.T) {
 		}
 	}))
 	t.Cleanup(kube.Close)
+	var creation atomic.Pointer[string]
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == invokePath {
 			invokes.Add(1)
 			var invocation map[string]json.RawMessage
-			if err := json.NewDecoder(r.Body).Decode(&invocation); err != nil || len(invocation) != 4 ||
+			creationID := creation.Load()
+			if err := json.NewDecoder(r.Body).Decode(&invocation); err != nil || len(invocation) != 5 || creationID == nil ||
+				string(invocation["creationId"]) != `"`+*creationID+`"` || r.Header.Get(applicationclient.ExpectedInstanceIDHeader) != jvmOne ||
 				string(invocation["namespace"]) != `"u1-sales"` ||
 				string(invocation["caller"]) != `{"issuer":"loomspan-cloud","subject":"owner@example.test","roles":[]}` {
 				t.Errorf("unexpected trusted engine envelope %v, %v", invocation, err)
@@ -107,11 +113,13 @@ func TestInvokePlacementIntegration(t *testing.T) {
 		w.Header().Set(applicationclient.InstanceIDHeader, jvmOne)
 		switch r.URL.Path {
 		case "/_loomspan/observability/v1/instance":
-			if probes.Add(1) == 2 {
-				close(reconnectEntered)
+			select {
+			case <-breakStream:
+				reconnectOnce.Do(func() { close(reconnectEntered) })
 				if !waitSignal(r.Context(), reconnectProbe) {
 					return
 				}
+			default:
 			}
 			writeInstance(w, backend.proxy.expectedVersion, jvmOne, namespaceRow)
 		case "/_loomspan/observability/v1/active-executions":
@@ -132,10 +140,13 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	}))
 	peer.TLS = &tls.Config{
 		Certificates: []tls.Certificate{tlsFixture.server}, ClientCAs: tlsFixture.roots, ClientAuth: tls.RequireAndVerifyClientCert,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-			attempts.Add(1)
-			if unsent.Load() {
-				return nil, fmt.Errorf("fixture refuses TLS negotiation")
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			// Invoke offers only HTTP/1.1. Console recovery probes may negotiate HTTP/2.
+			if slices.Equal(hello.SupportedProtos, []string{"http/1.1"}) {
+				attempts.Add(1)
+				if unsent.Load() {
+					return nil, fmt.Errorf("fixture refuses Invoke TLS negotiation")
+				}
 			}
 			return nil, nil
 		},
@@ -145,8 +156,8 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	engine := tlsFixture.client(t, peer.URL, backend.proxy.expectedVersion)
 	watcher := testPodWatcher(t, kube)
 	setStageObserver(backend, engine, watcher.run)
-	issuer, root := newRESTIssuer(t), t.TempDir()
-	base, stop := stageSQLBackend(t, ctx, backend, fixture, root, issuer)
+	issuer := newRESTIssuer(t)
+	base, stop := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
 	defer stop()
 	owner := issuer.bearer(t, " OWNER@EXAMPLE.TEST ")
 	nonowner := issuer.bearer(t, testissuer.NonownerEmail)
@@ -154,8 +165,15 @@ func TestInvokePlacementIntegration(t *testing.T) {
 		t.Fatalf("created namespace = %q", created)
 	}
 	db := stateOf(t, backend).DB
+	app, err := findApplication(ctx, db, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creation.Store(&app.historyID)
 	data := stageArchive(t, namespace, "loomspan: {}\n")
-	staged, _, err := (postgresStagingStore{db: db, packs: packStore{root}}).accept(ctx,
+	// Keep this seed ZIP outside the backend's pack root so Restore cannot
+	// replace the older observed generation while this fixture tests routing.
+	staged, _, err := (postgresStagingStore{db: db, packs: packStore{t.TempDir()}}).accept(ctx,
 		Application{Namespace: namespace}, testissuer.OwnerEmail, sha256.Sum256(data), data)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +187,7 @@ func TestInvokePlacementIntegration(t *testing.T) {
 	}
 	const input = `{"skill":"echo","input":{},"caller":{"roles":["admin"]},"namespace":"other","publicationVersion":"other","executionView":"always"}`
 	call := func() publishHTTPResult { return invoke(owner, namespace, input) }
-	counts := func() [3]int32 { return [3]int32{probes.Load(), cursors.Load(), streams.Load()} }
+	counts := func() [2]int32 { return [2]int32{cursors.Load(), streams.Load()} }
 	baseline := counts()
 	stmt := func(sql string, args ...any) { sqlExec(t, db, sql, args...) }
 	stmt("UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", namespace)
@@ -236,11 +254,19 @@ func TestInvokePlacementIntegration(t *testing.T) {
 		{true, 503, 0, "{\"outcome\":\"rejected_before_execution\",\"reason\":\"no_eligible_engine\",\"message\":\"Could not reach the selected engine. The skill did not start.\"}\n"},
 		{false, 502, 1, "{\"outcome\":\"unknown\",\"message\":\"The skill may have run. Retrying could repeat side effects.\"}\n"},
 	} {
-		if !targetAvailable() {
+		target, eligible := backend.InvokeTarget(namespace)
+		if !eligible {
 			t.Fatal("fixture has no eligible placement")
 		}
 		unsent.Store(loss.beforeHandoff)
 		loseResult.Store(!loss.beforeHandoff)
+		if loss.beforeHandoff {
+			engine.Close()
+			beforeProbe := attempts.Load()
+			if _, err := backend.RefreshEngine(ctx, target.Identity); err != nil || attempts.Load() != beforeProbe {
+				t.Fatalf("Console refresh was affected by the Invoke-only TLS fixture: %v", err)
+			}
+		}
 		previous, beforeInvokes := attempts.Load(), invokes.Load()
 		result := call()
 		result.want(t, loss.status)

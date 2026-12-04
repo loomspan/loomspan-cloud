@@ -1,6 +1,7 @@
 package ai.loomspan.cloud.engine;
 
 import ai.loomspan.cloud.engine.fixture.MilestoneExecutorConfiguration;
+import ai.loomspan.internal.observability.ObservabilityActivationCoordinator;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
@@ -25,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class InvocationTestEngine implements AutoCloseable {
     static final JsonMapper JSON = JsonMapper.builder().build();
     static final String NAMESPACE = "milestone";
+    static final String CREATION_ID = "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6";
     static final String SKILL = "echo-release";
     static final String CALLER = """
             {"issuer":"loomspan-cloud","subject":"test-user","roles":[]}
@@ -33,6 +35,7 @@ final class InvocationTestEngine implements AutoCloseable {
     final ConfigurableApplicationContext context;
     final HttpClient client;
     private final String host;
+    private final String instanceId;
 
     InvocationTestEngine(EngineClientIdentityTest.AuthorizedFixture tls, Class<?>... sources) throws Exception {
         context = new SpringApplicationBuilder(ExecutionEngineApplication.class, MilestoneExecutorConfiguration.class)
@@ -40,6 +43,7 @@ final class InvocationTestEngine implements AutoCloseable {
                 .profiles("k3s", "milestone-fixture")
                 .run(tls.launchArguments());
         host = "https://localhost:" + PublicationControllerTest.port(context);
+        instanceId = context.getBean(ObservabilityActivationCoordinator.class).runtime().orElseThrow().instanceId().toString();
         client = tls.openClient();
     }
 
@@ -62,9 +66,21 @@ final class InvocationTestEngine implements AutoCloseable {
     }
 
     void publish(String version, byte[] pack, String missionTimeout, Map<String, String> variables) throws Exception {
+        publish(version, pack, missionTimeout, variables, false);
+    }
+
+    void publishDeletion(String version) throws Exception {
+        publish(version, PublicationControllerTest.pack(NAMESPACE, "loomspan: {}", Map.of()), "60s", Map.of(), true);
+    }
+
+    private void publish(String version, byte[] pack, String missionTimeout, Map<String, String> variables, boolean deletion) throws Exception {
         var metadata = JSON.createObjectNode();
         metadata.put("namespace", NAMESPACE);
         metadata.put("publicationVersion", version);
+        metadata.put("creationId", CREATION_ID);
+        if (deletion) {
+            metadata.put("deletion", true);
+        }
         var values = metadata.putObject("variableValues");
         variables.forEach(values::put);
         metadata.set("runtimeSettings", JSON.readTree(
@@ -82,12 +98,21 @@ final class InvocationTestEngine implements AutoCloseable {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(204);
     }
 
+    HttpResponse<String> deletionProbe(String version) throws Exception {
+        var activation = context.getBean(ObservabilityActivationCoordinator.class).runtime().orElseThrow();
+        var request = HttpRequest.newBuilder(URI.create(host + "/_loomspan/observability/v1/instance"))
+                .header("X-Loomspan-Api-Key", activation.configuration().getAuth().getApiKey())
+                .header(EngineClientIdentityConfiguration.DELETION_PROBE, NAMESPACE + " " + CREATION_ID + " " + version)
+                .timeout(Duration.ofSeconds(5)).GET().build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
     void publishLeaf(String release) throws Exception {
         publish(release, "loomspan: {}", Map.of("loomspan/skills/echo-release.yaml", leaf(release)), "60s");
     }
 
     static String invocation(String skill, String input, String caller, boolean view) {
-        return "{\"namespace\":\"milestone\",\"skill\":\"" + skill + "\",\"input\":" + input
+        return "{\"namespace\":\"milestone\",\"creationId\":\"" + CREATION_ID + "\",\"skill\":\"" + skill + "\",\"input\":" + input
                 + ",\"caller\":" + caller + (view ? ",\"executionView\":\"always\"" : "") + "}";
     }
 
@@ -148,6 +173,7 @@ final class InvocationTestEngine implements AutoCloseable {
         return HttpRequest.newBuilder(URI.create(host + "/internal/v1/" + path))
                 .timeout(Duration.ofSeconds(30))
                 .header("Content-Type", mediaType)
+                .header(EngineClientIdentityConfiguration.EXPECTED_INSTANCE, instanceId)
                 .POST(body)
                 .build();
     }

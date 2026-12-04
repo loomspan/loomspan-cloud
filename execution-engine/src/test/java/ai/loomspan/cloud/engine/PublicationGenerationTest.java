@@ -27,6 +27,7 @@ import org.springframework.mock.web.MockPart;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -36,6 +37,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -260,12 +263,142 @@ class PublicationGenerationTest {
                     throw failure;
                 }
             };
-            var failingService = new PublicationService(rejectAtPublish, new TenantVertexPolicy());
+            var failingService = new PublicationService(rejectAtPublish, new TenantVertexPolicy(), new NamespaceAdmissions());
             assertThatThrownBy(() -> failingService.publish(sales, metadata("sales", "rejected", first))).isSameAs(failure);
 
             assertThat(reloader.snapshot("sales").generationId()).isEqualTo(before.generationId());
             assertThat(reloader.snapshot("sales").publicationVersion()).contains(VERSION);
             assertThat(template.invoke("sales", "read-record", Map.of()).text()).isEqualTo("west/original");
+        });
+    }
+
+    @Test
+    void sealingRejectsARealPreparedUpdateThatResumesAfterCutover(@TempDir Path directory) throws Exception {
+        engine(directory).run(context -> {
+            assertThat(context).hasNotFailed();
+            var underlying = context.getBean(SkillReloader.class);
+            var prepared = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var gated = new PublicationReloaderStub() {
+                @Override
+                public PreparedSkillUpdate prepare(String namespace, String version, Collection<SkillDocument> documents,
+                                                   ExecutionConfiguration configuration, NamespaceVisibility visibility,
+                                                   Map<String, String> variableValues) {
+                    var update = underlying.prepare(namespace, version, documents, configuration, visibility, variableValues);
+                    if (version.equals("late")) {
+                        prepared.countDown();
+                        try {
+                            if (!resume.await(10, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("prepared publication was never released");
+                            }
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            update.close();
+                            throw new IllegalStateException(failure);
+                        }
+                    }
+                    return update;
+                }
+
+                @Override
+                public void publish(PreparedSkillUpdate candidate) {
+                    underlying.publish(candidate);
+                }
+            };
+            var admissions = new NamespaceAdmissions();
+            var service = new PublicationService(gated, new TenantVertexPolicy(), admissions);
+            var pack = adapt("sales", "loomspan: {}", Map.of());
+            var initial = metadata("sales", "initial", Map.of());
+            service.publish(pack, initial);
+            try (var caller = Executors.newVirtualThreadPerTaskExecutor()) {
+                var late = caller.submit(() -> service.publish(pack, metadata("sales", "late", Map.of())));
+                try {
+                    assertThat(prepared.await(10, TimeUnit.SECONDS)).isTrue();
+                    var deletion = new PublicationMetadata("sales", initial.settings(), "empty", Map.of(), initial.creationId(), true);
+                    service.publish(pack, deletion);
+                    assertThat(underlying.snapshot("sales").publicationVersion()).contains("empty");
+                } finally {
+                    resume.countDown();
+                }
+                assertThatThrownBy(() -> late.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                        .hasRootCauseMessage("Application creation is sealed or no longer current");
+            }
+            assertThat(underlying.snapshot("sales").publicationVersion()).contains("empty");
+            var replacement = new PublicationMetadata("sales", initial.settings(), "recreated", Map.of(), java.util.UUID.randomUUID(), false);
+            service.publish(pack, replacement);
+            assertThat(underlying.snapshot("sales").publicationVersion()).contains("recreated");
+        });
+    }
+
+    @Test
+    void emptyPreparationCannotBeOvertakenByALateOrdinaryActivation(@TempDir Path directory) throws Exception {
+        engine(directory).run(context -> {
+            assertThat(context).hasNotFailed();
+            var underlying = context.getBean(SkillReloader.class);
+            var emptyPrepared = new CountDownLatch(1);
+            var finishEmpty = new CountDownLatch(1);
+            var gated = new PublicationReloaderStub() {
+                @Override
+                public PreparedSkillUpdate prepare(String namespace, String version, Collection<SkillDocument> documents,
+                                                   ExecutionConfiguration configuration, NamespaceVisibility visibility,
+                                                   Map<String, String> variableValues) {
+                    var update = underlying.prepare(namespace, version, documents, configuration, visibility, variableValues);
+                    if (version.equals("empty")) {
+                        emptyPrepared.countDown();
+                        try {
+                            if (!finishEmpty.await(10, TimeUnit.SECONDS)) {
+                                update.close();
+                                throw new IllegalStateException("empty preparation was never released");
+                            }
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            update.close();
+                            throw new IllegalStateException(failure);
+                        }
+                    }
+                    return update;
+                }
+
+                @Override
+                public void publish(PreparedSkillUpdate candidate) {
+                    underlying.publish(candidate);
+                }
+            };
+            var service = new PublicationService(gated, new TenantVertexPolicy(), new NamespaceAdmissions());
+            var pack = adapt("sales", "loomspan: {}", Map.of());
+            var initial = metadata("sales", "initial", Map.of());
+            service.publish(pack, initial);
+            var emptyMetadata = new PublicationMetadata("sales", initial.settings(), "empty", Map.of(), initial.creationId(), true);
+            try (var caller = Executors.newSingleThreadExecutor()) {
+                var deletion = caller.submit(() -> service.publish(pack, emptyMetadata));
+                var late = new FutureTask<Void>(() -> {
+                    service.publish(pack, metadata("sales", "late", Map.of()));
+                    return null;
+                });
+                try {
+                    assertThat(emptyPrepared.await(10, TimeUnit.SECONDS)).isTrue();
+                    var latePublisher = Thread.ofPlatform().daemon().start(late);
+                    var threads = ManagementFactory.getThreadMXBean();
+                    var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (!late.isDone()) {
+                        var info = threads.getThreadInfo(latePublisher.threadId());
+                        if (info != null && info.getThreadState() == Thread.State.BLOCKED && info.getLockInfo() != null
+                                && info.getLockInfo().getClassName().equals(NamespaceAdmissions.class.getName() + "$Namespace")) {
+                            break;
+                        }
+                        if (System.nanoTime() >= deadline) {
+                            throw new AssertionError("late publication neither activated nor reached the namespace admission lock");
+                        }
+                        Thread.sleep(5);
+                    }
+                } finally {
+                    finishEmpty.countDown();
+                }
+                deletion.get(10, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> late.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                        .hasRootCauseMessage("Application creation is sealed or no longer current");
+            }
+            assertThat(underlying.snapshot("sales").publicationVersion()).contains("empty");
         });
     }
 
@@ -318,7 +451,7 @@ class PublicationGenerationTest {
                 NamespaceVisibility.PUBLIC)) {
             reloader.publish(host);
         }
-        return new PublicationService(reloader, new TenantVertexPolicy());
+        return new PublicationService(reloader, new TenantVertexPolicy(), new NamespaceAdmissions());
     }
 
     private static Map<String, String> values(String key, String region, String path) {
@@ -329,6 +462,7 @@ class PublicationGenerationTest {
     private static PublicationMetadata metadata(String namespace, String version, Map<String, String> values) {
         var metadata = (ObjectNode) JSON.readTree(PublicationControllerTest.metadata(namespace));
         if (version != null) {
+            metadata.put("creationId", InvocationTestEngine.CREATION_ID);
             metadata.put("publicationVersion", version);
             var variables = metadata.putObject("variableValues");
             values.forEach(variables::put);

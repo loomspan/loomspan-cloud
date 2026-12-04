@@ -26,13 +26,16 @@ func (backend *Backend) addPersistentTraceMCPTools(server *mcpadapter.CloudServe
 					}
 					var snapshot retainedSnapshot
 					if sessionID != "" {
-						run, domain := access.selectSession(sessionID)
-						if domain != nil {
-							return mcpadapter.RetainedTraceList{}, domain
+						run, err := access.selectSession(ctx, sessionID)
+						if err != nil {
+							return mcpadapter.RetainedTraceList{}, savedUploadMCPError(state, mcpadapter.ListTracesToolName, err)
 						}
 						snapshot = retainedSnapshot{runs: []retainedRun{run}, loading: access.index.loading()}
 					} else {
-						snapshot = access.index.snapshot(namespace)
+						snapshot, err = access.snapshot(ctx)
+						if err != nil {
+							return mcpadapter.RetainedTraceList{}, savedUploadMCPError(state, mcpadapter.ListTracesToolName, err)
+						}
 					}
 					list := mcpadapter.RetainedTraceList{CreatedAt: access.app.CreatedAt, Loading: snapshot.loading}
 					for _, run := range snapshot.runs {
@@ -48,9 +51,9 @@ func (backend *Backend) addPersistentTraceMCPTools(server *mcpadapter.CloudServe
 					if err != nil {
 						return evidence.Reference{}, "", savedUploadMCPError(state, mcpadapter.GetTraceToolName, err)
 					}
-					run, domain := access.selectTrace(traceID)
-					if domain != nil {
-						return evidence.Reference{}, "", domain
+					run, err := access.selectTrace(ctx, traceID)
+					if err != nil {
+						return evidence.Reference{}, "", savedUploadMCPError(state, mcpadapter.GetTraceToolName, err)
 					}
 					ref, handle, domain := access.resolve(ctx, state, run, explicit)
 					return ref, handle, uploadDomain(domain)
@@ -60,9 +63,9 @@ func (backend *Backend) addPersistentTraceMCPTools(server *mcpadapter.CloudServe
 					if err != nil {
 						return traceanalysis.RawSnapshot{}, evidence.Reference{}, savedUploadMCPError(state, mcpadapter.ReadTraceArtifactToolName, err)
 					}
-					run, domain := access.selectTrace(traceID)
-					if domain != nil {
-						return traceanalysis.RawSnapshot{}, evidence.Reference{}, domain
+					run, err := access.selectTrace(ctx, traceID)
+					if err != nil {
+						return traceanalysis.RawSnapshot{}, evidence.Reference{}, savedUploadMCPError(state, mcpadapter.ReadTraceArtifactToolName, err)
 					}
 					ref := access.reference(run)
 					original, domain := access.index.openOriginal(run)

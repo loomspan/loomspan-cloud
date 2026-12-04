@@ -26,6 +26,8 @@ type drainReply struct {
 	instance, header, rows string
 	status                 int
 	started, release       chan struct{}
+	witness                string
+	activityTail           string
 }
 
 func newDrainPeer(t *testing.T, backend *Backend, reply *atomic.Pointer[drainReply], probes *atomic.Int32,
@@ -56,6 +58,18 @@ func newDrainPeer(t *testing.T, backend *Backend, reply *atomic.Pointer[drainRep
 			if current.status != 0 {
 				w.WriteHeader(current.status)
 				return
+			}
+			if probe := r.Header.Get(applicationclient.DeletionProbeHeader); probe != "" {
+				if current.witness == "" {
+					w.Header().Set(applicationclient.DeletionReadyHeader, probe)
+				} else if current.witness != "absent" {
+					w.Header().Set(applicationclient.DeletionReadyHeader, current.witness)
+				}
+				if current.activityTail == "" {
+					w.Header().Set(applicationclient.DeletionActivityTailHeader, "73")
+				} else if current.activityTail != "absent" {
+					w.Header().Set(applicationclient.DeletionActivityTailHeader, current.activityTail)
+				}
 			}
 			writeInstance(w, backend.proxy.expectedVersion, current.instance, current.rows)
 		case drainConsoleRoot + "/active-executions":
@@ -92,7 +106,7 @@ func drainTarget(t *testing.T, backend *Backend, identity EngineIdentity) Engine
 
 func registerDrain(t *testing.T, ctx context.Context, backend *Backend, target EngineTarget, namespace, version string) *namespaceDrainGate {
 	t.Helper()
-	gate, ok := backend.beginNamespaceDrain(ctx, target, namespace, version)
+	gate, ok := backend.beginNamespaceDrain(ctx, target, namespace, "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6", version)
 	if !ok {
 		t.Fatal("register deletion drain")
 	}
@@ -145,14 +159,22 @@ func TestNamespaceDrainRequiresFreshMatchingSnapshotAfterReconnect(t *testing.T)
 	target := drainTarget(t, backend, EngineIdentity{PodUID: pod.UID, InstanceID: jvmOne})
 	gate := registerDrain(t, t.Context(), backend, target, "sales", version)
 	before := probes.Load()
-	if got := gate.check(t.Context()); got != namespaceDrainPending || probes.Load() != before {
+	if got := gate.check(t.Context()).result; got != namespaceDrainPending || probes.Load() != before {
 		t.Fatalf("unattempted version used a cached truth or started a probe: %v", got)
 	}
-	if !gate.claimEmptyPublication() || gate.claimEmptyPublication() {
+	if !gate.claimEmptyPublication(target) || gate.claimEmptyPublication(target) {
 		t.Fatal("dispatch can be claimed more than once")
 	}
+	unsent := registerDrain(t, t.Context(), backend, target, "sales", "unsent-version")
+	if !unsent.claimEmptyPublication(target) {
+		t.Fatal("could not claim the initial dispatch that will fail before handoff")
+	}
+	unsent.publicationUnsent(target)
+	if unsent.claimEmptyPublication(target) {
+		t.Fatal("retry used the same session after a failed connection")
+	}
 	row(drainRow("sales", version, generation, false))
-	if got := gate.check(t.Context()); got != namespaceDrainPending || gate.generation != generation || probes.Load() != before+1 {
+	if got := gate.check(t.Context()).result; got != namespaceDrainPending || gate.generation != generation || probes.Load() != before+1 {
 		t.Fatalf("first matching false failed to bind with a fresh request: %v, %s", got, gate.generation)
 	}
 	for _, wire := range []string{
@@ -160,17 +182,29 @@ func TestNamespaceDrainRequiresFreshMatchingSnapshotAfterReconnect(t *testing.T)
 		drainRow("sales", version, "other-generation", true),
 	} {
 		row(wire)
-		if got := gate.check(t.Context()); got != namespaceDrainPending || gate.generation != generation {
+		if got := gate.check(t.Context()).result; got != namespaceDrainPending || gate.generation != generation {
 			t.Fatalf("nonmatching compatible snapshot %s cleared or rebound gate: %v", wire, got)
 		}
 	}
+	for _, witness := range []string{"absent", "sales 32a83995-6705-466c-81c8-9512bf0aa796 empty-version"} {
+		reply.Store(&drainReply{instance: jvmOne, header: jvmOne, rows: drainRow("sales", version, generation, true), witness: witness})
+		if got := gate.check(t.Context()).result; got != namespaceDrainPending {
+			t.Fatalf("invalid wrapper witness %q cleared gate: %v", witness, got)
+		}
+	}
+	for _, tail := range []string{"absent", "-1", "073", "18446744073709551616"} {
+		reply.Store(&drainReply{instance: jvmOne, header: jvmOne, rows: drainRow("sales", version, generation, true), activityTail: tail})
+		if got := gate.check(t.Context()); got.result != namespaceDrainPending {
+			t.Fatalf("invalid activity tail %q cleared gate: %v", tail, got)
+		}
+	}
 	unavailable.Store(true)
-	if got := gate.check(t.Context()); got != namespaceDrainPending {
+	if got := gate.check(t.Context()).result; got != namespaceDrainPending {
 		t.Fatalf("unavailable refresh cleared the gate: %v", got)
 	}
 	close(firstStream)
 	eventually(t, "a disconnected producer snapshot", func() bool { return backend.EngineObservations().Current == nil })
-	if got := gate.check(t.Context()); got != namespaceDrainPending {
+	if got := gate.check(t.Context()).result; got != namespaceDrainPending {
 		t.Fatalf("disconnected snapshot cleared the gate: %v", got)
 	}
 	row(drainRow("sales", version, generation, true))
@@ -178,8 +212,12 @@ func TestNamespaceDrainRequiresFreshMatchingSnapshotAfterReconnect(t *testing.T)
 	takeDrainStream(t, streams)
 	current := drainTarget(t, backend, target.Identity)
 	before = probes.Load()
-	if current.session == target.session || gate.check(t.Context()) != namespaceDrainMatched || probes.Load() != before+1 {
+	fresh := gate.check(t.Context())
+	if current.session == target.session || fresh.result != namespaceDrainMatched || fresh.activityTail != 73 || probes.Load() != before+1 {
 		t.Fatal("same writer did not clear the exact bound generation with a fresh reconnect probe")
+	}
+	if gate.claimEmptyPublication(current) || !unsent.claimEmptyPublication(current) || unsent.claimEmptyPublication(current) {
+		t.Fatal("only the unsent exchange should be able to dispatch on a new same-writer session")
 	}
 }
 
@@ -214,7 +252,7 @@ func TestNamespaceDrainMalformedOrWrongAuthenticationCannotClear(t *testing.T) {
 			})
 			target := drainTarget(t, backend, EngineIdentity{PodUID: pod.UID, InstanceID: jvmOne})
 			gate := registerDrain(t, t.Context(), backend, target, "sales", version)
-			if !gate.claimEmptyPublication() {
+			if !gate.claimEmptyPublication(target) {
 				t.Fatal("dispatch claim failed")
 			}
 			if tc.spec.instance == "" {
@@ -224,7 +262,7 @@ func TestNamespaceDrainMalformedOrWrongAuthenticationCannotClear(t *testing.T) {
 				tc.spec.header = jvmOne
 			}
 			reply.Store(&tc.spec)
-			if got := gate.check(t.Context()); got != namespaceDrainPending || gate.generation != "" {
+			if got := gate.check(t.Context()).result; got != namespaceDrainPending || gate.generation != "" {
 				t.Fatalf("untrusted observation cleared or bound the gate: %v, %q", got, gate.generation)
 			}
 		})
@@ -253,13 +291,13 @@ func TestNamespaceDrainRejectsRefreshAcrossWatchGapOrSessionReplacement(t *testi
 			stream := takeDrainStream(t, streams)
 			target := drainTarget(t, backend, EngineIdentity{PodUID: pod.UID, InstanceID: jvmOne})
 			gate := registerDrain(t, t.Context(), backend, target, "sales", version)
-			if !gate.claimEmptyPublication() {
+			if !gate.claimEmptyPublication(target) {
 				t.Fatal("dispatch claim failed")
 			}
 			generation := drainRow("sales", version, "g1", true)
 			reply.Store(&drainReply{instance: jvmOne, header: jvmOne, rows: generation, started: started, release: release})
 			result := make(chan namespaceDrainResult, 1)
-			go func() { result <- gate.check(t.Context()) }()
+			go func() { result <- gate.check(t.Context()).result }()
 			awaitSignal(t, started)
 			reply.Store(&drainReply{instance: jvmOne, header: jvmOne, rows: generation})
 			observer := &backend.proxy.observer
@@ -279,7 +317,7 @@ func TestNamespaceDrainRejectsRefreshAcrossWatchGapOrSessionReplacement(t *testi
 			case <-time.After(5 * time.Second):
 				t.Fatal("old refresh did not stop")
 			}
-			if got := gate.check(t.Context()); got != namespaceDrainMatched {
+			if got := gate.check(t.Context()).result; got != namespaceDrainMatched {
 				t.Fatalf("a subsequent authenticated refresh could not recover: %v", got)
 			}
 		})
@@ -400,7 +438,7 @@ func TestNamespaceDrainKubernetesConfirmedExits(t *testing.T) {
 				drainTarget(t, backend, target.Identity)
 			}
 			before := probes.Load()
-			if got := gate.check(t.Context()); got != namespaceDrainPending || probes.Load() != before {
+			if got := gate.check(t.Context()).result; got != namespaceDrainPending || probes.Load() != before {
 				t.Fatalf("unconfirmed process exit unexpectedly qualified or probed: %v", got)
 			}
 			finishID := predecessorID
@@ -431,7 +469,7 @@ func TestNamespaceDrainKubernetesConfirmedExits(t *testing.T) {
 				listedPod.Store(&relisted)
 				send("ERROR", `{"kind":"Status","code":410}`)
 				waitDrainWatchEvent(t, applied)
-				if gate.check(t.Context()) != namespaceDrainPending || also.check(t.Context()) != namespaceDrainPending {
+				if gate.check(t.Context()).result != namespaceDrainPending || also.check(t.Context()).result != namespaceDrainPending {
 					t.Fatal("removal and a replacement-only relist supplied no positive exit evidence")
 				}
 				return
@@ -441,11 +479,11 @@ func TestNamespaceDrainKubernetesConfirmedExits(t *testing.T) {
 			// These are terminal facts already acquired from the synchronized
 			// watch. Later loss of watch authority cannot revoke them.
 			observer.updatePods(t.Context(), slog.Default(), nil, false)
-			if got := gate.check(t.Context()); got != namespaceDrainWriterExited ||
-				also.check(t.Context()) != namespaceDrainWriterExited || cancelled.check(t.Context()) != namespaceDrainPending {
+			if got := gate.check(t.Context()).result; got != namespaceDrainWriterExited ||
+				also.check(t.Context()).result != namespaceDrainWriterExited || cancelled.check(t.Context()).result != namespaceDrainPending {
 				t.Fatalf("terminal evidence did not match exactly the active original writer gates: %v", got)
 			}
-			if newGate != nil && newGate.check(t.Context()) != namespaceDrainPending {
+			if newGate != nil && newGate.check(t.Context()).result != namespaceDrainPending {
 				t.Fatal("one writer's exit cleared the successor's gate")
 			}
 		})
@@ -499,14 +537,14 @@ func TestNamespaceDrainIgnoresWeakOrUnsynchronizedExitEvidence(t *testing.T) {
 		"missing container": document("writer-pod", engineName, drainTerminated("", marker, wireStamp), "{}"),
 	} {
 		observer.updatePods(t.Context(), slog.New(slog.DiscardHandler), map[string]EnginePod{pod.UID: pod}, true, exits...)
-		if got := gate.check(t.Context()); got != namespaceDrainPending {
+		if got := gate.check(t.Context()).result; got != namespaceDrainPending {
 			t.Fatalf("%s unexpectedly cleared the gate: %v", name, got)
 		}
 	}
 	observer.updatePods(t.Context(), slog.Default(), nil, false, document("writer-pod", engineName, terminal, "{}")...)
 	// A subsequent empty LIST cannot fill the lost watch interval.
 	observer.updatePods(t.Context(), slog.Default(), nil, true)
-	if got := gate.check(t.Context()); got != namespaceDrainPending {
+	if got := gate.check(t.Context()).result; got != namespaceDrainPending {
 		t.Fatalf("an unsynchronized report or empty relist cleared the gate: %v", got)
 	}
 }

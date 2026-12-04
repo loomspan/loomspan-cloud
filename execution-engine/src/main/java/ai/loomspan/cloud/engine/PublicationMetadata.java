@@ -9,10 +9,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 record PublicationMetadata(String namespace, RuntimeSettings settings, String publicationVersion,
-                           Map<String, String> variableValues) {
+                           Map<String, String> variableValues, UUID creationId, boolean deletion) {
     private static final Pattern NAMESPACE = Pattern.compile("[a-z][a-z0-9]*(?:-[a-z0-9]+)*");
     private static final Pattern NUMBER_WITHOUT_UNIT = Pattern.compile("[+-]?\\d+");
     private static final Pattern SIZE_WITH_UNIT = Pattern.compile("[+-]?\\d+[A-Za-z]+");
@@ -45,13 +46,24 @@ record PublicationMetadata(String namespace, RuntimeSettings settings, String pu
         }
         var effective = new RuntimeSettings(timeout, depth, maxSize, Collections.unmodifiableMap(quotas), persistence);
         if (!publishing) {
-            return new PublicationMetadata(namespace, effective, null, Map.of());
+            return new PublicationMetadata(namespace, effective, null, Map.of(), null, false);
         }
         String version = root.text("publicationVersion");
         var supplied = root.object("variableValues");
         var variables = new LinkedHashMap<String, String>();
         supplied.node().properties().forEach(entry -> variables.put(entry.getKey(), supplied.text(entry.getKey())));
-        return new PublicationMetadata(namespace, effective, version, Collections.unmodifiableMap(variables));
+        UUID creation;
+        try {
+            creation = NamespaceAdmissions.canonicalId(root.text("creationId"));
+        } catch (IllegalArgumentException ex) {
+            throw invalid("creationId", "must be a canonical UUID");
+        }
+        var deletion = document.get("deletion");
+        if (deletion != null && !deletion.isBoolean()) {
+            throw invalid("deletion", "must be a boolean");
+        }
+        return new PublicationMetadata(namespace, effective, version, Collections.unmodifiableMap(variables),
+                creation, deletion != null && deletion.booleanValue());
     }
 
     private static void requireTimeout(String value, String path) {

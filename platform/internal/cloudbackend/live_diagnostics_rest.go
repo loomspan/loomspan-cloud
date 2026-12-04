@@ -139,7 +139,8 @@ func (backend *Backend) streamDiagnosticActivity(w http.ResponseWriter, r *http.
 	}
 	ctx := r.Context()
 	namespace := r.PathValue("applicationId")
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		writeDiagnosticsREST(w, state, nil, err)
 		return
 	}
@@ -174,6 +175,10 @@ func (backend *Backend) streamDiagnosticActivity(w http.ResponseWriter, r *http.
 	connection, continuity, activities, lifecycle, overflow, ack, unsubscribe := window.SubscribeSnapshotAfter(body.AfterCursor)
 	diagnostics.mu.Unlock()
 	defer unsubscribe()
+	if err := state.Applications.requireSameCreation(ctx, app); err != nil {
+		writeDiagnosticsREST(w, state, nil, err)
+		return
+	}
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

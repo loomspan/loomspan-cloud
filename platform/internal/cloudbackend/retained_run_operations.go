@@ -39,8 +39,9 @@ type retainedRunList struct {
 }
 
 type retainedAccess struct {
-	app   Application
-	index *retainedRuns
+	app        Application
+	index      *retainedRuns
+	operations *ApplicationOperations
 }
 
 func (backend *Backend) authorizeRetained(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string) (retainedAccess, error) {
@@ -55,32 +56,39 @@ func (backend *Backend) authorizeRetained(ctx context.Context, state *RuntimeSta
 	if index == nil {
 		return retainedAccess{}, retainedLookupError(retainedLoading)
 	}
-	return retainedAccess{app, index}, nil
+	return retainedAccess{app, index, state.Applications}, nil
 }
 
-func (access retainedAccess) list() retainedRunList {
-	snapshot := access.index.snapshot(access.app.Namespace)
+func (access retainedAccess) snapshot(ctx context.Context) (retainedSnapshot, error) {
+	return scopedApplicationRead(ctx, access.operations, access.app, access.index.snapshot(access.app.Namespace), nil)
+}
+
+func (access retainedAccess) list(ctx context.Context) (retainedRunList, error) {
+	snapshot, err := access.snapshot(ctx)
+	if err != nil {
+		return retainedRunList{}, err
+	}
 	items := make([]retainedRunView, 0, len(snapshot.runs))
 	for _, run := range snapshot.runs {
 		items = append(items, run.view())
 	}
-	return retainedRunList{items, snapshot.loading}
+	return retainedRunList{items, snapshot.loading}, nil
 }
 
-func (access retainedAccess) selectSession(id string) (retainedRun, *consolecore.Error) {
+func (access retainedAccess) selectSession(ctx context.Context, id string) (retainedRun, error) {
 	if !retainedUUID.MatchString(id) {
 		return retainedRun{}, consolecore.NewError(consolecore.CodeInvalidArgument, "Supply a canonical root session ID.", "", consolecore.Details{}, nil)
 	}
 	run, status := access.index.lookup(access.app.Namespace, id)
-	return run, retainedLookupError(status)
+	return scopedApplicationRead(ctx, access.operations, access.app, run, uploadDomain(retainedLookupError(status)))
 }
 
-func (access retainedAccess) selectTrace(id string) (retainedRun, *consolecore.Error) {
+func (access retainedAccess) selectTrace(ctx context.Context, id string) (retainedRun, error) {
 	if !retainedUUID.MatchString(id) {
 		return retainedRun{}, consolecore.NewError(consolecore.CodeInvalidArgument, "Supply a canonical retained trace ID.", "", consolecore.Details{}, nil)
 	}
 	run, status := access.index.lookupTrace(access.app.Namespace, id)
-	return run, retainedLookupError(status)
+	return scopedApplicationRead(ctx, access.operations, access.app, run, uploadDomain(retainedLookupError(status)))
 }
 
 func retainedLookupError(status retainedLookupStatus) *consolecore.Error {

@@ -20,11 +20,19 @@ The Console proxy learns each engine pod's Kubernetes namespace, name, UID, and 
 
 On disconnect, the Console proxy marks the observation disconnected. On reconnection, the placement controller uses a fresh snapshot to confirm the intended namespace and publication version. A new `instanceId` for the same pod UID identifies a JVM restart. A new pod UID identifies a replacement pod even if the name or address is reused. The Console proxy associates each new snapshot with the discovered pod it queried.
 
+For Publish and Invoke, Go supplies the selected JVM's canonical UUID in `X-Loomspan-Expected-Instance-Id`. Java checks it against the same Framework activation runtime used by the Kubernetes termination marker before adapting a pack or admitting an invocation. A missing or malformed ID is rejected with HTTP 400. A request reaching a different JVM is rejected before application work, with `X-Loomspan-Instance-Mismatch: true`. Publish uses HTTP 409 for this response and Invoke uses HTTP 503. Validate is non-mutating and does not require this header.
+
 ### Namespace drain observation
 
 Extend the existing Framework Console instance snapshot with a boolean `priorGenerationsDrained` on each active namespace entry. Its scope is the namespace and current generation identified in that same entry, on the JVM identified by the snapshot. Framework reports true only when all work admitted under **every earlier generation** of that namespace has finished or been released and can no longer write, including final trace writes. This covers pending admissions that have yet to register an active execution, running calls and their child work, and finalization. Activity in another application's namespace is independent.
 
 Framework must account for admissions and cutover consistently: once the snapshot reports true for a generation, an earlier admission cannot subsequently begin or resume writing for that namespace. The [Go deletion workflow](go-backend-roadmap.md#application-permissions) consumes this signal for the empty-pack publication.
+
+Go records a possible writer for the application's `creationId` before dispatching any ordinary Publish, Restart, or Restore. It collects proof for each original Pod UID and JVM UUID. A Kubernetes termination observation must identify the same Pod UID and JVM marker, with the terminated engine container ID and finish time from the synchronized Pod LIST/WATCH. Console disconnects and discovery of a successor leave the old writer unresolved.
+
+The deletion worker sends one internal Publish with an opaque attempt version, `deletion: true`, and a zero-skill pack with no variables. Activation seals that creation against subsequent ordinary activations or new invocation admission. A fresh authenticated instance probe requests the seal witness in `X-Loomspan-Deletion-Probe` with the namespace, creation UUID and empty version separated by single spaces. The wrapper echoes the exact value once in `X-Loomspan-Deletion-Ready` after the identified creation is sealed and all its pre-seal Invoke requests have left wrapper ingress. Go requires that header and Framework's matching namespace, version, generation and `priorGenerationsDrained: true` in the same response from the eligible original JVM. A successful Publish response alone supplies no deletion proof. Scoped probing preserves the ordinary instance response schema and Console compatibility version.
+
+Once wrapper ingress is idle and Framework reports the exact empty publication drained, the wrapper includes the JVM's replay cursor as a canonical unsigned decimal in `X-Loomspan-Deletion-Activity-Tail` on the same authenticated probe. Go requires this cursor with the matching proof. The wrapper reads the replay buffer directly, so availability of active-execution listing does not gate deletion. Before releasing the slug, Go clears that creation's recent activity and suppresses delayed activity through the captured cursor for that namespace and JVM. Established subscribers retain their cursor sequence and follow their scheduled permission checks.
 
 ## Internal API requests
 
@@ -33,8 +41,8 @@ Go sends three synchronous HTTPS requests over the authenticated mTLS connection
 | Endpoint | Request body |
 | --- | --- |
 | `POST /internal/v1/validate` | Multipart pack and JSON metadata containing `namespace` and `runtimeSettings`. Staged validation does not require variable values. |
-| `POST /internal/v1/publish` | Multipart pack and JSON metadata containing `namespace`, `runtimeSettings`, `publicationVersion`, and `variableValues`. For publication, Java requires a non-null `variableValues` map with exactly one nonblank value per distinct referenced name, including an empty map for a reference-free pack. |
-| `POST /internal/v1/invoke` | A JSON or multipart [invoke request](#invoke-requests) with `namespace`, `skill`, `input`, and the [caller object](#invocation-identity-and-roles). Go sends `executionView: "always"` when the administrator enables execution views and omits the field otherwise. |
+| `POST /internal/v1/publish` | Multipart pack and JSON metadata containing `namespace`, `creationId`, `runtimeSettings`, `publicationVersion`, and `variableValues`. Java requires a non-null `variableValues` map with exactly one nonblank value per distinct referenced name, including an empty map for a reference-free pack. Only internal deletion supplies `deletion: true`. |
+| `POST /internal/v1/invoke` | A JSON or multipart [invoke request](#invoke-requests) with `namespace`, `creationId`, `skill`, `input`, and the [caller object](#invocation-identity-and-roles). Go sends `executionView: "always"` when the administrator enables execution views and omits the field otherwise. |
 
 Validate and publish use `multipart/form-data` with two named parts. The [Java ZIP adapter](java-execution-engine-roadmap.md#cloud-zip-adapter) receives the `pack` part, which contains the original ZIP bytes as `application/zip`. The `metadata` part contains the JSON object as `application/json`. Restore and Restart call Publish directly with the saved ZIP and publication version, the application's current variable values, and its current effective runtime settings.
 
@@ -71,7 +79,7 @@ JSON and multipart invocations both follow the [V1 invocation cutover rule](java
 
 Go enforces the [caller-facing byte and file-count limits](go-backend-roadmap.md#invocation-response-visibility) before sending the internal invoke request. The Java wrapper relies on that check.
 
-Go sends the authorized application’s `namespace` and forwards the caller-supplied local skill name in the `skill` field. Java passes the two components separately to `SkillTemplate.invoke`. Framework resolves the skill when it accepts the invocation. The required `input` object holds the skill’s named arguments. Use `{}` when there are no ordinary input fields.
+Go sends the authorized application’s `namespace` and its canonical `creationId` UUID and forwards the caller-supplied local skill name in the `skill` field. The wrapper admits only the current unsealed creation. Java passes the namespace and skill separately to `SkillTemplate.invoke`, and Framework resolves the skill when it accepts the invocation. The required `input` object holds the skill’s named arguments. Use `{}` when there are no ordinary input fields.
 
 For `application/json`, the request object is the entire body. For `multipart/form-data`, send that object in one required `application/json` part named `request`, with zero or more binary file parts. A multipart request containing only `request` behaves like a JSON request. When uploading files, include a `files` array in the request object. Each entry names the multipart `part` and gives its destination `path` as a JSON Pointer relative to `input`.
 
@@ -80,6 +88,7 @@ For example, the following `request` part accompanies two binary parts named `in
 ```json
 {
   "namespace": "u42-claims",
+  "creationId": "5cfdc1d1-e4f9-4d36-97b6-23ef947c50bf",
   "skill": "review-invoices",
   "caller": { "issuer": "partner-portal", "subject": "user-123", "roles": ["reviewer"] },
   "input": { "question": "Do these invoices match the claim?" },

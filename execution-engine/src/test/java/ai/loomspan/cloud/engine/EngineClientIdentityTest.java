@@ -108,6 +108,49 @@ class EngineClientIdentityTest {
         base = URI.create("https://localhost:" + port);
     }
 
+    @Test
+    void mutatingRequestsRequireTheObservedJvmAndWitnessRequiresBothCredentials() throws Exception {
+        String creation = java.util.UUID.randomUUID().toString();
+        String selector = "deleting-fixture " + creation + " empty-version";
+        var admissions = context.getBean(NamespaceAdmissions.class);
+        admissions.activate(new PublicationMetadata("deleting-fixture", null, "empty-version", java.util.Map.of(),
+                java.util.UUID.fromString(creation), true), () -> {});
+        try (var good = client(authorized); var wrong = client(wrongIdentity); var local = client(readiness)) {
+            for (String path : List.of(PublicationController.PUBLISH_PATH, InvocationController.PATH)) {
+                var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(5))
+                        .POST(HttpRequest.BodyPublishers.noBody());
+                assertThat(good.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(400);
+                request.setHeader(EngineClientIdentityConfiguration.EXPECTED_INSTANCE, "invalid");
+                assertThat(good.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(400);
+                request.setHeader(EngineClientIdentityConfiguration.EXPECTED_INSTANCE, java.util.UUID.randomUUID().toString());
+                var mismatch = good.send(request.build(), HttpResponse.BodyHandlers.ofString());
+                boolean invoking = path.equals(InvocationController.PATH);
+                assertThat(mismatch.statusCode()).isEqualTo(invoking ? 503 : 409);
+                assertThat(mismatch.headers().firstValue(EngineClientIdentityConfiguration.INSTANCE_MISMATCH)).contains("true");
+                String message = "The execution engine instance changed before dispatch";
+                if (invoking) {
+                    assertThat(mismatch.headers().firstValue("Content-Type")).contains("application/json");
+                    assertThat(JSON.readTree(mismatch.body()).path("message").stringValue()).isEqualTo(message);
+                } else {
+                    assertThat(mismatch.body()).isEqualTo(message);
+                }
+            }
+            var probe = HttpRequest.newBuilder(base.resolve(INSTANCE)).timeout(Duration.ofSeconds(5))
+                    .header(EngineClientIdentityConfiguration.DELETION_PROBE, selector);
+            var unauthenticated = good.send(probe.build(), HttpResponse.BodyHandlers.discarding());
+            assertThat(unauthenticated.statusCode()).isEqualTo(401);
+            assertThat(unauthenticated.headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY)).isEmpty();
+            probe.header(KEY_HEADER, KEY);
+            var authenticated = good.send(probe.build(), HttpResponse.BodyHandlers.discarding());
+            assertThat(authenticated.statusCode()).isEqualTo(200);
+            assertThat(authenticated.headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY)).contains(selector);
+            for (var client : List.of(wrong, local)) {
+                assertThat(client.send(probe.build(), HttpResponse.BodyHandlers.discarding())
+                        .headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY)).isEmpty();
+            }
+        }
+    }
+
     @AfterAll
     void stop() {
         if (context != null) {
@@ -363,7 +406,7 @@ class EngineClientIdentityTest {
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
-    @Import({EngineClientIdentityConfiguration.class, InternalProbe.class})
+    @Import({EngineClientIdentityConfiguration.class, NamespaceAdmissions.class, InternalProbe.class})
     static class WebApp {
         @Bean
         ServletRegistrationBean<HttpServlet> relays() {

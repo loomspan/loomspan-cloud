@@ -172,6 +172,10 @@ func (runs *retainedRuns) loading() bool {
 func (runs *retainedRuns) update(hint retainedHint, run retainedRun) {
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
+	runs.updateLocked(hint, run)
+}
+
+func (runs *retainedRuns) updateLocked(hint retainedHint, run retainedRun) {
 	sessions := runs.namespaces[hint.namespace]
 	candidates := sessions[hint.sessionID]
 	traces := runs.traceSessions[hint.namespace]
@@ -299,9 +303,11 @@ func (runs *retainedRuns) scan(ctx context.Context) {
 			return
 		}
 		if _, seen := pass.namespaces[namespace]; !seen {
+			runs.mu.Lock()
 			if missingRetainedPath(root, "", namespace) && runs.requireRoot(root) == nil {
-				runs.dropNamespace(namespace)
+				runs.dropNamespaceLocked(namespace)
 			}
+			runs.mu.Unlock()
 		}
 	}
 	runs.mu.Lock()
@@ -357,6 +363,10 @@ func (runs *retainedRuns) indexedNamespaces() []string {
 func (runs *retainedRuns) dropNamespace(namespace string) {
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
+	runs.dropNamespaceLocked(namespace)
+}
+
+func (runs *retainedRuns) dropNamespaceLocked(namespace string) {
 	delete(runs.namespaces, namespace)
 	delete(runs.traceSessions, namespace)
 }
@@ -414,9 +424,12 @@ func (runs *retainedRuns) scanNamespace(ctx context.Context, root *os.Root, name
 		}
 		_, listed := seen[hint]
 		_, refreshed := pass.hints[hint]
-		if !listed && !refreshed && missingRetainedPath(app, namespace, hint.filename()) &&
-			runs.requireNamespace(root, namespace, info) == nil {
-			runs.update(hint, retainedRun{})
+		if !listed && !refreshed {
+			runs.mu.Lock()
+			if missingRetainedPath(app, namespace, hint.filename()) && runs.requireNamespace(root, namespace, info) == nil {
+				runs.updateLocked(hint, retainedRun{})
+			}
+			runs.mu.Unlock()
 		}
 	}
 }
@@ -447,8 +460,12 @@ func (runs *retainedRuns) refresh(ctx context.Context, hint retainedHint) {
 	defer root.Close()
 	app, info, err := openRetainedNamespace(root, hint.namespace)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && runs.requireRoot(root) == nil {
-			runs.update(hint, retainedRun{})
+		if errors.Is(err, os.ErrNotExist) {
+			runs.mu.Lock()
+			if missingRetainedPath(root, "", hint.namespace) && runs.requireRoot(root) == nil {
+				runs.updateLocked(hint, retainedRun{})
+			}
+			runs.mu.Unlock()
 		} else {
 			runs.logIO(ctx, hint.namespace, hint.filename(), err)
 		}
@@ -518,7 +535,12 @@ func (runs *retainedRuns) inspect(ctx context.Context, root, app *os.Root, direc
 	filename := hint.filename()
 	run, malformed, err := runs.readCandidate(ctx, app, directory, hint)
 	if err == nil {
+		runs.mu.Lock()
 		err = runs.requireNamespace(root, hint.namespace, directory)
+		if err == nil && ctx.Err() == nil {
+			runs.updateLocked(hint, run)
+		}
+		runs.mu.Unlock()
 	}
 	if err != nil {
 		runs.logIO(ctx, hint.namespace, filename, err)
@@ -530,7 +552,6 @@ func (runs *retainedRuns) inspect(ctx context.Context, root, app *os.Root, direc
 	if malformed != "" {
 		runs.logger.Warn("Skipped malformed retained trace", "namespace", hint.namespace, "filename", filename, "reason", malformed)
 	}
-	runs.update(hint, run)
 }
 
 func (runs *retainedRuns) readCandidate(ctx context.Context, app *os.Root, directory os.FileInfo, hint retainedHint) (retainedRun, string, error) {

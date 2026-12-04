@@ -44,7 +44,9 @@ func (pod EnginePod) samePeer(other EnginePod) bool {
 }
 
 type engineExit struct {
-	identity EngineIdentity
+	identity    EngineIdentity
+	containerID string
+	finishedAt  time.Time
 }
 
 type podUpdate func(pods map[string]EnginePod, synchronized bool, exits ...engineExit)
@@ -264,7 +266,8 @@ func (document podDocument) engineExits() []engineExit {
 			finishedAt, err := time.Parse(time.RFC3339Nano, terminated.FinishedAt)
 			if err == nil && !finishedAt.IsZero() && len(marker) == 2 {
 				exits = append(exits, engineExit{
-					identity: EngineIdentity{PodUID: document.Metadata.UID, InstanceID: marker[1]},
+					identity:    EngineIdentity{PodUID: document.Metadata.UID, InstanceID: marker[1]},
+					containerID: terminated.ContainerID, finishedAt: finishedAt,
 				})
 			}
 		}

@@ -279,9 +279,12 @@ class InvocationControllerTest {
         var mapper = spy(tools.jackson.databind.json.JsonMapper.builder().build());
         when(mapper.valueToTree(view)).thenThrow(new IllegalArgumentException("view serialization fixture"));
         var security = new StaticListableBeanFactory().getBeanProvider(SecurityContextHolderStrategy.class);
+        var admissions = new NamespaceAdmissions();
+        admissions.activate(new PublicationMetadata("exact", null, "fixture", Map.of(),
+                java.util.UUID.fromString(InvocationTestEngine.CREATION_ID), false), () -> {});
         var successTemplate = new RecordingTemplate(() -> {}, view, null);
         var success = new InvocationController(new InvocationService(successTemplate, security), mapper,
-                mock(SkillReloader.class)).invokeJson(viewRequest());
+                mock(SkillReloader.class), admissions).invokeJson(viewRequest());
         assertThat(success.getStatusCode().value()).isEqualTo(200);
         assertThat(success.getBody()).containsEntry("result", "{\"inner\":true}")
                 .containsEntry("sessionId", "fixture-session").containsEntry("executionView", null);
@@ -290,7 +293,7 @@ class InvocationControllerTest {
         var failureTemplate = new RecordingTemplate(() -> {}, view,
                 new SkillException("fixture failure", null, null, "failure-session"));
         var failure = new InvocationController(new InvocationService(failureTemplate, security), mapper,
-                mock(SkillReloader.class)).invokeJson(viewRequest());
+                mock(SkillReloader.class), admissions).invokeJson(viewRequest());
         assertThat(failure.getStatusCode().value()).isEqualTo(500);
         assertThat(failure.getBody()).containsEntry("message", "fixture failure")
                 .containsEntry("sessionId", "failure-session").containsEntry("executionView", null);

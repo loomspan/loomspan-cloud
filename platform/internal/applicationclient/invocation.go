@@ -21,12 +21,14 @@ type InvokeCaller struct {
 }
 
 type InvokeRequest struct {
-	Namespace     string          `json:"namespace"`
-	Skill         string          `json:"skill"`
-	Caller        InvokeCaller    `json:"caller"`
-	Input         json.RawMessage `json:"input"`
-	ExecutionView string          `json:"executionView,omitempty"`
-	Files         []InvokeFile    `json:"-"`
+	CreationID         string          `json:"creationId"`
+	ExpectedInstanceID string          `json:"-"`
+	Namespace          string          `json:"namespace"`
+	Skill              string          `json:"skill"`
+	Caller             InvokeCaller    `json:"caller"`
+	Input              json.RawMessage `json:"input"`
+	ExecutionView      string          `json:"executionView,omitempty"`
+	Files              []InvokeFile    `json:"-"`
 }
 
 type InvokeDisposition uint8
@@ -73,6 +75,7 @@ func (client *Client) Invoke(ctx context.Context, invocation InvokeRequest, budg
 	request.GetBody = nil
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set(ExpectedInstanceIDHeader, invocation.ExpectedInstanceID)
 	transport := singleUseEngineTransport(client.transport)
 	defer transport.CloseIdleConnections()
 	httpClient := &http.Client{Transport: transport, CheckRedirect: client.http.CheckRedirect}

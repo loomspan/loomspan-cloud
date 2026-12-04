@@ -94,7 +94,7 @@ type publicationStore interface {
 	acceptRestart(context.Context, context.Context, Application, string) (publicationIntent, error)
 	readPack(publicationIntent) ([]byte, error)
 	readReceipt(context.Context, string, string) (publicationReceipt, error)
-	recordDispatch(context.Context, publicationIntent) error
+	recordDispatch(context.Context, publicationIntent, EngineIdentity) error
 	record(context.Context, publicationIntent, publicationOutcome) (publicationReceipt, error)
 }
 
@@ -412,8 +412,16 @@ func scanPublicationReceipt(row *sql.Row) (publicationReceipt, error) {
 	return receipt, nil
 }
 
-func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent) error {
-	result, err := store.db.ExecContext(ctx, `UPDATE cloud_publication_requests
+func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent publicationIntent, writer EngineIdentity) error {
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := lockPublicationApplication(ctx, tx, intent); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE cloud_publication_requests
 		SET dispatch_possible = true
 		WHERE namespace = $1 AND request_id = $2 AND status = 'pending' AND NOT dispatch_possible`,
 		intent.key.namespace, intent.receipt.RequestID)
@@ -427,7 +435,10 @@ func (store postgresPublicationStore) recordDispatch(ctx context.Context, intent
 	if count != 1 {
 		return errors.New("publication receipt has no pending dispatch to record")
 	}
-	return nil
+	if err := recordApplicationWriter(ctx, tx, intent.historyID, writer); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (store postgresPublicationStore) record(ctx context.Context, intent publicationIntent, outcome publicationOutcome) (publicationReceipt, error) {

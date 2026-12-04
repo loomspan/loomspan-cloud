@@ -185,7 +185,7 @@ class PublicationControllerTest {
     @Test
     void checksPublicationMetadataAndAcknowledgesOnlyAfterPublish() throws Exception {
         var metadata = requestMetadata("publish");
-        for (String absent : List.of("publicationVersion", "variableValues")) {
+        for (String absent : List.of("publicationVersion", "variableValues", "creationId")) {
             var changed = metadata.deepCopy();
             changed.remove(absent);
             assertFailure(request("publish", changed.toString()), 400, absent);
@@ -274,6 +274,7 @@ class PublicationControllerTest {
         var metadata = (ObjectNode) JSON.readTree(metadata("milestone"));
         if (operation.equals("publish")) {
             metadata.put("publicationVersion", "release / @ 1");
+            metadata.put("creationId", InvocationTestEngine.CREATION_ID);
             metadata.putObject("variableValues");
         }
         return metadata;
@@ -368,7 +369,7 @@ class PublicationControllerTest {
             "ai.loomspan.autoconfigure.LoomspanAiAutoConfiguration",
             "ai.loomspan.autoconfigure.LoomspanObservabilityWebAutoConfiguration"
     })
-    @Import({PublicationController.class, PublicationService.class, TenantVertexPolicy.class,
+    @Import({PublicationController.class, PublicationService.class, TenantVertexPolicy.class, NamespaceAdmissions.class,
             PublicationZipAdapter.class, PublicationExceptionResolver.class})
     static class WebApp {
         @Bean

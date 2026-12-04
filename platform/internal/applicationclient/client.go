@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -190,7 +191,26 @@ func (client *Client) Get(parent context.Context, endpoint string, maxBytes int6
 	return body, instanceID, nil
 }
 
-func (client *Client) Probe(parent context.Context, credential Credential) (instanceResult Instance, result error) {
+func (client *Client) Probe(parent context.Context, credential Credential) (Instance, error) {
+	return client.probe(parent, credential, "", nil)
+}
+
+const DeletionProbeHeader = "X-Loomspan-Deletion-Probe"
+const DeletionReadyHeader = "X-Loomspan-Deletion-Ready"
+const DeletionActivityTailHeader = "X-Loomspan-Deletion-Activity-Tail"
+
+type DeletionWitness struct {
+	IngressIdle  bool
+	ActivityTail *uint64
+}
+
+func (client *Client) ProbeDeletion(parent context.Context, credential Credential, namespace, creationID, version string) (Instance, DeletionWitness, error) {
+	var witness DeletionWitness
+	instance, err := client.probe(parent, credential, namespace+" "+creationID+" "+version, &witness)
+	return instance, witness, err
+}
+
+func (client *Client) probe(parent context.Context, credential Credential, selector string, witness *DeletionWitness) (instanceResult Instance, result error) {
 	defer func() {
 		if result != nil {
 			result = annotateFailure(result, diagnostics.Facts{Endpoint: "instance", Expected: parent.Err() != nil})
@@ -208,6 +228,9 @@ func (client *Client) Probe(parent context.Context, credential Credential) (inst
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-store")
+	if witness != nil {
+		request.Header.Set(DeletionProbeHeader, selector)
+	}
 	if err := credential.Apply(request); err != nil {
 		return Instance{}, newFailure(FailureAuthentication, "", nil)
 	}
@@ -235,7 +258,18 @@ func (client *Client) Probe(parent context.Context, credential Credential) (inst
 	if response.StatusCode != http.StatusOK {
 		return Instance{}, annotateFailure(mapProblem(response.StatusCode, response.Header.Get("Content-Type"), body), diagnostics.Facts{Status: response.StatusCode})
 	}
-	return client.decodeInstance(response.Header.Values(InstanceIDHeader), body)
+	instance, err := client.decodeInstance(response.Header.Values(InstanceIDHeader), body)
+	if err == nil && witness != nil {
+		values := response.Header.Values(DeletionReadyHeader)
+		witness.IngressIdle = len(values) == 1 && values[0] == selector
+		tails := response.Header.Values(DeletionActivityTailHeader)
+		if witness.IngressIdle && len(tails) == 1 {
+			if tail, err := strconv.ParseUint(tails[0], 10, 64); err == nil && strconv.FormatUint(tail, 10) == tails[0] {
+				witness.ActivityTail = &tail
+			}
+		}
+	}
+	return instance, err
 }
 
 func (client *Client) decodeInstance(headers []string, body []byte) (Instance, error) {

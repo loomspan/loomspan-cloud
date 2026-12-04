@@ -188,6 +188,42 @@ class InvocationMultipartControllerTest {
         engine.publish("files", "loomspan: {}", Map.of("loomspan/skills/inspect-files.yaml", FILE_SCHEMA), "60s");
     }
 
+    @Test
+    void deletionWitnessWaitsForHttpIngressBeforeFrameworkRegistration(@TempDir Path directory) throws Exception {
+        try (var engine = new InvocationTestEngine(EngineClientIdentityTest.authorizedFixture(directory), AdmissionProbe.class)) {
+            publishFiles(engine);
+            var gate = engine.context.getBean(AdmissionGate.class);
+            var parts = new FixturePart[]{FixturePart.request(withFiles("{}", mappings("/documents/0/attachment"))),
+                    FixturePart.binary("file", "attachment.bin", new byte[]{1, 2, 3})};
+            var response = engine.client.sendAsync(multipart(engine, parts), HttpResponse.BodyHandlers.ofString());
+            try {
+                assertThat(gate.prepared.await(10, TimeUnit.SECONDS)).isTrue();
+                engine.publishDeletion("empty");
+                var waiting = engine.deletionProbe("empty");
+                assertThat(waiting.statusCode()).isEqualTo(200);
+                assertThat(JSON.readTree(waiting.body()).path("namespaces")).anySatisfy(row -> {
+                    assertThat(row.path("namespace").stringValue()).isEqualTo(InvocationTestEngine.NAMESPACE);
+                    assertThat(row.path("publicationVersion").stringValue()).isEqualTo("empty");
+                    assertThat(row.path("priorGenerationsDrained").booleanValue()).isTrue();
+                });
+                assertThat(waiting.headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY)).isEmpty();
+                assertThat(waiting.headers().firstValue(EngineClientIdentityConfiguration.DELETION_ACTIVITY_TAIL)).isEmpty();
+                assertThat(send(engine, parts).statusCode()).isEqualTo(503);
+            } finally {
+                gate.released.countDown();
+            }
+            assertThat(response.get(10, TimeUnit.SECONDS).statusCode()).isBetween(400, 599);
+            var ready = engine.deletionProbe("empty");
+            assertThat(ready.statusCode()).isEqualTo(200);
+            assertThat(ready.headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY))
+                    .contains(InvocationTestEngine.NAMESPACE + " " + InvocationTestEngine.CREATION_ID + " empty");
+            assertThat(ready.headers().firstValue(EngineClientIdentityConfiguration.DELETION_ACTIVITY_TAIL)).contains("0");
+            assertThat(engine.deletionProbe("other").headers().firstValue(EngineClientIdentityConfiguration.DELETION_READY)).isEmpty();
+            assertThat(gate.calls).hasValue(1);
+            assertThat(executions(engine)).isZero();
+        }
+    }
+
     private static int executions(InvocationTestEngine engine) {
         return engine.context.getBean(MilestoneExecutor.class).invocations();
     }

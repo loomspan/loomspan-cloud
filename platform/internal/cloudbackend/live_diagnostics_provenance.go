@@ -155,7 +155,7 @@ func (dispatch *diagnosticDispatcher) run(ctx context.Context) {
 						}
 					}
 					evidence[key] = namespace
-					observer.diagnostics.publish(namespace, item)
+					observer.diagnostics.publishFrom(namespace, item, target.Identity)
 				}
 				if retainedNamespace != "" {
 					observer.retainedCompletion(retainedHint{retainedNamespace, item.SessionID, item.TraceID})
@@ -169,10 +169,57 @@ func (dispatch *diagnosticDispatcher) run(ctx context.Context) {
 	}
 }
 
-func (state *diagnosticState) publish(namespace string, item live.Activity) {
+func (state *diagnosticState) publishFrom(namespace string, item live.Activity, writer EngineIdentity) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if cutoff, found := state.cutoffs[namespace][writer]; found {
+		cursor, _ := strconv.ParseUint(item.Cursor, 10, 64)
+		if cursor <= cutoff {
+			return
+		}
+		// The dispatcher handles this JVM's events in upstream cursor order.
+		delete(state.cutoffs[namespace], writer)
+		if len(state.cutoffs[namespace]) == 0 {
+			delete(state.cutoffs, namespace)
+		}
+	}
 	if window := state.windowLocked(namespace, time.Now()); window != nil {
 		window.Publish(item)
+	}
+}
+
+func (state *diagnosticState) clearDeletedCreation(app Application, cutoffs map[EngineIdentity]uint64) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if entry, ok := state.windows[app.Namespace]; ok {
+		entry.window.ClearReplay()
+	}
+	for token, page := range state.pages {
+		if page.snapshot.app.historyID == app.historyID {
+			delete(state.pages, token)
+		}
+	}
+	if len(cutoffs) != 0 {
+		if state.cutoffs == nil {
+			state.cutoffs = make(map[string]map[EngineIdentity]uint64)
+		}
+		if state.cutoffs[app.Namespace] == nil {
+			state.cutoffs[app.Namespace] = cutoffs
+		} else {
+			for writer, cursor := range cutoffs {
+				state.cutoffs[app.Namespace][writer] = max(state.cutoffs[app.Namespace][writer], cursor)
+			}
+		}
+	}
+}
+
+func (state *diagnosticState) forgetExitedWriter(writer EngineIdentity) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for namespace, cutoffs := range state.cutoffs {
+		delete(cutoffs, writer)
+		if len(cutoffs) == 0 {
+			delete(state.cutoffs, namespace)
+		}
 	}
 }

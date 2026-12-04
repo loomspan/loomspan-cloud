@@ -21,6 +21,8 @@ func TestInvokeWire(t *testing.T) {
 	const dns = "execution-engine.loomspan-engine.svc"
 	const managementURI = "spiffe://loomspan-cloud/management/backend"
 	const path = "/internal/v1/invoke"
+	const creation = "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6"
+	const instance = "781d96ac-f876-4982-bf84-a073b10886fb"
 	const input = `{"number":9007199254740993,"object":{"decimal":1.200e-15}}`
 	const caller = `{"issuer":"loomspan-cloud","subject":"owner@example.com","roles":[]}`
 	type reply struct {
@@ -44,12 +46,13 @@ func TestInvokeWire(t *testing.T) {
 			len(r.TLS.PeerCertificates) == 0 || len(r.TLS.PeerCertificates[0].URIs) != 1 ||
 			r.TLS.PeerCertificates[0].URIs[0].String() != managementURI ||
 			r.Header.Get(APIKeyHeader) != "" || r.Header.Get("Authorization") != "" ||
+			r.Header.Get(ExpectedInstanceIDHeader) != instance ||
 			r.Header.Get("Content-Type") != "application/json" {
 			t.Error("Invoke did not use the HTTP/1.1 mTLS management boundary")
 		}
 		var body map[string]json.RawMessage
 		err := json.NewDecoder(r.Body).Decode(&body)
-		if err != nil || len(body) != 4 || string(body["namespace"]) != `"u1-sales"` ||
+		if err != nil || len(body) != 5 || string(body["namespace"]) != `"u1-sales"` || string(body["creationId"]) != strconv.Quote(creation) ||
 			string(body["skill"]) != `"echo"` || string(body["input"]) != input || string(body["caller"]) != caller {
 			t.Errorf("engine request = %v, %v", body, err)
 		}
@@ -99,7 +102,7 @@ func TestInvokeWire(t *testing.T) {
 		t.Cleanup(client.Close)
 		return client
 	}
-	request := InvokeRequest{Namespace: "u1-sales", Skill: "echo",
+	request := InvokeRequest{Namespace: "u1-sales", Skill: "echo", CreationID: creation, ExpectedInstanceID: instance,
 		Caller: InvokeCaller{Issuer: "loomspan-cloud", Subject: "owner@example.com", Roles: []string{}}, Input: json.RawMessage(input)}
 	str := func(value string) *string { return &value }
 	client := newClient(peer.URL)

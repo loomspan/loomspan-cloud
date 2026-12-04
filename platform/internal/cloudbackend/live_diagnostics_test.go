@@ -22,6 +22,69 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
+func (state *diagnosticState) publish(namespace string, item live.Activity) {
+	state.publishFrom(namespace, item, EngineIdentity{})
+}
+
+func TestCloudLiveDiagnosticsDeletionClearsReplayWithoutClosingRelay(t *testing.T) {
+	state := diagnosticState{}
+	const namespace, sibling = "u1-sales", "u1-support"
+	writer := EngineIdentity{PodUID: "fixture", InstanceID: jvmOne}
+	window := state.window(namespace, time.Now())
+	_, _, stream, _, _, _, unsubscribe := window.SubscribeSnapshotAfter("")
+	defer unsubscribe()
+	state.publishFrom(namespace, diagnosticTestActivity(jvmOne, "10", "old-first"), writer)
+	state.publishFrom(namespace, diagnosticTestActivity(jvmOne, "11", "old-last"), writer)
+	old, domain := window.Recent(live.RecentRequest{Limit: 1, SessionID: "old-first"})
+	if domain != nil || len(old.Items) != 1 {
+		t.Fatalf("missing previous creation's recent event: %+v, %v", old, domain)
+	}
+	for range 2 {
+		select {
+		case <-stream:
+		default:
+			t.Fatal("original relay missed its old event")
+		}
+	}
+	state.clearDeletedCreation(Application{Namespace: namespace, historyID: diagnosticFixtureCreation}, map[EngineIdentity]uint64{writer: 12})
+	state.publishFrom(namespace, diagnosticTestActivity(jvmOne, "12", "old-delayed"), writer)
+	state.publishFrom(sibling, diagnosticTestActivity(jvmOne, "13", "sibling"), writer)
+	got, domain := window.Recent(live.RecentRequest{})
+	if domain != nil || len(got.Items) != 0 {
+		t.Fatalf("previous creation's replay survived deletion: %+v, %v", got, domain)
+	}
+	if _, domain := window.Recent(live.RecentRequest{Cursor: old.Items[0].Cursor}); domain == nil {
+		t.Fatal("discarded older cursor remained usable")
+	}
+	state.publishFrom(namespace, diagnosticTestActivity(jvmOne, "14", "replacement"), writer)
+	select {
+	case event := <-stream:
+		if event.SessionID != "replacement" {
+			t.Fatalf("existing relay picked up delayed old activity or closed: %+v", event)
+		}
+	default:
+		t.Fatal("existing relay did not receive the replacement event")
+	}
+	got, domain = window.Recent(live.RecentRequest{})
+	if domain != nil || len(got.Items) != 1 || got.Items[0].SessionID != "replacement" {
+		t.Fatalf("replacement replay = %+v, %v", got, domain)
+	}
+	_, _, opened, _, _, _, disconnect := window.SubscribeSnapshotAfter("")
+	defer disconnect()
+	select {
+	case event := <-opened:
+		if event.SessionID != "replacement" {
+			t.Fatalf("new relay replayed another creation: %+v", event)
+		}
+	default:
+		t.Fatal("new relay did not replay the replacement event")
+	}
+	other, domain := state.window(sibling, time.Now()).Recent(live.RecentRequest{})
+	if domain != nil || len(other.Items) != 1 || other.Items[0].SessionID != "sibling" {
+		t.Fatalf("unrelated application replay = %+v, %v", other, domain)
+	}
+}
+
 func TestCloudLiveDiagnosticsReloadSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -89,8 +152,16 @@ type diagnosticPermissionStore struct {
 	check func(context.Context, string, string) (applicationAccess, error)
 }
 
+const diagnosticFixtureCreation = "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6"
+
 func (store diagnosticPermissionStore) findAccessible(ctx context.Context, email, namespace string, _ bool) (applicationAccess, error) {
-	return store.check(ctx, email, namespace)
+	access, err := store.check(ctx, email, namespace)
+	access.app.historyID = diagnosticFixtureCreation
+	return access, err
+}
+
+func (diagnosticPermissionStore) findCurrent(_ context.Context, namespace string) (Application, error) {
+	return Application{Namespace: namespace, historyID: diagnosticFixtureCreation}, nil
 }
 
 func TestCloudLiveRelayReloadAndOverflow(t *testing.T) {

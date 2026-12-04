@@ -236,14 +236,17 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 		return false, nil
 	}
 
-	exchange := latest.Client.Publish(ops.ctx, namespace, version, data, selected.intent.settings, values)
+	exchange := latest.Client.Publish(ops.ctx, applicationclient.PublicationRequest{
+		Namespace: namespace, PublicationVersion: version, RuntimeSettings: selected.intent.settings,
+		VariableValues: values, CreationID: selected.intent.historyID, ExpectedInstanceID: latest.Identity.InstanceID,
+	}, data)
 	switch exchange.Disposition {
 	case applicationclient.PublishAcknowledged, applicationclient.PublishAmbiguous:
 		snapshot, err := ops.refresh(ops.ctx, latest.Identity)
 		if err != nil || !observesVersion(snapshot, namespace, version) {
 			diagnostic = restoreUnconfirmed
 		}
-	case applicationclient.PublishRejected:
+	case applicationclient.PublishRejected, applicationclient.PublishWrongInstance:
 		diagnostic = exchange.Message
 	case applicationclient.PublishUnsent:
 		diagnostic = "Could not connect to the execution engine for restore."
@@ -312,6 +315,12 @@ func (recovery *publicationRecovery) reserve(namespace string, target EngineTarg
 	defer ops.mu.Unlock()
 	if ops.restoring[namespace] != nil {
 		return false, nil, nil
+	}
+	if err := recordApplicationWriter(ctx, tx, app.historyID, target.Identity); err != nil {
+		return false, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, err
 	}
 	done := make(chan struct{})
 	ops.restoring[namespace] = done

@@ -19,8 +19,54 @@ var (
 // The shared backend runtime owns one registry. The namespace mutex orders
 // admission decisions and is never held for the lifetime of admitted work.
 type applicationAdmissions struct {
-	mu      sync.Mutex
-	entries map[string]*applicationAdmission
+	mu        sync.Mutex
+	entries   map[string]*applicationAdmission
+	producers map[string]*historyProducers
+}
+
+type historyProducers struct {
+	count int
+	done  chan struct{}
+}
+
+// holdHistory is called under the namespace gate or while an admitted
+// management hold still prevents deletion.
+func (registry *applicationAdmissions) holdHistory(id string) func() {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	if registry.producers == nil {
+		registry.producers = make(map[string]*historyProducers)
+	}
+	group := registry.producers[id]
+	if group == nil {
+		group = &historyProducers{done: make(chan struct{})}
+		registry.producers[id] = group
+	}
+	group.count++
+	return func() {
+		registry.mu.Lock()
+		defer registry.mu.Unlock()
+		group.count--
+		if group.count == 0 {
+			delete(registry.producers, id)
+			close(group.done)
+		}
+	}
+}
+
+func (registry *applicationAdmissions) waitHistory(ctx context.Context, id string) error {
+	registry.mu.Lock()
+	group := registry.producers[id]
+	registry.mu.Unlock()
+	if group == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-group.done:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 type applicationAdmission struct {
@@ -93,7 +139,11 @@ func (state *RuntimeState) DeleteApplication(ctx context.Context, caller cloudau
 	if entry.writers.Load() != 0 {
 		return Application{}, errApplicationDeletionBusy
 	}
-	return deleteIdleApplication(ctx, state.DB, admitted)
+	app, err := deleteIdleApplication(ctx, state.DB, admitted)
+	if err == nil && state.deletions != nil {
+		state.deletions.start(app)
+	}
+	return app, err
 }
 
 func deleteIdleApplication(ctx context.Context, db *sql.DB, admitted Application) (Application, error) {

@@ -77,9 +77,11 @@ func TestEnginePublishWire(t *testing.T) {
 		if err != nil || !bytes.Equal(pack, data) || header.Header.Get("Content-Type") != "application/zip" || header.Filename != "pack.zip" {
 			t.Errorf("Publish changed ZIP bytes or part metadata: %v", err)
 		}
-		var got publishMetadata
+		var got PublicationRequest
 		if err := json.Unmarshal([]byte(r.FormValue("metadata")), &got); err != nil ||
 			got.Namespace != "u1-sales" || got.PublicationVersion != "version" || got.RuntimeSettings != settings ||
+			got.CreationID != "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6" || got.Deletion ||
+			r.Header.Get(ExpectedInstanceIDHeader) != "781d96ac-f876-4982-bf84-a073b10886fb" ||
 			got.VariableValues == nil || len(got.VariableValues) != 0 {
 			t.Errorf("Publish metadata = %+v, %v", got, err)
 		}
@@ -137,6 +139,7 @@ func TestEnginePublishWire(t *testing.T) {
 		return client
 	}
 	client := clientAt(peer.URL, dns)
+	publication := PublicationRequest{Namespace: "u1-sales", PublicationVersion: "version", RuntimeSettings: settings, CreationID: "aa3cb1ac-425a-417b-ac78-c206e0a3a9d6", ExpectedInstanceID: "781d96ac-f876-4982-bf84-a073b10886fb"}
 	for _, tc := range []struct {
 		mode        string
 		disposition PublishDisposition
@@ -157,7 +160,7 @@ func TestEnginePublishWire(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			mode.Store(tc.mode)
 			before := requests.Load()
-			got := client.Publish(t.Context(), "u1-sales", "version", pack, settings, map[string]string{})
+			got := client.Publish(t.Context(), publication, pack)
 			if got.Disposition != tc.disposition || got.Status != tc.status || got.Message != tc.message ||
 				requests.Load()-before != 1 || redirected.Load() != 0 {
 				t.Fatalf("Publish = %+v, sends %d, redirect calls %d", got, requests.Load()-before, redirected.Load())
@@ -166,11 +169,11 @@ func TestEnginePublishWire(t *testing.T) {
 	}
 	before := requests.Load()
 	untrusted := clientAt(peer.URL, "wrong.fixture.test")
-	if got := untrusted.Publish(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != PublishUnsent || requests.Load() != before {
+	if got := untrusted.Publish(t.Context(), publication, pack); got.Disposition != PublishUnsent || requests.Load() != before {
 		t.Fatalf("unverified SNI connected or dispatched Publish: %+v", got)
 	}
 	peer.Close()
-	if got := client.Publish(t.Context(), "u1-sales", "version", pack, settings, nil); got.Disposition != PublishUnsent || requests.Load() != before {
+	if got := client.Publish(t.Context(), publication, pack); got.Disposition != PublishUnsent || requests.Load() != before {
 		t.Fatalf("refused connection dispatched Publish: %+v", got)
 	}
 }

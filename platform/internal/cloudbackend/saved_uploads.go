@@ -133,7 +133,7 @@ func (state *RuntimeState) ListSavedUploads(ctx context.Context, caller cloudaut
 		return nil, err
 	}
 	result, domain := state.SavedUploads.List(app.Namespace)
-	return result, uploadDomain(domain)
+	return scopedApplicationRead(ctx, state.Applications, app, result, uploadDomain(domain))
 }
 
 func (state *RuntimeState) InspectSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (savedupload.Upload, error) {
@@ -142,7 +142,7 @@ func (state *RuntimeState) InspectSavedUpload(ctx context.Context, caller clouda
 		return savedupload.Upload{}, err
 	}
 	result, domain := state.SavedUploads.Inspect(ctx, app.Namespace, uploadID)
-	return result, uploadDomain(domain)
+	return scopedApplicationRead(ctx, state.Applications, app, result, uploadDomain(domain))
 }
 
 func (state *RuntimeState) OpenSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) (io.ReadSeekCloser, os.FileInfo, error) {
@@ -151,6 +151,12 @@ func (state *RuntimeState) OpenSavedUpload(ctx context.Context, caller cloudauth
 		return nil, nil, err
 	}
 	file, info, domain := state.SavedUploads.OpenRaw(app.Namespace, uploadID)
+	if err := state.Applications.requireSameCreation(ctx, app); err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, nil, err
+	}
 	return file, info, uploadDomain(domain)
 }
 
@@ -160,6 +166,12 @@ func (state *RuntimeState) openSavedUploadRange(ctx context.Context, caller clou
 		return traceanalysis.RawSnapshot{}, err
 	}
 	snapshot, domain := state.SavedUploads.OpenRawRange(app.Namespace, uploadID)
+	if err := state.Applications.requireSameCreation(ctx, app); err != nil {
+		if domain == nil {
+			_ = snapshot.Close()
+		}
+		return traceanalysis.RawSnapshot{}, err
+	}
 	return snapshot, uploadDomain(domain)
 }
 
@@ -180,7 +192,11 @@ func (state *RuntimeState) authorizeSavedUploadAnalysis(ctx context.Context, cal
 		return nil, err
 	}
 	return func(uploadID string) (evidence.Reference, artifact.Handle, savedupload.Entry, *consolecore.Error) {
-		return state.SavedUploads.ResolveAnalysisByID(ctx, state.savedAnalysis.artifacts, app.Namespace, uploadID)
+		ref, handle, entry, domain := state.SavedUploads.ResolveAnalysisByID(ctx, state.savedAnalysis.artifacts, app.Namespace, uploadID)
+		if err := state.Applications.requireSameCreation(ctx, app); err != nil {
+			return evidence.Reference{}, "", savedupload.Entry{}, diagnosticMCPError(state, err)
+		}
+		return ref, handle, entry, domain
 	}, nil
 }
 

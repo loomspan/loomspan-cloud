@@ -98,7 +98,12 @@ func dispatchBoundaryChild(t *testing.T, ctx context.Context, boundary string) {
 	switch boundary {
 	case "before":
 	case "after":
-		if err := store.recordDispatch(ctx, intent); err != nil {
+		app, err := findApplication(ctx, db, stageNamespace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent.historyID = app.historyID
+		if err := store.recordDispatch(ctx, intent, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 			t.Fatal(err)
 		}
 	default:

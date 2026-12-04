@@ -25,6 +25,14 @@ type retentionUsageStore struct {
 	entries map[string]retentionUsageEntry
 }
 
+func (store *retentionUsageStore) discard(creation retentionCreation) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if entry, exists := store.entries[creation.namespace]; exists && entry.historyID == creation.historyID {
+		delete(store.entries, creation.namespace)
+	}
+}
+
 // record is called while the original active application row is locked.
 func (store *retentionUsageStore) record(creation retentionCreation, usage retentionUsage) bool {
 	store.mu.Lock()

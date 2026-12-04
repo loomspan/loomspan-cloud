@@ -51,7 +51,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	workers.Go(func() {
 		startupLoop{
 			path: configPath, logger: logger, deps: dependencies,
-			placement: backend.publicationTarget, refresh: backend.RefreshEngine, controller: backend.placement,
+			placement: backend.publicationTarget, refresh: backend.RefreshEngine, controller: backend.placement, backend: backend,
 		}.run(ctx, &backend.runtime)
 	})
 	if observer := &backend.proxy.observer; observer.source != nil {
@@ -91,6 +91,7 @@ func (backend *Backend) Serve(ctx context.Context, listener net.Listener, config
 	workers.Wait()
 	var closeErr error
 	if state := backend.runtime.Swap(nil); state != nil {
+		state.deletions.waitForShutdown()
 		state.staging.waitForShutdown()
 		state.publications.waitForShutdown()
 		closeErr = errors.Join(state.savedAnalysis.close(), state.history.close(), state.DB.Close())

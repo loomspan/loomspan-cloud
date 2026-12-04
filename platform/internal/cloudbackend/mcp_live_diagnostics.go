@@ -27,11 +27,11 @@ func (backend *Backend) addLiveDiagnosticsMCPTools(server *mcpadapter.CloudServe
 				return page, diagnosticMCPError(state, err)
 			},
 			Get: func(ctx context.Context, sessionID string) (observability.ActiveExecution, *consolecore.Error) {
-				item, err := backend.authorizedDiagnosticExecution(ctx, state, namespace, sessionID)
+				item, err := backend.authorizedDiagnosticExecution(ctx, state, app, sessionID)
 				return item, diagnosticMCPError(state, err)
 			},
 			Recent: func(request live.RecentRequest) (live.RecentResponse, *consolecore.Error) {
-				activity, err := backend.authorizedDiagnosticRecent(namespace, request)
+				activity, err := backend.authorizedDiagnosticRecent(ctx, state, app, request)
 				return activity, diagnosticMCPError(state, err)
 			},
 		}, nil

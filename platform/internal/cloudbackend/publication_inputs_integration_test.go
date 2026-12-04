@@ -22,15 +22,10 @@ import (
 )
 
 type publicationWireInputs struct {
-	path     string
-	pack     []byte
-	keys     map[string]json.RawMessage
-	metadata struct {
-		Namespace          string
-		PublicationVersion string
-		RuntimeSettings    applicationclient.RuntimeSettings
-		VariableValues     map[string]string
-	}
+	path, instance string
+	pack           []byte
+	keys           map[string]json.RawMessage
+	metadata       applicationclient.PublicationRequest
 }
 
 func TestPublishCapturedInputsIntegration(t *testing.T) {
@@ -44,7 +39,7 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 	var validateGate atomic.Pointer[chan struct{}]
 	var valueGate atomic.Pointer[chan struct{}]
 	peer := tls.peer(t, publicationObservationPeer(backend, jvmOne, func(w http.ResponseWriter, r *http.Request) {
-		wire := publicationWireInputs{path: r.URL.Path}
+		wire := publicationWireInputs{path: r.URL.Path, instance: r.Header.Get(applicationclient.ExpectedInstanceIDHeader)}
 		if err := r.ParseMultipartForm(2 << 20); err != nil {
 			t.Error("engine did not receive multipart data")
 			return
@@ -141,7 +136,13 @@ func TestPublishCapturedInputsIntegration(t *testing.T) {
 		case wire := <-exchanges:
 			fieldCount := 2
 			if path == "/internal/v1/publish" {
-				fieldCount = 4
+				fieldCount = 5
+				app, err := findApplication(ctx, state.DB, namespace)
+				if err != nil || wire.metadata.CreationID != app.historyID || wire.instance != jvmOne {
+					t.Fatalf("Publish did not carry the accepted creation and selected JVM: %v", err)
+				}
+			} else if wire.instance != "" {
+				t.Fatal("non-mutating Validate carried an instance fence")
 			}
 			if wire.path != path || wire.metadata.Namespace != namespace || !bytes.Equal(wire.pack, data) ||
 				len(wire.keys) != fieldCount || wire.keys["namespace"] == nil || wire.keys["runtimeSettings"] == nil ||

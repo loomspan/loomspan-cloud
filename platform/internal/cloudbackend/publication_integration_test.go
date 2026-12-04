@@ -169,10 +169,10 @@ func TestPublicationRequestIntegration(t *testing.T) {
 				restart.receipt.TargetVersion != version || restart.key.id != revision.ID || restart.digest != digest {
 				t.Fatalf("Restart %d intent = %+v, %v", index, restart, err)
 			}
-			if err := store.recordDispatch(ctx, restart); err != nil {
+			if err := store.recordDispatch(ctx, restart, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.recordDispatch(ctx, restart); err == nil {
+			if err := store.recordDispatch(ctx, restart, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err == nil {
 				t.Fatal("accepted Restart marker was overwritten")
 			}
 			at := firstConfirmation.Add(time.Duration(index+1) * time.Second)
@@ -396,7 +396,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			t.Fatalf("overlap should see the active ID before selecting a missing ZIP: %v", err)
 		}
 		assertCount(t, db, "SELECT count(*) FROM cloud_publication_requests", 1)
-		if err := store.recordDispatch(ctx, accepted); err != nil {
+		if err := store.recordDispatch(ctx, accepted, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.record(ctx, accepted, publicationOutcome{status: publicationUnknown, message: publicationReplyLostMessage}); err != nil {
@@ -422,7 +422,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 		if remove(shared) {
 			t.Fatal("pending attempt did not protect the digest shared by two revisions")
 		}
-		if err := store.recordDispatch(ctx, successor); err != nil {
+		if err := store.recordDispatch(ctx, successor, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.record(ctx, successor, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {
@@ -723,7 +723,7 @@ func TestPublicationRequestIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.recordDispatch(ctx, intent); err != nil {
+			if err := store.recordDispatch(ctx, intent, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 				t.Fatal(err)
 			}
 			return intent

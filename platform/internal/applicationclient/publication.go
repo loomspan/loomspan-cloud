@@ -23,6 +23,9 @@ import (
 // PublicationDeadline applies independently to each outbound Validate and Publish exchange.
 const PublicationDeadline = 30 * time.Second
 
+const ExpectedInstanceIDHeader = "X-Loomspan-Expected-Instance-Id"
+const InstanceMismatchHeader = "X-Loomspan-Instance-Mismatch"
+
 const maxValidationReportBytes = 16 << 20
 
 type engineExchangeContextKey struct{}
@@ -154,6 +157,7 @@ const (
 	PublishAcknowledged
 	PublishRejected
 	PublishAmbiguous
+	PublishWrongInstance
 )
 
 type PublishResult struct {
@@ -163,24 +167,25 @@ type PublishResult struct {
 	ObservedAt  time.Time
 }
 
-type publishMetadata struct {
+type PublicationRequest struct {
 	Namespace          string            `json:"namespace"`
 	PublicationVersion string            `json:"publicationVersion"`
 	RuntimeSettings    RuntimeSettings   `json:"runtimeSettings"`
 	VariableValues     map[string]string `json:"variableValues"`
+	CreationID         string            `json:"creationId"`
+	Deletion           bool              `json:"deletion,omitempty"`
+	ExpectedInstanceID string            `json:"-"`
 }
 
 // Publish sends exactly one request on a fresh authenticated connection.
-func (client *Client) Publish(ctx context.Context, namespace, version string, data []byte,
-	settings RuntimeSettings, values map[string]string,
-) PublishResult {
+func (client *Client) Publish(ctx context.Context, publication PublicationRequest, data []byte) PublishResult {
 	if client.publicationHTTP == nil {
 		return PublishResult{Disposition: PublishUnsent}
 	}
-	if values == nil {
-		values = map[string]string{}
+	if publication.VariableValues == nil {
+		publication.VariableValues = map[string]string{}
 	}
-	payload, contentType, err := publicationBody(data, publishMetadata{namespace, version, settings, values})
+	payload, contentType, err := publicationBody(data, publication)
 	if err != nil {
 		return PublishResult{Disposition: PublishUnsent}
 	}
@@ -199,6 +204,7 @@ func (client *Client) Publish(ctx context.Context, namespace, version string, da
 	request.GetBody = nil
 	request.Header.Set("Content-Type", contentType)
 	request.Header.Set("Accept", "text/plain")
+	request.Header.Set(ExpectedInstanceIDHeader, publication.ExpectedInstanceID)
 	httpClient := &http.Client{Transport: transport, CheckRedirect: client.publicationHTTP.CheckRedirect}
 	ambiguous := func() PublishResult {
 		observedAt := time.Now()
@@ -215,6 +221,9 @@ func (client *Client) Publish(ctx context.Context, namespace, version string, da
 		return ambiguous()
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusConflict && response.Header.Get(InstanceMismatchHeader) == "true" {
+		return PublishResult{Disposition: PublishWrongInstance, Status: response.StatusCode, Message: "The execution engine instance changed before dispatch."}
+	}
 	if response.StatusCode == http.StatusNoContent {
 		return PublishResult{Disposition: PublishAcknowledged, ObservedAt: time.Now()}
 	}

@@ -22,6 +22,11 @@ type RawSnapshot struct {
 	check       func() *consolecore.Error
 }
 
+// Close releases an opened snapshot that will not be passed to a range read.
+func (snapshot RawSnapshot) Close() error {
+	return snapshot.reader.Close()
+}
+
 func OpenRawSnapshot(reader io.ReadSeekCloser, file *os.File, info fs.FileInfo, check func() *consolecore.Error) (RawSnapshot, error) {
 	identity, err := fileIdentity(file, info)
 	if err != nil {
@@ -41,7 +46,7 @@ func NewRawSnapshot(reader io.ReadSeekCloser, identity string, info fs.FileInfo)
 // ReadPersistentRawRange consumes the opened snapshot. Each caller must reopen
 // the explicitly selected original through its authorization boundary.
 func ReadPersistentRawRange(ctx context.Context, snapshot RawSnapshot, profile string, ref evidence.Reference, selectionID string, start *int64, continuation string, maxBytes int) (ByteRangeResult, *consolecore.Error) {
-	defer snapshot.reader.Close()
+	defer snapshot.Close()
 	var request RangeRequest
 	if start != nil {
 		if continuation != "" {

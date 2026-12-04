@@ -25,8 +25,9 @@ func TestActivityCursorRequiresCanonicalValueAndCurrentJVM(t *testing.T) {
 		{`{"resumeCursor":null}`, jvm, false},
 		{`{}`, jvm, false},
 		{`{"resumeCursor":"12"}`, other, false},
+		{`{"resumeCursor":"12"}`, "", false},
 	} {
-		t.Run(tc.body+"/"+tc.instance[:4], func(t *testing.T) {
+		t.Run(tc.body+"/"+tc.instance, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/_loomspan/observability/v1/active-executions" || r.URL.RawQuery != "pageSize=1" {
 					t.Error("unexpected baseline endpoint")
@@ -45,7 +46,7 @@ func TestActivityCursorRequiresCanonicalValueAndCurrentJVM(t *testing.T) {
 			if tc.valid != (err == nil) || tc.valid && got == "" {
 				t.Fatalf("unexpected cursor %q, error %v", got, err)
 			}
-			if tc.instance != jvm {
+			if tc.instance == other {
 				var mismatch *InstanceMismatch
 				if !errors.As(err, &mismatch) || mismatch.Actual != other {
 					t.Fatal("baseline used another JVM")

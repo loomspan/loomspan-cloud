@@ -184,6 +184,30 @@ func TestApplicationLifecycleHistoryIntegration(t *testing.T) {
 	}
 }
 
+func TestApplicationLifecycleStatusFirstPublicationReplyLost(t *testing.T) {
+	fixture, observed := startRestartFixture(t, "first_publish_reply_lost")
+	ctx, base, namespace, bearer := fixture.ctx, fixture.base, fixture.namespace, fixture.owner
+	pack := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "first publication"})
+	revision := fixture.stage(t, pack, validEngineReport).revision(t, "completed")
+	result := startReviewedRequest(fixture.publish(revision.RevisionID, ""))
+	fixture.next(t, "/internal/v1/validate", pack).reply <- reviewedPackReply{200, validEngineReport}
+	dispatched := fixture.next(t, "/internal/v1/publish", pack)
+	observed.Store(&restartObservation{dispatched.metadata.PublicationVersion, "first-generation"})
+	dispatched.reply <- reviewedPackReply{}
+	reviewedPublicationResponse(readStageResponse(t, result)).receipt(t, http.StatusBadGateway, publicationUnknown)
+	status := readLifecycleStatus(t, ctx, base, namespace, bearer)
+	if status.ServingStatus != "not_yet_published" || status.LastConfirmation != nil ||
+		status.TracePersistence.Active == nil || *status.TracePersistence.Active != "ONERROR" ||
+		status.MissionTimeout.Active == nil || *status.MissionTimeout.Active != "60s" {
+		t.Fatalf("status after the first activated publication lost its reply = %+v", status)
+	}
+	observed.Store(&restartObservation{"unrelated-version", "other-generation"})
+	status = readLifecycleStatus(t, ctx, base, namespace, bearer)
+	if status.TracePersistence.Active != nil || status.MissionTimeout.Active != nil {
+		t.Fatalf("status reported active settings for a version this creation never dispatched: %+v", status)
+	}
+}
+
 func TestApplicationLifecycleStatusIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -226,6 +250,11 @@ func TestApplicationLifecycleStatusIntegration(t *testing.T) {
 		t.Fatalf("unpublished status = %+v", unpublished)
 	}
 	seedConfirmedPublication(t, db, namespace, staged.RevisionID, version)
+	sqlExec(t, db, `INSERT INTO cloud_publication_requests
+		(namespace, request_id, target_version, operation, actor, revision_id, digest, status, dispatch_possible, diagnostic)
+		SELECT namespace, 'unconfirmed-request', 'another-version', 'publish', staged_by, revision_id, digest,
+		'outcome_unknown', true, convert_to('Publish reply lost', 'UTF8')
+		FROM cloud_staged_revisions WHERE namespace=$1 AND revision_id=$2`, namespace, staged.RevisionID)
 	rows.Store(fmt.Sprintf(`[{"namespace":"u99-other","generationId":"other","publicationVersion":"other","tracePersistencePolicy":"NEVER","missionTimeout":"10s","priorGenerationsDrained":true},
 		{"namespace":%q,"generationId":"generation","publicationVersion":"another-version","tracePersistencePolicy":"ONERROR","missionTimeout":"73s","priorGenerationsDrained":true}]`, namespace))
 	write("/settings/trace-policy", `{"tracePersistencePolicy":"ALWAYS"}`)

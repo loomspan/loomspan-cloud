@@ -315,6 +315,30 @@ func (store *applicationHistory) expireBefore(ctx context.Context, id string, cu
 	})
 }
 
+func (store *applicationHistory) purgeCreation(ctx context.Context, id string) error {
+	if store == nil || store.db == nil {
+		return errHistoryStorage
+	}
+	if id == "" {
+		return errors.New("application history requires a creation ID")
+	}
+	ctx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
+	defer cancel()
+	return store.write(ctx, func(ctx context.Context) error {
+		tx, err := store.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, kind := range []historyKind{invocationsHistory, operationsHistory} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+string(kind)+" WHERE application_id = ?", id); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+}
+
 func (store *applicationHistory) write(ctx context.Context, attempt func(context.Context) error) error {
 	retryCtx, cancel := context.WithTimeout(ctx, historyWriteTimeout)
 	defer cancel()

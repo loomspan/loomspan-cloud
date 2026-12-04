@@ -1,6 +1,7 @@
 package ai.loomspan.cloud.engine;
 
 import ai.loomspan.api.NamespaceVisibility;
+import ai.loomspan.api.PreparedSkillUpdate;
 import ai.loomspan.api.SkillKind;
 import ai.loomspan.api.SkillReloader;
 import ai.loomspan.api.SkillValidationIssue;
@@ -10,15 +11,18 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 @Service
 final class PublicationService {
     private final SkillReloader reloader;
     private final TenantVertexPolicy vertexPolicy;
+    private final NamespaceAdmissions admissions;
 
-    PublicationService(SkillReloader reloader, TenantVertexPolicy vertexPolicy) {
+    PublicationService(SkillReloader reloader, TenantVertexPolicy vertexPolicy, NamespaceAdmissions admissions) {
         this.reloader = reloader;
         this.vertexPolicy = vertexPolicy;
+        this.admissions = admissions;
     }
 
     ValidationReport validate(AdaptedPublication pack, PublicationMetadata metadata) {
@@ -33,11 +37,26 @@ final class PublicationService {
     }
 
     void publish(AdaptedPublication pack, PublicationMetadata metadata) {
+        if (metadata.deletion() && (!pack.skills().isEmpty() || !metadata.variableValues().isEmpty())) {
+            throw new IllegalArgumentException("Application deletion requires a zero-skill publication with no variables");
+        }
         var configuration = PublicationConfiguration.compose(pack.executionYaml(), metadata.settings());
         vertexPolicy.requireEffective(metadata.namespace(), configuration, metadata.variableValues());
-        try (var prepared = reloader.prepare(metadata.namespace(), metadata.publicationVersion(), pack.skills(),
-                configuration, NamespaceVisibility.PRIVATE, metadata.variableValues())) {
-            reloader.publish(prepared);
+        Supplier<PreparedSkillUpdate> prepare = () -> reloader.prepare(metadata.namespace(),
+                metadata.publicationVersion(), pack.skills(), configuration, NamespaceVisibility.PRIVATE,
+                metadata.variableValues());
+        if (metadata.deletion()) {
+            admissions.activate(metadata, () -> {
+                // A late publication could otherwise change the base generation
+                // after preparing the empty update and before its activation.
+                try (var prepared = prepare.get()) {
+                    reloader.publish(prepared);
+                }
+            });
+            return;
+        }
+        try (var prepared = prepare.get()) {
+            admissions.activate(metadata, () -> reloader.publish(prepared));
         }
     }
 

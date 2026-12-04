@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,7 +48,8 @@ func TestNamespaceDrainPinnedBaselineMissingField(t *testing.T) {
 	settings := effectivePublicationSettings(Application{TracePersistence: "ALWAYS"}, cloudconfig.DefaultMissionTimeoutPolicy())
 	namespace, publication := "baseline-drain", "first-publication"
 	data := stageArchive(t, namespace, "loomspan: {}\n")
-	if result := engine.Publish(ctx, namespace, publication, data, settings, nil); result.Disposition != applicationclient.PublishAcknowledged {
+	if result := engine.Publish(ctx, applicationclient.PublicationRequest{Namespace: namespace,
+		PublicationVersion: publication, RuntimeSettings: settings, CreationID: jvmOne, ExpectedInstanceID: jvmTwo}, data); result.Disposition != applicationclient.PublishAcknowledged {
 		t.Fatalf("baseline Publish = %+v", result)
 	}
 	_, row := rawDrainInstance(t, ctx, engine, namespace)
@@ -94,7 +97,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 		t.Fatalf("mounted marker differs from authenticated JVM %q: %q, %v", initial.InstanceID, marker, err)
 	}
 
-	observerPeer, pause := drainObservationPeer(t, tls, peer)
+	observerPeer, pause := drainObservationPeer(t, tls, peer, nil)
 	backend := New()
 	backend.proxy.expectedVersion = version
 	observedEngine := tls.client(t, observerPeer, version)
@@ -107,7 +110,8 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 	issuer := newRESTIssuer(t)
 	base, stop := stageSQLBackend(t, ctx, backend, fixture, packRoot, issuer)
 	defer stop()
-	state := stateOf(t, backend)
+	// This producer test isolates the gate and controls its own empty dispatch.
+	state := deletionAdmissionState(t, backend)
 	ownerBearer := issuer.bearer(t, testissuer.OwnerEmail)
 	owner := verifiedDeletionCaller(t, ctx, state, ownerBearer)
 	callerBearer := issuer.bearer(t, fixtureCallerEmail)
@@ -218,19 +222,21 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 		t.Fatalf("deletion did not capture the authenticated writer: %+v", target.Identity)
 	}
 	emptyVersion := "deletion-empty-" + rand.Text()
-	gate, ok := backend.beginNamespaceDrain(ctx, target, sales, emptyVersion)
+	gate, ok := backend.beginNamespaceDrain(ctx, target, sales, accepted.historyID, emptyVersion)
 	if !ok {
 		t.Fatal("could not register the captured deletion writer")
 	}
 	defer gate.close()
-	if got := gate.check(ctx); got != namespaceDrainPending {
+	if got := gate.check(ctx).result; got != namespaceDrainPending {
 		t.Fatalf("unattempted empty publication resolved the gate: %v", got)
 	}
-	if !gate.claimEmptyPublication() || gate.claimEmptyPublication() {
+	if !gate.claimEmptyPublication(target) || gate.claimEmptyPublication(target) {
 		t.Fatal("empty publication dispatch was not admitted exactly once")
 	}
-	result := target.Client.Publish(ctx, sales, emptyVersion, stageArchive(t, sales, "loomspan: {}\n"),
-		effectivePublicationSettings(accepted, state.Startup.MissionTimeout), nil)
+	result := target.Client.Publish(ctx, applicationclient.PublicationRequest{
+		Namespace: sales, PublicationVersion: emptyVersion, ExpectedInstanceID: initial.InstanceID, CreationID: accepted.historyID,
+		Deletion: true, RuntimeSettings: effectivePublicationSettings(accepted, state.Startup.MissionTimeout),
+	}, stageArchive(t, sales, "loomspan: {}\n"))
 	if result.Disposition != applicationclient.PublishAcknowledged {
 		t.Fatalf("authenticated empty publication failed: %+v", result)
 	}
@@ -242,7 +248,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 	if err != nil || catalog.GenerationID != empty.GenerationID || len(catalog.Entries) != 0 {
 		t.Fatalf("empty generation has unexpected catalog: %+v, %v", catalog, err)
 	}
-	if got := gate.check(ctx); got != namespaceDrainPending || gate.generation != empty.GenerationID {
+	if got := gate.check(ctx).result; got != namespaceDrainPending || gate.generation != empty.GenerationID {
 		t.Fatalf("false empty generation did not bind without clearing: %v %q", got, gate.generation)
 	}
 	active(aSession, sales, false)
@@ -267,14 +273,14 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 	}
 	matchTrace(0, 1)
 	readRow(sales, emptyVersion, false)
-	if got := gate.check(ctx); got != namespaceDrainPending {
+	if got := gate.check(ctx).result; got != namespaceDrainPending {
 		t.Fatalf("gate cleared before final IO returned: %v", got)
 	}
 	pause(true)
 	eventually(t, "the observer loses its original stream/session", func() bool {
 		return backend.EngineObservations().Current == nil
 	})
-	if got := gate.check(ctx); got != namespaceDrainPending {
+	if got := gate.check(ctx).result; got != namespaceDrainPending {
 		t.Fatalf("gate cleared from a disconnected snapshot: %v", got)
 	}
 	matchTrace(0, 1)
@@ -297,7 +303,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 		t.Fatalf("raw Framework response after append and rename: %s, %+v", actualJVM, raw)
 	}
 	active(bSession, other, true)
-	if got := gate.check(ctx); got != namespaceDrainPending {
+	if got := gate.check(ctx).result; got != namespaceDrainPending {
 		t.Fatalf("disconnected Go observer used JVM-local truth as proof: %v", got)
 	}
 	checkPreserved()
@@ -310,7 +316,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 		return eligible && current.Identity == target.Identity && current.session != target.session && current.session.streamConnected
 	})
 	probes := drainInstanceRequests(logDir)
-	if got := gate.check(ctx); got != namespaceDrainMatched {
+	if got := gate.check(ctx).result; got != namespaceDrainMatched {
 		t.Fatalf("fresh authenticated reconnect did not clear the exact generation: %v", got)
 	}
 	eventually(t, "JVM received the gate's fresh authenticated instance request", func() bool {
@@ -341,10 +347,11 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set(applicationclient.APIKeyHeader, stageKey)
-		response, err := authenticated.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
+		var response *http.Response
+		eventually(t, "authenticated HTTP response from the newly started wrapper", func() bool {
+			response, err = authenticated.Do(request.Clone(ctx))
+			return err == nil
+		})
 		defer response.Body.Close()
 		if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get(applicationclient.InstanceIDHeader) != "" {
 			t.Fatalf("authenticated request unexpectedly passed absent marker mount: HTTP %d", response.StatusCode)
@@ -451,7 +458,7 @@ func verifyDrainTestJar(t *testing.T, jar, commit, version, knownDigest string) 
 // The observer's loopback proxy forwards to the real JVM with the management
 // leaf and the original Console key. Interrupting its Console traffic leaves
 // admitted invocation exchanges and the test's independent producer probe live.
-func drainObservationPeer(t *testing.T, fixture stageFixtureTLS, upstream string) (string, func(bool)) {
+func drainObservationPeer(t *testing.T, fixture stageFixtureTLS, upstream string, dropPublishReply *atomic.Bool) (string, func(bool)) {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -462,6 +469,27 @@ func drainObservationPeer(t *testing.T, fixture stageFixtureTLS, upstream string
 	proxy := &httputil.ReverseProxy{
 		Rewrite:   func(request *httputil.ProxyRequest) { request.SetURL(target) },
 		Transport: transport,
+	}
+	if dropPublishReply != nil {
+		drop := errors.New("fixture lost acknowledged publication response")
+		proxy.ModifyResponse = func(response *http.Response) error {
+			if response.Request.URL.Path == "/internal/v1/publish" && response.StatusCode == http.StatusNoContent &&
+				dropPublishReply.CompareAndSwap(true, false) {
+				return drop
+			}
+			return nil
+		}
+		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+			if errors.Is(err, drop) {
+				connection, _, hijackErr := http.NewResponseController(w).Hijack()
+				if hijackErr == nil {
+					connection.Close()
+					return
+				}
+				t.Errorf("could not drop publication response: %v", hijackErr)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		}
 	}
 	var mu sync.Mutex
 	var paused bool
@@ -504,155 +532,6 @@ func drainJavaTransport(fixture stageFixtureTLS) *http.Transport {
 		MinVersion: tls.VersionTLS12, ServerName: engineServerName, RootCAs: fixture.roots,
 		Certificates: []tls.Certificate{fixture.management},
 	}}
-}
-
-func TestApplicationDeletionFinalTraceWriteRealJava(t *testing.T) {
-	jar := os.Getenv("LOOMSPAN_TEST_STAGE_ENGINE_JAR")
-	if jar == "" {
-		t.Skip("set LOOMSPAN_TEST_STAGE_ENGINE_JAR to the packaged pinned engine JAR")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
-	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "deletion_java")
-	traceRoot := t.TempDir()
-	address, arm, marker, release := startFinalTraceWriteGate(t, ctx)
-	tls := makeStageTLS(t)
-	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, traceRoot, "-agentlib:jdwp=transport=dt_socket,server=n,suspend=n,address="+address)
-	backend := New()
-	backend.proxy.expectedVersion = stageFrameworkVersion(t)
-	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, _ *slog.Logger, update podUpdate) {
-		pod := publicationPod("deletion-java", false)
-		pod.Ready = true
-		update(map[string]EnginePod{pod.UID: pod}, true)
-		<-ctx.Done()
-	})
-	issuer := newRESTIssuer(t)
-	base, stop := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
-	defer stop()
-	state := stateOf(t, backend)
-	ownerBearer := issuer.bearer(t, testissuer.OwnerEmail)
-	owner := verifiedDeletionCaller(t, ctx, state, ownerBearer)
-	namespace := createStageApplication(t, ctx, base, ownerBearer, "trace-writer")
-	membershipCall(t, ctx, base, namespace, ownerBearer, http.MethodPut, "/members", memberBody(fixtureCallerEmail, CallerRole)).want(t, 204)
-	if err := state.SetApplicationTracePolicy(ctx, owner, namespace, inputValue("ALWAYS")); err != nil {
-		t.Fatal(err)
-	}
-	waitStagePlacement(t, backend)
-	stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), ownerBearer, bytes.NewReader(authoredStageSample(t, namespace)))).revision(t, "completed")
-	receipt := publicationCall(ctx, http.MethodPost, base, namespace, ownerBearer, stage.RevisionID).receipt(t, 200, publicationSucceeded)
-	var original applicationclient.NamespacePublication
-	eventually(t, "old authenticated deployment", func() bool {
-		observation := backend.EngineObservations().Current
-		if observation != nil && observation.Connected {
-			for _, row := range observation.Instance.Namespaces {
-				if row.Namespace == namespace && row.PublicationVersion != nil && *row.PublicationVersion == receipt.TargetVersion &&
-					row.TracePersistencePolicy == "ALWAYS" && row.GenerationID != "" {
-					original = row
-					return true
-				}
-			}
-		}
-		return false
-	})
-	callerBearer := issuer.bearer(t, fixtureCallerEmail)
-	arm()
-	const body = `{"skill":"echo","input":{"text":"held-final-trace"}}`
-	invoked := make(chan publishHTTPResult, 1)
-	go func() { invoked <- invokeCall(ctx, base, namespace, callerBearer, strings.NewReader(body)) }()
-	line := marker()
-	session, ok := strings.CutPrefix(line, "TRACE_COMPLETED ")
-	if !ok || !retainedUUID.MatchString(session) {
-		t.Fatalf("unexpected final writer marker: %q", line)
-	}
-	t.Logf("Pinned Framework completion append suspended for the invoking root session %s", session)
-	pattern := filepath.Join(traceRoot, namespace, session+".*.execution-trace.ndjson")
-	files, err := filepath.Glob(pattern)
-	if err != nil || len(files) != 0 {
-		t.Fatalf("final trace already visible at writer entry: %v, %v", files, err)
-	}
-	activeFiles, err := filepath.Glob(pattern + ".in-progress")
-	if err != nil || len(activeFiles) != 1 {
-		t.Fatalf("expected one in-progress trace for the writer session, got %d, %v", len(activeFiles), err)
-	}
-	accepted, err := state.DeleteApplication(ctx, owner, namespace)
-	if err != nil || accepted.State != ApplicationDeleting {
-		t.Fatalf("deletion while the final trace append is suspended: %+v, %v", accepted, err)
-	}
-	observed := openFixture(t, ctx, fixture)
-	defer observed.Close()
-	assertDeletionRow(t, ctx, observed, accepted)
-	for _, input := range []string{body, `{"skill":`} {
-		invokeCall(ctx, base, namespace, callerBearer, strings.NewReader(input)).want(t, 409, `"reason":"Deleting"`, `"outcome":"rejected_before_execution"`)
-	}
-	mcp := fixtureMCP(t, reviewedPackFixture{ctx: ctx, base: base, issuer: issuer}, fixtureCallerEmail)
-	for _, arguments := range []mcpArgs{
-		{"applicationId": namespace, "skill": "echo", "arguments": map[string]string{"text": "new"}},
-		{"applicationId": namespace, "skill": "echo", "arguments": map[string]any{}, "files": []mcpArgs{{"path": "unused", "filename": "unused", "contentType": "text/plain", "dataBase64": "!"}}},
-	} {
-		result, err := mcp.CallResult(ctx, "invoke_skill", arguments)
-		if err != nil || !result.IsError || !bytes.Contains(result.Structured, []byte(`"reason":"Deleting"`)) ||
-			!bytes.Contains(result.Structured, []byte(`"outcome":"rejected_before_execution"`)) {
-			t.Fatalf("later MCP Invoke = %+v, %v", result, err)
-		}
-	}
-	var entries int
-	if err := state.history.db.QueryRowContext(ctx, "SELECT count(*) FROM invocations WHERE application_id = ?", accepted.historyID).Scan(&entries); err != nil || entries != 1 {
-		t.Fatalf("invocation history while writer held = %d, %v", entries, err)
-	}
-	target, ok := backend.InvokeTarget(namespace)
-	if !ok {
-		t.Fatal("old engine is no longer observable while the trace is held")
-	}
-	snapshot, err := state.publications.refresh(ctx, target.Identity)
-	if err != nil || !slices.ContainsFunc(snapshot.Namespaces, func(row applicationclient.NamespacePublication) bool { return reflect.DeepEqual(row, original) }) {
-		t.Fatalf("old namespace generation changed while the trace was held: %v, %v", snapshot.Namespaces, err)
-	}
-	readEngineLog := func() []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(logDir, "java.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	if got := bytes.Count(readEngineLog(), []byte("MILESTONE_INVOKE_STARTED ")); got != 1 {
-		t.Fatalf("Java started %d invocations before release", got)
-	}
-	release()
-	select {
-	case result := <-invoked:
-		result.want(t, 200, `"sessionId":"`+session+`"`, `"result":"staged/held-final-trace"`)
-	case <-ctx.Done():
-		t.Fatal("original invocation did not finish after releasing the trace writer")
-	}
-	files, err = filepath.Glob(pattern)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("finished trace count = %d, %v", len(files), err)
-	}
-	data, err := os.ReadFile(files[0])
-	if err != nil || !bytes.Contains(data, []byte(`"recordType":"TRACE_COMPLETED"`)) || !bytes.Contains(data, []byte(session)) {
-		t.Fatalf("finished trace missing its completion record or session: %v", err)
-	}
-	if got := bytes.Count(readEngineLog(), []byte("MILESTONE_INVOKE_STARTED ")); got != 1 {
-		t.Fatalf("Java started %d invocations after release", got)
-	}
-}
-
-func startFinalTraceWriteGate(t *testing.T, ctx context.Context) (string, func(), func() string, func()) {
-	t.Helper()
-	address, send, read, wait := startInvocationDebugger(t, ctx)
-	arm := func() {
-		t.Helper()
-		send("arm")
-		if line := read(); line != "ARMED" {
-			t.Fatalf("unexpected JDI arm response: %q", line)
-		}
-	}
-	return address, arm, read, func() {
-		t.Helper()
-		send("release")
-		wait()
-	}
 }
 
 func startInvocationDebugger(t *testing.T, ctx context.Context, mode ...string) (string, func(string), func() string, func()) {

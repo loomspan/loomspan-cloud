@@ -53,6 +53,25 @@ func (window *Window) Publish(activity Activity) {
 	}
 }
 
+// ClearReplay drops data for the previous application creation while opened
+// relays keep their subscriptions and continue at the same cursor sequence.
+func (window *Window) ClearReplay() {
+	window.mu.Lock()
+	defer window.mu.Unlock()
+	clear(window.activities)
+	window.activities = window.activities[:0]
+	window.ringBytes = 0
+	clear(window.seenCursors)
+	clear(window.sessionCoverage)
+	window.globalEvictedThroughCursor = ""
+	window.window.startCursor = window.checkpointLocked()
+	window.window.gaps = nil
+	window.interval.firstCursor = ""
+	window.interval.lastCursor = ""
+	window.interval.observedAt = window.now().UTC()
+	window.connection.Gap = nil
+}
+
 func (window *Window) SetUpstreamConnected(connected bool) {
 	window.mu.Lock()
 	defer window.mu.Unlock()

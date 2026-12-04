@@ -119,17 +119,29 @@ func (traces retentionTraces) unlink(ctx context.Context, root *os.Root, selecti
 		return false, err
 	}
 	current, err := app.Lstat(candidate.name)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	if err != nil {
+		return false, traces.staleDirectoryError(root, selection.Namespace, directory, err)
 	}
-	if err != nil || !sameRetainedFile(candidate.file, current) {
-		return false, err
+	if !sameRetainedFile(candidate.file, current) {
+		return false, nil
 	}
 	err = app.Remove(candidate.name)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	if err != nil {
+		return false, traces.staleDirectoryError(root, selection.Namespace, directory, err)
 	}
-	return err == nil, err
+	return true, nil
+}
+
+func (traces retentionTraces) staleDirectoryError(root *os.Root, namespace string, directory os.FileInfo, operationErr error) error {
+	if errors.Is(operationErr, os.ErrNotExist) {
+		return nil
+	}
+	// A Windows handle to a removed directory can fail with access denied.
+	// Keep errors for the current directory and ignore faults on a superseded one.
+	if err := traces.reader.requireNamespace(root, namespace, directory); errors.Is(err, os.ErrNotExist) || errors.Is(err, errRetainedChanged) {
+		return nil
+	}
+	return operationErr
 }
 
 func (traces retentionTraces) trim(ctx context.Context, root *os.Root, selection retentionSelection,

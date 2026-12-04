@@ -2,7 +2,6 @@ package cloudbackend
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
@@ -19,19 +18,28 @@ func (backend *Backend) InvocationDocumentation(ctx context.Context, state *Runt
 	read, cancelRead := context.WithTimeout(ctx, engineObservationTimeout)
 	defer cancelRead()
 	query, cancelQuery := context.WithTimeout(read, reportSQLTimeout)
-	_, err = currentConfirmedPublication(query, state.DB, app.Namespace)
+	var published bool
+	err = state.DB.QueryRowContext(query, `SELECT EXISTS (SELECT 1`+confirmedPublicationOrigin+
+		` AND a.history_id = $2)`, app.Namespace, app.historyID).Scan(&published)
 	cancelQuery()
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := backend.checkDocumentationConsole(read); err != nil {
-			return openAPIDocument{}, errInvocationDocumentationUnavailable
-		}
-		return invocationOpenAPI(app.Namespace, applicationclient.NamespaceCatalog{}), nil
-	}
 	if err != nil {
 		return openAPIDocument{}, errInvocationDocumentationUnavailable
 	}
-	catalog, err := backend.readServingCatalog(read, app.Namespace)
-	if err != nil || catalog.PublicationVersion == nil {
+	var catalog applicationclient.NamespaceCatalog
+	if !published {
+		if err := backend.checkDocumentationConsole(read); err != nil {
+			return openAPIDocument{}, errInvocationDocumentationUnavailable
+		}
+	} else {
+		catalog, err = backend.readServingCatalog(read, app.Namespace)
+		if err != nil || catalog.PublicationVersion == nil {
+			return openAPIDocument{}, errInvocationDocumentationUnavailable
+		}
+	}
+	if err := state.Applications.requireSameCreation(read, app); err != nil {
+		if errors.Is(err, ErrApplicationNotFound) {
+			return openAPIDocument{}, err
+		}
 		return openAPIDocument{}, errInvocationDocumentationUnavailable
 	}
 	return invocationOpenAPI(app.Namespace, catalog), nil

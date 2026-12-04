@@ -41,6 +41,7 @@ type diagnosticState struct {
 	windows   map[string]diagnosticWindow
 	pages     map[string]diagnosticPagePosition
 	connected bool
+	cutoffs   map[string]map[EngineIdentity]uint64
 }
 
 type diagnosticWindow struct {
@@ -170,7 +171,7 @@ func (backend *Backend) authorizedDiagnosticExecutions(ctx context.Context, stat
 			position.snapshot.session != target.session {
 			return observability.ActivePage{}, errDiagnosticCursor
 		}
-		return diagnostics.executionPage(position, request.PageSize), nil
+		return scopedApplicationRead(ctx, state.Applications, app, diagnostics.executionPage(position, request.PageSize), nil)
 	}
 	if !ok {
 		return observability.ActivePage{}, errDiagnosticsUnavailable
@@ -187,6 +188,9 @@ func (backend *Backend) authorizedDiagnosticExecutions(ctx context.Context, stat
 	if domain != nil {
 		state.logger.Debug("Cloud active execution scan failed", "namespace", namespace, "error", domain)
 		return observability.ActivePage{}, errDiagnosticsUnavailable
+	}
+	if err := state.Applications.requireSameCreation(ctx, app); err != nil {
+		return observability.ActivePage{}, err
 	}
 	snapshot := &diagnosticSnapshot{app: app, session: target.session, page: page, expires: time.Now().Add(diagnosticSnapshotTTL)}
 	return diagnostics.executionPage(diagnosticPagePosition{snapshot: snapshot}, request.PageSize), nil
@@ -277,19 +281,20 @@ func (state *diagnosticState) rememberPage(position diagnosticPagePosition) stri
 }
 
 func (backend *Backend) diagnosticExecution(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace, sessionID string) (observability.ActiveExecution, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return observability.ActiveExecution{}, err
 	}
-	return backend.authorizedDiagnosticExecution(ctx, state, namespace, sessionID)
+	return backend.authorizedDiagnosticExecution(ctx, state, app, sessionID)
 }
 
-func (backend *Backend) authorizedDiagnosticExecution(ctx context.Context, state *RuntimeState, namespace, sessionID string) (observability.ActiveExecution, error) {
+func (backend *Backend) authorizedDiagnosticExecution(ctx context.Context, state *RuntimeState, app Application, sessionID string) (observability.ActiveExecution, error) {
 	if sessionID == "" || len(sessionID) > 512 {
 		return observability.ActiveExecution{}, errActiveExecutionNotFound
 	}
 	observer := &backend.proxy.observer
 	target, ok, _ := observer.target(false, "")
-	window := observer.diagnostics.window(namespace, time.Now())
+	window := observer.diagnostics.window(app.Namespace, time.Now())
 	if !ok || window == nil {
 		return observability.ActiveExecution{}, errDiagnosticsUnavailable
 	}
@@ -299,27 +304,28 @@ func (backend *Backend) authorizedDiagnosticExecution(ctx context.Context, state
 		if domain.Code == consolecore.CodeNotFound {
 			return observability.ActiveExecution{}, errActiveExecutionNotFound
 		}
-		state.logger.Debug("Cloud active execution read failed", "namespace", namespace, "error", domain)
+		state.logger.Debug("Cloud active execution read failed", "namespace", app.Namespace, "error", domain)
 		return observability.ActiveExecution{}, errDiagnosticsUnavailable
 	}
-	if item.EntryNamespace != namespace {
+	if item.EntryNamespace != app.Namespace {
 		return observability.ActiveExecution{}, errActiveExecutionNotFound
 	}
-	return item, nil
+	return scopedApplicationRead(ctx, state.Applications, app, item, nil)
 }
 
 func (backend *Backend) diagnosticRecent(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string, request live.RecentRequest) (live.RecentResponse, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return live.RecentResponse{}, err
 	}
-	return backend.authorizedDiagnosticRecent(namespace, request)
+	return backend.authorizedDiagnosticRecent(ctx, state, app, request)
 }
 
-func (backend *Backend) authorizedDiagnosticRecent(namespace string, request live.RecentRequest) (live.RecentResponse, error) {
+func (backend *Backend) authorizedDiagnosticRecent(ctx context.Context, state *RuntimeState, app Application, request live.RecentRequest) (live.RecentResponse, error) {
 	if len(request.SessionID) > 512 || len(request.Cursor) > 128 || request.Limit < 0 {
 		return live.RecentResponse{}, errDiagnosticCursor
 	}
-	window := backend.proxy.observer.diagnostics.window(namespace, time.Now())
+	window := backend.proxy.observer.diagnostics.window(app.Namespace, time.Now())
 	if window == nil {
 		return live.RecentResponse{}, errDiagnosticsUnavailable
 	}
@@ -327,7 +333,7 @@ func (backend *Backend) authorizedDiagnosticRecent(namespace string, request liv
 	if domain != nil {
 		return live.RecentResponse{}, errDiagnosticCursor
 	}
-	return recent, nil
+	return scopedApplicationRead(ctx, state.Applications, app, recent, nil)
 }
 
 func parseDiagnosticLimit(raw string) int {

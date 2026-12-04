@@ -127,6 +127,68 @@ func TestRetainedRunsInitialScan(t *testing.T) {
 	}
 }
 
+func TestRetainedRunsIndexCommitOrdersWithDeletionAndReuse(t *testing.T) {
+	root := t.TempDir()
+	const namespace = retainedTestNamespace
+	session, trace := retainedTestID(11), retainedTestID(12)
+	hint := retainedHint{namespace, session, trace}
+	old := retainedTestBytes(namespace, session, trace, "ALWAYS", false)
+	replacement := strings.Replace(old, `"entrySkill":"echo"`, `"entrySkill":"replacement"`, 1)
+	retainedTestWrite(t, root, namespace, hint.filename(), old)
+	runs := newRetainedRuns(root, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	checked, resume := make(chan struct{}), make(chan struct{})
+	var checks atomic.Int32
+	stat := runs.statNamespace
+	runs.statNamespace = func(root *os.Root, namespace string) (os.FileInfo, error) {
+		info, err := stat(root, namespace)
+		if checks.Add(1) == 1 {
+			close(checked)
+			waitSignal(ctx, resume)
+		}
+		return info, err
+	}
+	oldDone, newDone := make(chan struct{}), make(chan struct{})
+	go func() { runs.refresh(ctx, hint); close(oldDone) }()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := removeDeletionDirectory(root, namespace); err != nil {
+		t.Fatal(err)
+	}
+	retainedTestWrite(t, root, namespace, hint.filename(), replacement)
+	go func() {
+		runs.dropNamespace(namespace)
+		runs.refresh(ctx, hint)
+		close(newDone)
+	}()
+	select {
+	case <-newDone:
+		t.Error("replacement index update passed the old validation before its mutation")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(resume)
+	for _, done := range []<-chan struct{}{oldDone, newDone} {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	entry := waitRetainedLookup(t, runs, namespace, session, retainedHit)
+	file, domain := runs.openOriginal(entry)
+	if domain != nil {
+		t.Fatal(domain)
+	}
+	defer file.Close()
+	if raw, err := io.ReadAll(file); err != nil || string(raw) != replacement {
+		t.Fatalf("retained lookup did not pin replacement bytes: %v", err)
+	}
+}
+
 func waitRetainedLookup(t *testing.T, runs *retainedRuns, namespace, id string, want retainedLookupStatus) retainedRun {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

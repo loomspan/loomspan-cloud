@@ -153,7 +153,7 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) publ
 		}
 	}
 	markerCtx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
-	err = ops.store.recordDispatch(markerCtx, intent)
+	err = ops.store.recordDispatch(markerCtx, intent, target.Identity)
 	cancel()
 	if err != nil {
 		ops.logger.Warn("Could not record publication dispatch", "reason", databaseReason(err))
@@ -166,13 +166,16 @@ func (ops *publicationOperations) dispatchPublish(intent publicationIntent) publ
 	if current.Identity != target.Identity || current.containerID != target.containerID {
 		return fail(http.StatusServiceUnavailable, "The execution engine changed before dispatch. No Publish request was sent.")
 	}
-	result := current.Client.Publish(ops.ctx, intent.key.namespace, intent.receipt.TargetVersion, data, intent.settings, values)
+	result := current.Client.Publish(ops.ctx, applicationclient.PublicationRequest{
+		Namespace: intent.key.namespace, PublicationVersion: intent.receipt.TargetVersion, RuntimeSettings: intent.settings,
+		VariableValues: values, CreationID: intent.historyID, ExpectedInstanceID: current.Identity.InstanceID,
+	}, data)
 	switch result.Disposition {
 	case applicationclient.PublishAcknowledged:
 		// Refresh serving state independently of the durable operation receipt.
 		ops.workers.Go(func() { _, _ = ops.refresh(ops.ctx, current.Identity) })
 		return publicationOutcome{status: publicationSucceeded, confirmedAt: result.ObservedAt}
-	case applicationclient.PublishRejected:
+	case applicationclient.PublishRejected, applicationclient.PublishWrongInstance:
 		return fail(result.Status, result.Message)
 	case applicationclient.PublishUnsent:
 		return fail(http.StatusServiceUnavailable, "Could not connect to the execution engine. No Publish request was sent.")

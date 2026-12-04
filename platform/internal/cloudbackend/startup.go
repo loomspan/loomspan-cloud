@@ -40,6 +40,7 @@ type RuntimeState struct {
 	savedAnalysis  savedAnalysisRuntime
 	staging        *stagingOperations
 	publications   *publicationOperations
+	deletions      *applicationDeletions
 	packHistory    retainedPackOperations
 	variables      variableSettingsStore
 	history        *applicationHistory
@@ -98,6 +99,7 @@ type startupLoop struct {
 	placement  func() (EngineTarget, bool, bool)
 	refresh    func(context.Context, EngineIdentity) (applicationclient.Instance, error)
 	controller *placementController
+	backend    *Backend
 }
 
 const configPollInterval = 2 * time.Second
@@ -190,6 +192,11 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 	recovery := &publicationRecovery{ops: state.publications, store: store, observer: &loop.controller.proxy.observer,
 		controller: loop.controller, admissions: &state.Applications.admissions}
 	state.logger = loop.logger
+	if loop.backend != nil {
+		state.deletions = &applicationDeletions{ctx: ctx, backend: loop.backend, state: state,
+			uploadsRoot: uploadsRoot, retained: loop.backend.proxy.retained.Load()}
+		state.deletions.workers.Go(func() { loop.backend.proxy.observer.persistExits(ctx, db, loop.logger) })
+	}
 	state.publications.workers.Go(recovery.run)
 	state.reloadChanged = make(chan struct{})
 	current.Store(state)

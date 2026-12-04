@@ -55,6 +55,9 @@ func (client *Client) ActivityCursor(ctx context.Context, instanceID string, cre
 	if err != nil {
 		return "", err
 	}
+	if actual == "" {
+		return "", protocolFailure()
+	}
 	var wire struct {
 		ResumeCursor string `json:"resumeCursor"`
 	}

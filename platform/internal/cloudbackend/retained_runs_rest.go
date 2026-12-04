@@ -36,9 +36,14 @@ func (backend *Backend) retainedRESTAccess(w http.ResponseWriter, r *http.Reques
 }
 
 func (backend *Backend) listRetainedRuns(w http.ResponseWriter, r *http.Request) {
-	_, access, ok := backend.retainedRESTAccess(w, r)
+	state, access, ok := backend.retainedRESTAccess(w, r)
 	if ok {
-		writeJSON(w, http.StatusOK, access.list())
+		list, err := access.list(r.Context())
+		if err != nil {
+			writeRetainedRESTError(w, state.logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
 	}
 }
 
@@ -47,9 +52,9 @@ func (backend *Backend) inspectRetainedRun(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	run, domain := access.selectSession(r.PathValue("sessionId"))
-	if domain != nil {
-		writeRetainedRESTError(w, state.logger, domain)
+	run, err := access.selectSession(r.Context(), r.PathValue("sessionId"))
+	if err != nil {
+		writeRetainedRESTError(w, state.logger, err)
 		return
 	}
 	ref, handle, domain := access.resolve(r.Context(), state, run, true)
@@ -73,9 +78,9 @@ func (backend *Backend) retainedRunAnalysis(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	run, domain := access.selectSession(r.PathValue("sessionId"))
-	if domain != nil {
-		writeRetainedRESTError(w, state.logger, domain)
+	run, err := access.selectSession(r.Context(), r.PathValue("sessionId"))
+	if err != nil {
+		writeRetainedRESTError(w, state.logger, err)
 		return
 	}
 	if state.savedAnalysis.queries == nil {
@@ -109,9 +114,9 @@ func (backend *Backend) downloadRetainedRun(w http.ResponseWriter, r *http.Reque
 		writeRetainedRESTError(w, state.logger, domain)
 		return
 	}
-	run, domain := access.selectSession(r.PathValue("sessionId"))
-	if domain != nil {
-		writeRetainedRESTError(w, state.logger, domain)
+	run, err := access.selectSession(r.Context(), r.PathValue("sessionId"))
+	if err != nil {
+		writeRetainedRESTError(w, state.logger, err)
 		return
 	}
 	original, domain := access.index.openOriginal(run)

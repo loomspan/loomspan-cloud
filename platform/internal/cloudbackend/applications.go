@@ -126,6 +126,30 @@ func (operations *ApplicationOperations) RequireApplication(ctx context.Context,
 	return access.app, err
 }
 
+// Namespace-based reads need to check that the authorized creation still owns
+// the namespace after selecting the data. A deleted creation cannot reappear.
+func (operations *ApplicationOperations) requireSameCreation(ctx context.Context, app Application) error {
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	current, err := operations.store.findCurrent(ctx, app.Namespace)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || err == nil && current.historyID != app.historyID:
+		return ErrApplicationNotFound
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+	default:
+		return nil
+	}
+}
+
+func scopedApplicationRead[T any](ctx context.Context, operations *ApplicationOperations, app Application, result T, readErr error) (T, error) {
+	if err := operations.requireSameCreation(ctx, app); err != nil {
+		var zero T
+		return zero, err
+	}
+	return result, readErr
+}
+
 func (operations *ApplicationOperations) requireAccess(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission, includeSkillRoles bool) (applicationAccess, error) {
 	if caller.Email() == "" {
 		return applicationAccess{}, cloudauth.ErrInvalidCredential

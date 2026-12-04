@@ -63,6 +63,7 @@ type engineObserver struct {
 	changes      chan struct{}
 	bindings     map[string]string
 	drainGates   map[*namespaceDrainGate]struct{}
+	pendingExits map[EngineIdentity]engineExit
 }
 
 type EngineIdentity struct {
@@ -224,10 +225,12 @@ func (observer *engineObserver) targetLocked(invoke bool, namespace string) (tar
 // Pod/JVM. A reconnect can serve a new refresh for that same identity. A
 // refresh already in flight belongs to the session on which it began.
 func (backend *Backend) RefreshEngine(ctx context.Context, identity EngineIdentity) (applicationclient.Instance, error) {
-	return backend.refreshEngine(ctx, identity, nil)
+	return backend.refreshEngine(ctx, identity, nil, (*applicationclient.Client).Probe)
 }
 
-func (backend *Backend) refreshEngine(ctx context.Context, identity EngineIdentity, expected *engineSession) (applicationclient.Instance, error) {
+func (backend *Backend) refreshEngine(ctx context.Context, identity EngineIdentity, expected *engineSession,
+	probe func(*applicationclient.Client, context.Context, applicationclient.Credential) (applicationclient.Instance, error),
+) (applicationclient.Instance, error) {
 	observer := &backend.proxy.observer
 	observer.mu.Lock()
 	worker := observer.worker
@@ -251,7 +254,7 @@ func (backend *Backend) refreshEngine(ctx context.Context, identity EngineIdenti
 	}
 	defer func() { <-session.refresh }()
 	diagnostics := backend.placement.snapshotRestoreDiagnostics()
-	instance, err := session.client.Probe(requestCtx, session.credential)
+	instance, err := probe(session.client, requestCtx, session.credential)
 
 	observer.mu.Lock()
 	defer observer.mu.Unlock()
@@ -315,6 +318,13 @@ func (observer *engineObserver) updatePods(ctx context.Context, logger *slog.Log
 		return
 	}
 	for _, exit := range exits {
+		observer.diagnostics.forgetExitedWriter(exit.identity)
+		if exit.containerID != "" && !exit.finishedAt.IsZero() {
+			if observer.pendingExits == nil {
+				observer.pendingExits = make(map[EngineIdentity]engineExit)
+			}
+			observer.pendingExits[exit.identity] = exit
+		}
 		for gate := range observer.drainGates {
 			if gate.writer == exit.identity {
 				gate.exited = true

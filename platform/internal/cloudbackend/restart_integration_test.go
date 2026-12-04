@@ -188,8 +188,8 @@ type restartMarkerGate struct {
 	release   chan struct{}
 }
 
-func (gate restartMarkerGate) recordDispatch(ctx context.Context, intent publicationIntent) error {
-	if err := gate.publicationStore.recordDispatch(ctx, intent); err != nil {
+func (gate restartMarkerGate) recordDispatch(ctx context.Context, intent publicationIntent, writer EngineIdentity) error {
+	if err := gate.publicationStore.recordDispatch(ctx, intent, writer); err != nil {
 		return err
 	}
 	close(gate.persisted)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudauth"
 )
 
@@ -83,14 +84,24 @@ func readLatestPublication(ctx context.Context, query stagingQuery, namespace st
 }
 
 func (backend *Backend) ApplicationStatus(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string) (applicationStatusView, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	admitted, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return applicationStatusView{}, err
 	}
 	app, currentVersion, latest, last, err := readApplicationLifecycle(ctx, state.DB, namespace)
 	if err != nil {
 		return applicationStatusView{}, err
 	}
-	active := backend.freshNamespacePublication(ctx, namespace)
+	if app.historyID != admitted.historyID {
+		return applicationStatusView{}, ErrApplicationNotFound
+	}
+	var active *applicationclient.NamespacePublication
+	if latest != nil && app.State == ApplicationActive {
+		active = backend.freshNamespacePublication(ctx, namespace)
+		if active != nil && !ownsObservedPublication(ctx, state.DB, app, active.PublicationVersion) {
+			active = nil
+		}
+	}
 	status := applicationStatusView{
 		ApplicationID:    namespace,
 		RequestsEnabled:  app.RequestsEnabled,
@@ -106,7 +117,23 @@ func (backend *Backend) ApplicationStatus(ctx context.Context, state *RuntimeSta
 	if message := backend.placement.restoreDiagnostic(namespace, currentVersion); message != nil {
 		status.RestoreFailure = &restoreFailureView{Message: *message}
 	}
-	return status, nil
+	return scopedApplicationRead(ctx, state.Applications, app, status, nil)
+}
+
+// The engine can activate a first publication before Go confirms its receipt.
+// Only show observed settings for versions this creation could have dispatched.
+func ownsObservedPublication(ctx context.Context, db *sql.DB, app Application, version *string) bool {
+	if version == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	var owned bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM cloud_applications a
+		JOIN cloud_publication_requests p ON p.namespace = a.namespace
+		WHERE a.namespace = $1 AND a.history_id = $2 AND a.lifecycle_state = 'Active'
+		AND p.target_version = $3 AND p.dispatch_possible)`, app.Namespace, app.historyID, *version).Scan(&owned)
+	return err == nil && owned
 }
 
 func (backend *Backend) applicationServingStatus(app Application, currentVersion string) string {

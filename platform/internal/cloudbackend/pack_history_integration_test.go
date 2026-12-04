@@ -223,7 +223,7 @@ func TestRetainedPackHistoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.recordDispatch(ctx, restart); err != nil {
+	if err := store.recordDispatch(ctx, restart, EngineIdentity{PodUID: "publication-fixture", InstanceID: jvmOne}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.record(ctx, restart, publicationOutcome{status: publicationSucceeded, confirmedAt: time.Now()}); err != nil {

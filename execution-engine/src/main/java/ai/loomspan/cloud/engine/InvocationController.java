@@ -40,11 +40,13 @@ final class InvocationController {
     private final JsonMapper mapper;
     private final ObjectReader reader;
     private final SkillReloader reloader;
+    private final NamespaceAdmissions admissions;
 
-    InvocationController(InvocationService service, JsonMapper mapper, SkillReloader reloader) {
+    InvocationController(InvocationService service, JsonMapper mapper, SkillReloader reloader, NamespaceAdmissions admissions) {
         this.service = service;
         this.mapper = mapper;
         this.reloader = reloader;
+        this.admissions = admissions;
         this.reader = mapper.reader().with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -89,11 +91,23 @@ final class InvocationController {
                 roles.add(requireText(role, "caller.roles[" + index++ + "]"));
             }
             String namespace = requireText(root.get("namespace"), "namespace");
+            var creation = NamespaceAdmissions.canonicalId(requireText(root.get("creationId"), "creationId"));
             String skill = requireText(root.get("skill"), "skill");
             var input = mapper.convertValue(requireObject(root.get("input"), "input"), INPUT);
-            InvocationMultipartInput.apply(parts, root.get("files"), input, namespace, skill, reloader, mapper);
-            var result = service.invoke(namespace, skill, input, new InvocationService.Caller(issuer, subject, roles),
-                    includeView);
+            InvocationService.Result result;
+            try (var ingress = admissions.admit(namespace, creation)) {
+                if (ingress == null) {
+                    var details = new LinkedHashMap<String, Object>();
+                    details.put("message", "Application creation is unavailable for invocation");
+                    if (includeView) {
+                        details.put("executionView", null);
+                    }
+                    return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(details);
+                }
+                InvocationMultipartInput.apply(parts, root.get("files"), input, namespace, skill, reloader, mapper);
+                result = service.invoke(namespace, skill, input, new InvocationService.Caller(issuer, subject, roles),
+                        includeView);
+            }
             var details = new LinkedHashMap<String, Object>();
             HttpStatus status;
             if (result.failure() == null) {

@@ -98,6 +98,11 @@ func (state *RuntimeState) Promote(ctx context.Context, caller cloudauth.Caller,
 	if err != nil {
 		return stageResult{}, promotionSourceError{err}
 	}
+	if source.Namespace != destination.Namespace {
+		if err := state.Applications.requireSameCreation(ctx, source); err != nil {
+			return stageResult{}, err
+		}
+	}
 	data, err := publicationpack.RewriteNamespace(source.Namespace, destination.Namespace, pack.data)
 	if err != nil {
 		return stageResult{}, err
@@ -140,6 +145,7 @@ func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller,
 	if selection.currentStagedRevisionID != "" && strings.TrimSpace(selection.currentStagedRevisionID) == "" {
 		return publicationReceipt{}, invalidApplicationInput("Send currentStagedRevisionId as a nonblank string when confirming a selection.")
 	}
+	defer state.Applications.admissions.holdHistory(app.historyID)()
 	return state.publications.publish(ctx, app, caller.Email(), selection, release)
 }
 
@@ -155,26 +161,30 @@ func (state *RuntimeState) Restart(ctx context.Context, caller cloudauth.Caller,
 	if _, err := read(); err != nil {
 		return publicationReceipt{}, err
 	}
+	defer state.Applications.admissions.holdHistory(app.historyID)()
 	return state.publications.restart(ctx, app, caller.Email(), release)
 }
 
 func (state *RuntimeState) PublicationRequest(ctx context.Context, caller cloudauth.Caller, namespace, id string) (publicationReceipt, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return publicationReceipt{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
-	return state.publications.store.readReceipt(ctx, namespace, id)
+	receipt, err := state.publications.store.readReceipt(ctx, namespace, id)
+	return scopedApplicationRead(ctx, state.Applications, app, receipt, err)
 }
 
 func (state *RuntimeState) LatestOperation(ctx context.Context, caller cloudauth.Caller, namespace string) (latestOperationView, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return latestOperationView{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	latest, err := readLatestPublication(ctx, state.DB, namespace)
-	return latestOperationView{LatestOperation: latest}, err
+	return scopedApplicationRead(ctx, state.Applications, app, latestOperationView{LatestOperation: latest}, err)
 }
 
 func (state *RuntimeState) ListRetainedPacks(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[bool]) (retainedPackHistory, error) {
@@ -186,7 +196,8 @@ func (state *RuntimeState) ListRetainedPacks(ctx context.Context, caller cloudau
 	if err != nil {
 		return retainedPackHistory{}, err
 	}
-	return state.packHistory.list(ctx, app, includeValidation)
+	history, err := state.packHistory.list(ctx, app, includeValidation)
+	return scopedApplicationRead(ctx, state.Applications, app, history, err)
 }
 
 func (state *RuntimeState) DownloadRetainedPack(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[packSelector]) (retainedPackDownload, error) {
@@ -201,7 +212,8 @@ func (state *RuntimeState) DownloadRetainedPack(ctx context.Context, caller clou
 	if selector.id == "" || (selector.kind != stagedPackSelector && selector.kind != publishedPackSelector) {
 		return retainedPackDownload{}, errInvalidPackSelector
 	}
-	return state.packHistory.download(ctx, app, selector)
+	file, err := state.packHistory.download(ctx, app, selector)
+	return scopedApplicationRead(ctx, state.Applications, app, file, err)
 }
 
 var errHistoryUnavailable = errors.New("Could not read the application history. Retry the request.")
@@ -246,7 +258,8 @@ type configuredVariable struct {
 type variableEdit struct{ name, value string }
 
 func (state *RuntimeState) ListApplicationVariables(ctx context.Context, caller cloudauth.Caller, namespace string) ([]configuredVariable, error) {
-	if _, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
@@ -259,7 +272,7 @@ func (state *RuntimeState) ListApplicationVariables(ctx context.Context, caller 
 	for _, name := range names {
 		variables = append(variables, configuredVariable{Name: name, Configured: true})
 	}
-	return variables, nil
+	return scopedApplicationRead(ctx, state.Applications, app, variables, nil)
 }
 
 func (state *RuntimeState) SetApplicationVariable(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[variableEdit]) error {

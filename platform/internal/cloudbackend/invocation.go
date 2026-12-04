@@ -109,26 +109,52 @@ func blankInvocationIdentity(value string) bool {
 func (backend *Backend) dispatchInvocation(ctx context.Context, state *RuntimeState, app Application, principal invocationPrincipal,
 	input invocationInput,
 ) (applicationclient.InvokeResult, *invocationRejection, error) {
+	_, unlock := state.Applications.admissions.lock(app.Namespace)
 	query, cancel := context.WithTimeout(ctx, reportSQLTimeout)
-	_, err := currentConfirmedPublication(query, state.DB, app.Namespace)
-	cancel()
-	if errors.Is(err, sql.ErrNoRows) {
-		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusConflict, "not_yet_published", "Application has no confirmed publication."}, nil
+	current, err := findApplication(query, state.DB, app.Namespace)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && current.historyID != app.historyID) {
+		cancel()
+		unlock()
+		return applicationclient.InvokeResult{}, nil, ErrApplicationNotFound
 	}
 	if err != nil {
+		cancel()
+		unlock()
 		return applicationclient.InvokeResult{}, nil, err
 	}
+	if current.State == ApplicationDeleting {
+		cancel()
+		unlock()
+		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusConflict, string(ApplicationDeleting), "Application is deleting."}, nil
+	}
+	var published bool
+	err = state.DB.QueryRowContext(query, `SELECT EXISTS (SELECT 1`+confirmedPublicationOrigin+
+		` AND a.history_id = $2 AND a.lifecycle_state = 'Active')`, current.Namespace, current.historyID).Scan(&published)
+	cancel()
+	if err != nil {
+		unlock()
+		return applicationclient.InvokeResult{}, nil, err
+	}
+	if !published {
+		unlock()
+		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusConflict, "not_yet_published", "Application has no confirmed publication."}, nil
+	}
+	releaseHistory := state.Applications.admissions.holdHistory(current.historyID)
+	unlock()
 	target, ok := backend.InvokeTarget(app.Namespace)
 	state.history.appendInvocation(ctx, app, invocationHistoryEntry(principal, input, ok))
+	releaseHistory()
 	if !ok {
 		return applicationclient.InvokeResult{}, &invocationRejection{http.StatusServiceUnavailable, "no_eligible_engine", "No eligible engine is available."}, nil
 	}
 	request := applicationclient.InvokeRequest{
-		Namespace: app.Namespace,
-		Skill:     input.Skill,
-		Input:     input.Input,
-		Caller:    principal.engineCaller,
-		Files:     input.Files,
+		CreationID:         app.historyID,
+		ExpectedInstanceID: target.Identity.InstanceID,
+		Namespace:          app.Namespace,
+		Skill:              input.Skill,
+		Input:              input.Input,
+		Caller:             principal.engineCaller,
+		Files:              input.Files,
 	}
 	if app.ExecutionViewsEnabled {
 		request.ExecutionView = "always"
