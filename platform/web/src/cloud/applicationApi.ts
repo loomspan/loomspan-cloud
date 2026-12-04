@@ -10,6 +10,7 @@ export type DiscoveredApplication = {
 };
 
 export type ApplicationStatus = {
+  state: "Active" | "Deleting";
   servingStatus: string;
   latestOperation: {
     operation: string;
@@ -20,6 +21,12 @@ export type ApplicationStatus = {
   } | null;
   lastConfirmation: { operation: string; confirmedAt: string } | null;
   restoreFailure: { message: string } | null;
+};
+
+type AcceptedApplicationDeletion = {
+  applicationId: string;
+  namespace: string;
+  state: "Deleting";
 };
 
 type ValidationReport = {
@@ -63,8 +70,16 @@ export class CloudDisconnected extends BrowserDisconnected {
 
 export const applicationListPath = "/api/cloud/v1/applications";
 
+function applicationResourcePath(applicationId: string) {
+  return applicationListPath + "/" + encodeURIComponent(applicationId);
+}
+
 export function applicationPath(applicationId: string, resource: string) {
-  return applicationListPath + "/" + encodeURIComponent(applicationId) + "/" + resource;
+  return applicationResourcePath(applicationId) + "/" + resource;
+}
+
+export function deleteApplication(request: CloudRequest, applicationId: string, signal: AbortSignal) {
+  return applicationJSON<AcceptedApplicationDeletion>(request, applicationResourcePath(applicationId), { method: "DELETE", signal });
 }
 
 export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions" | "runs" | "quotas") {

@@ -35,6 +35,7 @@ func New() *Backend {
 	}
 	backend.api.routes.HandleFunc("POST "+createApplicationPath, backend.createApplication)
 	backend.api.routes.HandleFunc("GET "+createApplicationPath, backend.listApplications)
+	backend.api.routes.HandleFunc("DELETE "+deleteApplicationPath, backend.deleteApplication)
 	backend.api.routes.HandleFunc("GET "+applicationDocumentationPath, backend.readInvocationDocumentation)
 	backend.api.routes.HandleFunc("POST "+savedUploadsPath, backend.importSavedUpload)
 	backend.api.routes.HandleFunc("GET "+savedUploadsPath, backend.listSavedUploads)

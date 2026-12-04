@@ -88,6 +88,8 @@ In V1, only the owner can delete an application. Go accepts Delete only when the
 
 Across REST, MCP, and the browser, Delete identifies the application by namespace. Go checks current ownership, lifecycle state, and pending management writes at admission. These checks are sufficient for V1.
 
+Full Cloud accepts `DELETE /api/cloud/v1/applications/{applicationId}` and `delete_application(applicationId)`. REST returns 202 after the durable transition with `{applicationId, namespace, state: "Deleting"}`. MCP returns the same structured result. The two identity fields contain the assigned namespace. An admitted management write returns the retry message “Application management work is in progress. Retry deletion later.” An unconfirmed admission returns 503 or the equivalent tool error with “Could not confirm application deletion. Retry the request.” A repeated request against a deleting row returns the ordinary lifecycle conflict. Creating with the reserved owner and slug returns a conflict identifying the prior application and its state. [Full Cloud wire contract](phase-3-api.md#discovery-and-access)
+
 On the application management page, selecting **Delete** opens one confirmation naming the selected application and explaining that deletion permanently removes the application, its packs, traces, and history. **Cancel** dismisses the prompt. **Delete application** submits the request with a single click. The browser handles confirmation locally, without requiring the owner to type the slug. REST clients and MCP agents submit the explicit Delete operation directly.
 
 For each application, admitting a management write and checking for conflicting writes and entering `Deleting` are mutually exclusive. Once Delete wins admission, Go stops routing new skill requests, saves `Deleting` on the application's existing Postgres row before acknowledging deletion, and rejects subsequent management writes. This state reserves the owner's slug and prevents publication or recovery from republishing the application's skills. Go then uses the existing publication path to publish an empty pack in the namespace. Deletion continues in the background if the owner disconnects. If a Go backend restart interrupts deletion after the state is saved, V1 leaves cleanup unfinished. Across REST, MCP, and the web UI, the owner sees the same `Deleting` status while cleanup is running, after a cleanup failure, or after an interruption. The row keeps the slug reserved until cleanup succeeds.
@@ -302,8 +304,9 @@ Pack cleanup leaves the [application operations log](#application-operations-log
 
 ### Application status
 
-The Cloud API exposes two separate application status fields to users with Manager access, including through their companions. REST, the web UI, and MCP use the same fields.
+The Cloud API exposes separate lifecycle, serving and publication facts to users with Manager access, including through their companions. REST, the web UI, and MCP use the same facts.
 
+- **Lifecycle state** reports the application's persisted `state`, either `Active` or `Deleting`. It stays `Deleting` while cleanup runs, after failure or interruption, and while the engine or dependent files are unavailable. After the row is released, status returns not found and fresh discovery omits the application.
 - **Serving status** reports whether the router can forward a new invocation for this application now. With requests enabled, an application with no recorded current publication shows **Not yet published**. Once the application has a current publication, an engine disconnect makes it “Temporarily unavailable.”
 - **Latest publish or restart status** identifies the most recently accepted request, its operation (publish or restart), its target version, and its current progress or outcome under the publication and restart confirmation rules below.
 

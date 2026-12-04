@@ -84,6 +84,7 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
       await route.fulfill({ json: discovery });
     } else if (pathname === ownedPath + "/status") {
       await route.fulfill({ json: {
+        state: "Active",
         servingStatus: "serving",
         latestOperation: { operation: "publish", requestId: "request-B", targetVersion: "version-B", status: "outcome_unknown",
           message: "The publication may have been applied." },

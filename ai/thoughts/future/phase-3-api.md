@@ -1,6 +1,6 @@
 # Phase 3 Cloud REST and MCP API
 
-This is the wire contract for Full Cloud application operations through Phase 3. The browser uses the same authorized operations for its [Phase 3 workflows](../phases/go-backend-phase-3-access-and-companions.md). The [Phase 1](phase-1-rest-api.md) and [Phase 2](phase-2-rest-api.md) contracts continue to define existing REST bodies, outcomes and timing. [Companion sign-in](go-backend-roadmap.md#companion-sign-in) governs the HTTP MCP connection.
+This is the wire contract for Full Cloud application operations through Phase 3 and the Phase 4 additions identified below. The browser uses the same authorized operations for its [Phase 3 workflows](../phases/go-backend-phase-3-access-and-companions.md). The [Phase 1](phase-1-rest-api.md) and [Phase 2](phase-2-rest-api.md) contracts continue to define existing REST bodies, outcomes and timing. [Companion sign-in](go-backend-roadmap.md#companion-sign-in) governs the HTTP MCP connection.
 
 ## Reading the tables
 
@@ -10,12 +10,13 @@ Access is the minimum Cloud role on the named application. Owner includes Manage
 
 ## Discovery and access
 
-The PR column names the Phase 3 ticket that supplies the REST or shared operation, then the MCP ticket when different. Creation’s REST operation already exists.
+The PR column names the ticket that supplies the REST or shared operation, then the MCP ticket when different. Creation’s REST operation already exists.
 
 | PR | REST method and route | MCP tool and arguments | Access | Wire details |
 | --- | --- | --- | --- | --- |
 | 2.3.5 | POST collection | `create_application(slug)` | Signed-in user | Phase 1 creation result |
 | 2.3.1 / 2.3.3 | GET collection | `list_applications()` | Signed-in user | `{applications: [{applicationId, namespace, role, documentationUrl}]}`; empty list when none are accessible |
+| 2.4.14 | DELETE application resource | `delete_application(applicationId)` | Owner | REST 202 and MCP structured success with `{applicationId, namespace, state: "Deleting"}` after durable admission |
 | 2.3.1 / 2.3.5 | GET /members | `list_members(applicationId)` | Owner | `{members: [{email, role}]}` |
 | 2.3.1 / 2.3.5 | PUT /members | `set_member_role(applicationId, email, role)` | Owner | JSON `{email, role}` grants or changes membership |
 | 2.3.1 / 2.3.5 | DELETE /members?email=… | `remove_member(applicationId, email)` | Owner | Removes membership and its skill grants |
@@ -32,6 +33,8 @@ The PR column names the Phase 3 ticket that supplies the REST or shared operatio
 
 Discovery returns both identity fields with the same value. Use `Owner`, `Manager` and `Caller` for Cloud role values. Only the latter two are assignable. `documentationUrl` is the absolute installation URL of `GET /api/cloud/v1/applications/{applicationId}/openapi.json` for that application. The browser opens the URL returned by discovery. Integration listings expose each active key as `{keyId, createdAt, lastUsedAt}`; `lastUsedAt` is null until first use. Only issuance returns the secret. REST access mutations with no result fields return 204 on success. [Membership](go-backend-roadmap.md#application-permissions) · [Key lifecycle](go-backend-roadmap.md#application-api-keys)
 
+An admitted management write yields a retryable 409 or equivalent MCP tool error. A new Delete against a deleting row yields 409 with `reason: "Deleting"` or the equivalent tool error. An unconfirmed admission yields a retryable 503 or equivalent tool error. The status read reports the persisted application lifecycle while cleanup runs, fails or is interrupted. Discovery includes the row while the caller remains authorized, and a fresh listing omits it after cleanup releases it. Creating with its reserved owner and slug returns the existing application's `applicationId` and `state: "Deleting"` in the conflict. [Application deletion](go-backend-roadmap.md#application-permissions)
+
 ## Packs, publication and settings
 
 PR 2.3.5 exposes the existing Phase 1–2 shared operations through MCP. Their selectors, authorization, outcomes, status fields and response budgets follow the linked REST contracts. Each row here requires Manager access. Promotion requires it on both applications.
@@ -46,7 +49,7 @@ PR 2.3.5 exposes the existing Phase 1–2 shared operations through MCP. Their s
 | 2.3.5 | POST /restart | `restart_application(applicationId)` | Restart receipt |
 | 2.3.5 | GET /requests/{requestId} | `get_operation_request(applicationId, requestId)` | Durable receipt by ID |
 | 2.3.5 | GET /latest-operation | `get_latest_operation(applicationId)` | Latest operation or null |
-| 2.3.5 | GET /status | `get_application_status(applicationId)` | Includes serving status, saved and observed settings, latest operation and last confirmation |
+| 2.3.5 / 2.4.14 | GET /status | `get_application_status(applicationId)` | Includes required persisted `state` (`Active` or `Deleting`), serving status, saved and observed settings, latest operation and last confirmation |
 | 2.3.5 | GET /variables | `list_variables(applicationId)` | Names and configuration status |
 | 2.3.5 | PUT /variables | `set_variable(applicationId, name, value)` | Write-only string value |
 | 2.3.5 | DELETE /variables?name=… | `remove_variable(applicationId, name)` | Selected name |

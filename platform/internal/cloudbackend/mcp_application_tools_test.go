@@ -22,7 +22,7 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"create_application": "slug", "list_applications": "",
+		"create_application": "slug", "list_applications": "", "delete_application": "applicationId",
 		"list_members": "applicationId", "set_member_role": "applicationId email role", "remove_member": "applicationId email",
 		"list_skill_roles": "applicationId", "define_skill_role": "applicationId name", "delete_skill_role": "applicationId name",
 		"list_skill_role_grants": "applicationId email", "grant_skill_role": "applicationId email name", "revoke_skill_role": "applicationId email name",
@@ -119,6 +119,10 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 			t.Errorf("%s required field list does not match %s", tool.Name, tool.InputSchema)
 		}
 		switch tool.Name {
+		case "delete_application":
+			if tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+				t.Error("delete_application advertised read-only access")
+			}
 		case "get_application_quotas":
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 				t.Error("get_application_quotas must advertise read-only access")
@@ -165,6 +169,9 @@ func TestCloudMCPApplicationToolSchemasIntegration(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ tool, input string }{
+		{"delete_application", `{}`},
+		{"delete_application", `{"applicationId":7}`},
+		{"delete_application", `{"applicationId":"fixture","confirm":true}`},
 		{"download_pack", `{"applicationId":"fixture"}`},
 		{"download_pack", `{"applicationId":"fixture","stagedRevisionId":"A","publicationVersion":"B"}`},
 		{"download_pack", `{"applicationId":"fixture","stagedRevisionId":null}`},

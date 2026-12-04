@@ -95,6 +95,15 @@ func (backend *Backend) addApplicationMCPTools(server *mcpadapter.CloudServer) {
 			}
 			return map[string]any{"applicationId": app.Namespace, "namespace": app.Namespace, "existing": existing}, err
 		})
+	addCloudTool(server, mcpadapter.CloudTool{Name: "delete_application",
+		Description: "Permanently delete an owned application and its packs, traces and history. Returns Deleting once accepted for background cleanup."},
+		func(ctx context.Context, call cloudMCPAdmission, input cloudApplicationInput) (any, error) {
+			app, err := call.state.DeleteApplication(ctx, call.caller, input.ApplicationID)
+			if err != nil {
+				return nil, err
+			}
+			return acceptedApplicationDeletion(app), nil
+		})
 	addCloudTool(server, mcpadapter.CloudTool{Name: "list_applications", Description: "List applications accessible to the signed-in user.", ReadOnly: true},
 		func(ctx context.Context, call cloudMCPAdmission, _ struct{}) (any, error) {
 			apps, err := call.state.Applications.ListApplications(ctx, call.caller)
@@ -274,6 +283,11 @@ func cloudMCPError(state *RuntimeState, tool string, err error) error {
 		return mcpadapter.CloudToolError{Message: "Application is deleting.", Data: map[string]any{
 			"reason": ApplicationDeleting, "message": "Application is deleting.",
 		}}
+	case errors.Is(err, errApplicationDeletionBusy):
+		return errApplicationDeletionBusy
+	case errors.Is(err, errApplicationDeletionUnavailable):
+		state.logger.Warn("Cloud application deletion admission unavailable", "reason", databaseReason(err))
+		return errApplicationDeletionUnavailable
 	case errors.Is(err, errSkillRoleMemberNotFound):
 		return errors.New("Application member not found.")
 	case errors.Is(err, errSkillRoleNotFound):

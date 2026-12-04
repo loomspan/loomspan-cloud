@@ -87,6 +87,11 @@ func writeOperationError(writer http.ResponseWriter, logger *slog.Logger, err er
 		writeMessage(writer, http.StatusBadRequest, invalid.Error())
 	case errors.Is(err, errApplicationDeleting):
 		writeApplicationDeleting(writer)
+	case errors.Is(err, errApplicationDeletionBusy):
+		writeMessage(writer, http.StatusConflict, errApplicationDeletionBusy.Error())
+	case errors.Is(err, errApplicationDeletionUnavailable):
+		logger.Warn("Cloud application deletion admission unavailable", "reason", databaseReason(err))
+		writeMessage(writer, http.StatusServiceUnavailable, errApplicationDeletionUnavailable.Error())
 	case errors.Is(err, cloudauth.ErrInvalidCredential), errors.Is(err, cloudauth.ErrIssuerUnavailable),
 		errors.Is(err, ErrApplicationNotFound), errors.Is(err, ErrApplicationAccess), errors.Is(err, ErrApplicationForbidden):
 		writeApplicationError(writer, logger, err)

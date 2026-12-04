@@ -24,6 +24,7 @@ type tracePersistenceView struct {
 
 type applicationStatusView struct {
 	ApplicationID    string                   `json:"applicationId"`
+	State            ApplicationState         `json:"state"`
 	RequestsEnabled  bool                     `json:"requestsEnabled"`
 	ServingStatus    string                   `json:"servingStatus"`
 	LatestOperation  *publicationReceipt      `json:"latestOperation"`
@@ -104,6 +105,7 @@ func (backend *Backend) ApplicationStatus(ctx context.Context, state *RuntimeSta
 	}
 	status := applicationStatusView{
 		ApplicationID:    namespace,
+		State:            app.State,
 		RequestsEnabled:  app.RequestsEnabled,
 		ServingStatus:    backend.applicationServingStatus(app, currentVersion),
 		LatestOperation:  latest,

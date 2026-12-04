@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { cloudMemoryRouter } from "../app/routes";
@@ -70,7 +70,9 @@ test("opens Caller application documentation through the Cloud profile", async (
   expect(requests.mock.calls.filter(([url]) => url === appPath("shared", "/openapi.json"))).toHaveLength(1);
 });
 
-const currentStatus = (status: string) => ({ servingStatus: status, latestOperation: null, lastConfirmation: null, restoreFailure: null });
+const currentStatus = (status: string, state: "Active" | "Deleting" = "Active") => ({
+  state, servingStatus: status, latestOperation: null, lastConfirmation: null, restoreFailure: null,
+});
 const confirmedAt = "2026-11-30T12:34:00Z";
 
 function readCount(requests: ReturnType<typeof mount>["requests"], url: string) {
@@ -474,6 +476,229 @@ function report(valid: boolean, date: string, message?: string) {
 
 const staged = (id: string, validation = report(true, confirmedAt)) =>
   ({ stagedRevisionId: id, current: true, stagedBy: "member@example.test", stagedAt: confirmedAt, validation });
+
+function openDeleteConfirmation() {
+  fireEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
+  return within(screen.getByRole("alertdialog", { name: "Confirm application deletion" }));
+}
+
+function deletionReceipt() {
+  return Response.json({ applicationId: "shared", namespace: "shared", state: "Deleting" }, { status: 202 });
+}
+
+test("confirms the selected application's deletion once even if pack reads fail", async () => {
+  let resolveDelete!: (response: Response) => void;
+  let resolveStaleStatus!: (response: Response) => void;
+  let resolveStatus!: (response: Response) => void;
+  let readMode: "initial" | "stale" | "reconciled" = "initial";
+  const held = new Promise<Response>((resolve) => { resolveDelete = resolve; });
+  const stale = new Promise<Response>((resolve) => { resolveStaleStatus = resolve; });
+  const reconciled = new Promise<Response>((resolve) => { resolveStatus = resolve; });
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === appPath("shared", "/status")) {
+      if (readMode === "stale") return stale;
+      if (readMode === "reconciled") return reconciled;
+      return Response.json(currentStatus("serving"));
+    }
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ message: "Pack storage unavailable." }, { status: 503 });
+    if (url === appPath("shared", "") && init?.method === "DELETE") return held;
+  });
+  await screen.findByText("Pack storage unavailable.");
+  const deletes = () => requests.mock.calls.filter(([, init]) => init?.method === "DELETE");
+  const cancel = openDeleteConfirmation().getByRole("button", { name: "Cancel" });
+  expect(cancel).toHaveFocus();
+  expect(screen.getByText("Permanently delete shared and its packs, traces and history?")).toBeVisible();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  fireEvent.click(cancel);
+  expect(screen.getByRole("button", { name: /^Delete$/ })).toHaveFocus();
+  fireEvent.keyDown(openDeleteConfirmation().getByRole("button", { name: "Cancel" }), { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(deletes()).toHaveLength(0);
+  const confirm = openDeleteConfirmation().getByRole("button", { name: "Delete application" });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  expect(deletes()).toHaveLength(1);
+  expect(deletes()[0]?.[0]).toBe(appPath("shared", ""));
+  readMode = "stale";
+  window.dispatchEvent(new Event("online"));
+  await waitFor(() => expect(readCount(requests, appPath("shared", "/status"))).toBeGreaterThan(1));
+  const readingBeforeAdmission = requests.mock.calls.filter(([url]) => url === appPath("shared", "/status")).at(-1)?.[1]?.signal;
+  readMode = "reconciled";
+  await act(async () => resolveDelete(deletionReceipt()));
+  expect(await screen.findByText("Deleting", { selector: "dd" })).toBeVisible();
+  expect(readingBeforeAdmission?.aborted).toBe(true);
+  await act(async () => resolveStaleStatus(Response.json(currentStatus("serving"))));
+  expect(screen.getByText("Deleting", { selector: "dd" })).toBeVisible();
+  expect(screen.queryByText("Serving", { selector: "dd" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Pack ZIP")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Delete$/ })).not.toBeInTheDocument();
+  await act(async () => resolveStatus(Response.json(currentStatus("not_yet_published"))));
+  expect(await screen.findByText("Active", { selector: "dd" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /^Delete$/ })).toBeEnabled();
+  expect(deletes()).toHaveLength(1);
+});
+
+test.each(["Deleting", "Active"] as const)("reconciles a lost deletion result as %s without replaying it", async (result) => {
+  let connected = true;
+  let state: "Active" | "Deleting" = "Active";
+  let deletes = 0;
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/browser/profile" && !connected) throw new TypeError("Network disconnected");
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === appPath("shared", "/status")) return Response.json(currentStatus("requests_disabled", state));
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("shared", "") && init?.method === "DELETE") {
+      deletes += 1;
+      if (deletes === 2) return deletionReceipt();
+      state = result;
+      connected = false;
+      throw new TypeError("Response lost");
+    }
+  });
+  await screen.findByText("No pack staged.");
+  fireEvent.click(openDeleteConfirmation().getByRole("button", { name: "Delete application" }));
+  await screen.findByText("Disconnected");
+  expect(screen.getByText("The deletion result could not be confirmed. Check application status after reconnecting.")).toBeVisible();
+  connected = true;
+  window.dispatchEvent(new Event("online"));
+  await waitFor(() => expect(readCount(requests, appPath("shared", "/status"))).toBeGreaterThan(1));
+  expect(await screen.findByText(result, { selector: "dd" })).toBeVisible();
+  expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(deletes).toBe(1);
+  if (result === "Deleting") {
+    expect(screen.queryByRole("button", { name: /^Delete$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Staged pack" })).not.toBeInTheDocument();
+  } else {
+    state = "Deleting";
+    fireEvent.click(openDeleteConfirmation().getByRole("button", { name: "Delete application" }));
+    expect(await screen.findByText("Deleting", { selector: "dd" })).toBeVisible();
+    expect(deletes).toBe(2);
+  }
+});
+
+test("refreshes uncertain deletion admission before enabling application writes", async () => {
+  const message = "Could not confirm application deletion. Retry the request.";
+  let resolveStatus!: (response: Response) => void;
+  const reconciled = new Promise<Response>((resolve) => { resolveStatus = resolve; });
+  let deletes = 0;
+  const statusPath = appPath("shared", "/status");
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === statusPath) return deletes ? reconciled : Response.json(currentStatus("serving"));
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [staged("old-pack")] });
+    if (url === appPath("shared", "") && init?.method === "DELETE") {
+      deletes += 1;
+      return Response.json({ message }, { status: 503 });
+    }
+  });
+  await screen.findByText("old-pack");
+  fireEvent.click(openDeleteConfirmation().getByRole("button", { name: "Delete application" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.getByRole("button", { name: /^Delete$/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Rerun validation" })).toBeDisabled();
+  await waitFor(() => expect(readCount(requests, statusPath)).toBe(2));
+  await act(async () => resolveStatus(Response.json(currentStatus("not_yet_published", "Deleting"))));
+  expect(await screen.findByText("Deleting", { selector: "dd" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /^Delete$/ })).not.toBeInTheDocument();
+  expect(deletes).toBe(1);
+});
+
+test("does not restore a deletion hint after a fresh status read finds the application absent", async () => {
+  let status = 200;
+  mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === appPath("shared", "/status")) {
+      if (status === 404) return Response.json({ message: "Application not found." }, { status });
+      if (status === 503) return Response.json({ message: "Status unavailable." }, { status });
+      return Response.json(currentStatus("serving"));
+    }
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("shared", "") && init?.method === "DELETE") {
+      status = 404;
+      return deletionReceipt();
+    }
+  });
+  await screen.findByText("No pack staged.");
+  fireEvent.click(openDeleteConfirmation().getByRole("button", { name: "Delete application" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Application not found.");
+  expect(screen.queryByText("Deleting", { selector: "dd" })).not.toBeInTheDocument();
+  status = 503;
+  fireEvent.click(screen.getByRole("button", { name: "Retry status" }));
+  expect(await screen.findByText("Status unavailable.")).toBeVisible();
+  expect(screen.queryByText("Deleting", { selector: "dd" })).not.toBeInTheDocument();
+});
+
+test("dismisses the owner confirmation when its application scope changes", async () => {
+  const { router, requests } = mount("/applications/shared/management", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner"), app("other", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [] });
+  });
+  await screen.findByText("No pack staged.");
+  openDeleteConfirmation();
+  await act(() => router.navigate("/applications/other/management"));
+  await screen.findByText("No pack staged.");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Delete$/ })).not.toBeInTheDocument();
+  expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+});
+
+test("shows the ordinary Delete permission response and clears management data", async () => {
+  let allowed = true;
+  const denied = () => Response.json({ message: quotaDenied }, { status: 403 });
+  mount("/applications/shared/management", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === appPath("shared", "/status")) return allowed ? Response.json(currentStatus("serving")) : denied();
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: [staged("old-pack")] });
+    if (url === appPath("shared", "") && init?.method === "DELETE") {
+      allowed = false;
+      return denied();
+    }
+  });
+  await screen.findByText("old-pack");
+  fireEvent.click(openDeleteConfirmation().getByRole("button", { name: "Delete application" }));
+  expect(await within(screen.getByRole("region", { name: "Application management" })).findByRole("alert")).toHaveTextContent(quotaDenied);
+  expect(screen.queryByText("old-pack")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Delete$/ })).not.toBeInTheDocument();
+});
+
+test("keeps a prior creation's packs and upload result out of a recreated application", async () => {
+  let state: "Active" | "Deleting" = "Active";
+  let recreated = false;
+  let resolveNewPacks!: (response: Response) => void;
+  let resolveOldUpload!: (response: Response) => void;
+  const oldUpload = new Promise<Response>((resolve) => { resolveOldUpload = resolve; });
+  const newPacks = new Promise<Response>((resolve) => { resolveNewPacks = resolve; });
+  const { requests } = mount("/applications/shared/management", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Owner")] });
+    if (url === appPath("shared", "/status")) return Response.json(currentStatus("not_yet_published", state));
+    if (url === appPath("shared", "/packs?includeValidation=true")) {
+      return recreated ? newPacks : Response.json({ staged: [staged("old-pack")] });
+    }
+    if (url === appPath("shared", "/staging")) return oldUpload;
+  });
+  await screen.findByText("old-pack");
+  fireEvent.change(screen.getByLabelText("Pack ZIP"), { target: { files: [new File(["old data"], "pack.zip")] } });
+  fireEvent.click(screen.getByRole("button", { name: "Upload ZIP" }));
+  expect(await screen.findByRole("button", { name: "Uploading…" })).toBeDisabled();
+  const uploadSignal = requests.mock.calls.find(([url]) => url === appPath("shared", "/staging"))?.[1]?.signal;
+  state = "Deleting";
+  window.dispatchEvent(new Event("online"));
+  await screen.findByText("Deleting", { selector: "dd" });
+  expect(uploadSignal?.aborted).toBe(true);
+
+  recreated = true;
+  state = "Active";
+  window.dispatchEvent(new Event("online"));
+  await screen.findByText("Active", { selector: "dd" });
+  expect(screen.queryByText("old-pack")).not.toBeInTheDocument();
+  await act(async () => resolveOldUpload(Response.json({ stagedRevisionId: "old-result", validation: report(true, confirmedAt) })));
+  expect(screen.queryByText("old-result")).not.toBeInTheDocument();
+  await act(async () => resolveNewPacks(Response.json({ staged: [staged("new-pack")] })));
+  expect(await screen.findByText("new-pack")).toBeVisible();
+});
 
 test("stages the original file and validates its revision after another client stages a new one", async () => {
   const file = new File(["fixture bytes"], "skills.zip", { type: "application/zip" });

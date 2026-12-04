@@ -66,6 +66,13 @@ func newRetentionIntegration(t *testing.T, suffix string, packRemoval func(strin
 
 func startRetentionIntegration(t *testing.T, suffix string, packRemoval func(string, packCandidate) error, browserAssets bool) retentionIntegration {
 	t.Helper()
+	return startRetentionIntegrationWithBackend(t, suffix, packRemoval, browserAssets, nil)
+}
+
+func startRetentionIntegrationWithBackend(t *testing.T, suffix string, packRemoval func(string, packCandidate) error, browserAssets bool,
+	configure func(*Backend, string),
+) retentionIntegration {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 	settings := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, suffix)
@@ -121,6 +128,9 @@ func startRetentionIntegration(t *testing.T, suffix string, packRemoval func(str
 			backend.browser = webhost.StaticHandler(assets, backend.browserIssuerOrigin)
 		} else {
 			backend.browser = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "browser") })
+		}
+		if configure != nil {
+			configure(backend, engine)
 		}
 		return backend
 	}

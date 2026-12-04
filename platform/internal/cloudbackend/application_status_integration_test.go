@@ -245,7 +245,7 @@ func TestApplicationLifecycleStatusIntegration(t *testing.T) {
 	source.update(t, pod)
 	waitStagePlacement(t, backend)
 	unpublished := status()
-	if unpublished.ServingStatus != "not_yet_published" || unpublished.MissionTimeout.Override != nil ||
+	if unpublished.State != ApplicationActive || unpublished.ServingStatus != "not_yet_published" || unpublished.MissionTimeout.Override != nil ||
 		unpublished.MissionTimeout.Effective != "60s" || unpublished.MissionTimeout.Maximum != "120s" {
 		t.Fatalf("unpublished status = %+v", unpublished)
 	}
@@ -302,11 +302,11 @@ func TestApplicationLifecycleStatusIntegration(t *testing.T) {
 	source.update(t, pod)
 	waitStagePlacement(t, backend)
 	sqlExec(t, db, "UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", namespace)
-	if got := status(); got.ServingStatus != "temporarily_unavailable" {
+	if got := status(); got.State != ApplicationDeleting || got.ServingStatus != "temporarily_unavailable" {
 		t.Fatalf("Deleting publication shown as eligible: %+v", got)
 	}
 	sqlExec(t, db, "UPDATE cloud_applications SET requests_enabled=false WHERE namespace=$1", namespace)
-	if got := status(); got.ServingStatus != "requests_disabled" {
+	if got := status(); got.State != ApplicationDeleting || got.ServingStatus != "requests_disabled" {
 		t.Fatalf("disabled state has wrong precedence: %+v", got)
 	}
 	sqlExec(t, db, "ALTER TABLE cloud_publication_requests RENAME TO temporarily_unavailable_receipts")
