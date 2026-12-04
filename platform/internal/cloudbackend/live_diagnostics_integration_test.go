@@ -521,6 +521,13 @@ func openDiagnosticFixtureRelay(t *testing.T, path, bearer, tab, cursor string) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	t.Cleanup(cancel)
+	return openDiagnosticFixtureRelayContext(t, ctx, path, bearer, tab, cursor)
+}
+
+func openDiagnosticFixtureRelayContext(t *testing.T, parent context.Context, path, bearer, tab, cursor string) (*bufio.Reader, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(parent)
+	t.Cleanup(cancel)
 	body := strings.NewReader(mustDiagnosticJSON(map[string]string{"afterCursor": cursor}))
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, path+"/activity/stream", body)
 	if err != nil {
