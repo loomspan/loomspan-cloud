@@ -296,7 +296,6 @@ func TestPublicationRequestIntegration(t *testing.T) {
 				t.Fatalf("legacy unknown receipt migration = %+v (%v)", legacy, err)
 			}
 		}
-		sqlExec(t, db, "UPDATE cloud_applications SET lifecycle_state='Deleting' WHERE namespace=$1", stageNamespace)
 		if err := store.classifyInterrupted(ctx); err != nil {
 			t.Fatal(err)
 		}

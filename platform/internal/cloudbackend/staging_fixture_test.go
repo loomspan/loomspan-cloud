@@ -57,6 +57,13 @@ func (immutableStageApplication) discover(context.Context, string) ([]discoverab
 	return nil, sql.ErrNoRows
 }
 
+func (store immutableStageApplication) findCurrent(_ context.Context, namespace string) (Application, error) {
+	if namespace != store.app.Namespace {
+		return Application{}, sql.ErrNoRows
+	}
+	return store.app, nil
+}
+
 func (immutableStageApplication) listMembers(context.Context, string) ([]applicationMember, error) {
 	return nil, sql.ErrNoRows
 }

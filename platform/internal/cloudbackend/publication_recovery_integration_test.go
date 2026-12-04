@@ -660,7 +660,7 @@ func TestPublicationRecoveryClaimRechecksConcurrentConfirmation(t *testing.T) {
 	observer.pods = map[string]EnginePod{pod.UID: pod}
 	observer.worker = &engineWorker{pod: pod, session: session}
 	recovery := publicationRecovery{ops: newPublicationOperations(t.Context(), store, nil, nil, nil, slog.Default()),
-		store: store, observer: observer, controller: controller}
+		store: store, observer: observer, controller: controller, admissions: &applicationAdmissions{}}
 	type claimResult struct {
 		settled bool
 		err     error

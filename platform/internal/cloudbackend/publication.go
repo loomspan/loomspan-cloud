@@ -44,19 +44,19 @@ func newPublicationOperations(ctx context.Context, store publicationStore,
 	return ops
 }
 
-func (ops *publicationOperations) publish(ctx context.Context, app Application, actor string, selection publishSelection) (publicationReceipt, error) {
-	return ops.runAttempt(ctx, app.Namespace, func(admission context.Context) (publicationIntent, error) {
+func (ops *publicationOperations) publish(ctx context.Context, app Application, actor string, selection publishSelection, release func()) (publicationReceipt, error) {
+	return ops.runAttempt(ctx, app.Namespace, release, func(admission context.Context) (publicationIntent, error) {
 		return ops.store.accept(admission, ops.ctx, app, actor, selection)
 	})
 }
 
-func (ops *publicationOperations) restart(ctx context.Context, app Application, actor string) (publicationReceipt, error) {
-	return ops.runAttempt(ctx, app.Namespace, func(admission context.Context) (publicationIntent, error) {
+func (ops *publicationOperations) restart(ctx context.Context, app Application, actor string, release func()) (publicationReceipt, error) {
+	return ops.runAttempt(ctx, app.Namespace, release, func(admission context.Context) (publicationIntent, error) {
 		return ops.store.acceptRestart(admission, ops.ctx, app, actor)
 	})
 }
 
-func (ops *publicationOperations) runAttempt(ctx context.Context, namespace string, accept func(context.Context) (publicationIntent, error)) (publicationReceipt, error) {
+func (ops *publicationOperations) runAttempt(ctx context.Context, namespace string, release func(), accept func(context.Context) (publicationIntent, error)) (publicationReceipt, error) {
 	ops.mu.Lock()
 	if ops.closed || ops.ctx.Err() != nil {
 		ops.mu.Unlock()
@@ -79,6 +79,8 @@ func (ops *publicationOperations) runAttempt(ctx context.Context, namespace stri
 	if err != nil {
 		return publicationReceipt{}, err
 	}
+	// The committed receipt now owns the hold until its terminal update.
+	release()
 	ops.mu.Lock()
 	restoring := ops.restoring[namespace]
 	ops.mu.Unlock()

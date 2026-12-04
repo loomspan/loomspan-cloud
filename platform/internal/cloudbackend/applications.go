@@ -85,6 +85,7 @@ type applicationAccess struct {
 type applicationStore interface {
 	create(context.Context, string, string) (Application, bool, error)
 	findAccessible(context.Context, string, string, bool) (applicationAccess, error)
+	findCurrent(context.Context, string) (Application, error)
 	discover(context.Context, string) ([]discoverableApplication, error)
 	listMembers(context.Context, string) ([]applicationMember, error)
 	changeMember(context.Context, Application, string, *ApplicationRole) (membershipChange, error)
@@ -104,6 +105,7 @@ type ApplicationOperations struct {
 	store        applicationStore
 	publicOrigin string
 	log          *applicationHistory
+	admissions   applicationAdmissions
 }
 
 func (operations *ApplicationOperations) CreateApplication(ctx context.Context, caller cloudauth.Caller, slug string) (Application, bool, error) {
@@ -186,6 +188,10 @@ func (store postgresApplicationStore) findAccessible(ctx context.Context, email,
 func findApplication(ctx context.Context, query stagingQuery, namespace string) (Application, error) {
 	return scanApplication(query.QueryRowContext(ctx, `SELECT `+applicationColumns+`
 		FROM cloud_applications AS a WHERE a.namespace = $1`, namespace))
+}
+
+func (store postgresApplicationStore) findCurrent(ctx context.Context, namespace string) (Application, error) {
+	return findApplication(ctx, store.db, namespace)
 }
 
 func (store postgresApplicationStore) create(ctx context.Context, email, slug string) (Application, bool, error) {

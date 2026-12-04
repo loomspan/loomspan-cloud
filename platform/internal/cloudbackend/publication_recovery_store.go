@@ -45,7 +45,8 @@ func (store postgresPublicationStore) classifyInterrupted(ctx context.Context) e
 		failure_status = CASE WHEN NOT dispatch_possible THEN 503 END,
 		diagnostic = CASE WHEN NOT dispatch_possible THEN convert_to('Interrupted before dispatch','UTF8')
 			ELSE convert_to($1,'UTF8') END
-		WHERE status = 'pending'
+		WHERE status = 'pending' AND EXISTS (SELECT 1 FROM cloud_applications a
+			WHERE a.namespace = cloud_publication_requests.namespace AND a.lifecycle_state = 'Active')
 		RETURNING namespace, request_id, actor, operation, target_version, status, acceptance_order)
 		SELECT c.namespace, a.history_id::text, c.request_id, c.actor, c.operation, c.target_version, c.status
 		FROM classified c JOIN cloud_applications a ON a.namespace = c.namespace ORDER BY c.acceptance_order`,

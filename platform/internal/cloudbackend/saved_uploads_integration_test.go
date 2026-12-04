@@ -3,6 +3,7 @@ package cloudbackend
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,206 @@ import (
 )
 
 const savedFixtureTraceID = "trace-single-attempt-success"
+
+func TestApplicationDeletionManualSaveAndRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "deletion_saved")
+	issuer, backend := newRESTIssuer(t), New()
+	packRoot, uploadsRoot := t.TempDir(), t.TempDir()
+	keyPath := filepath.Join(t.TempDir(), "variable-key")
+	writeFixtureVariableKey(t, keyPath, 1)
+	deps := StartupDependencies{
+		IssuerTransport: issuer.server.Client().Transport, PackRoot: packRoot, ManualUploadsRoot: uploadsRoot,
+		VariableKeyFile: keyPath, ApplicationHistoryPath: newHistoryFixturePath(t, t.TempDir()), PublicOrigin: fixtureCloudOrigin,
+	}
+	logger := slog.New(slog.DiscardHandler)
+	ready, stop, config := serveFixtureWithConfigPath(t, ctx, backend, fixture, deps, logger, issuer.url)
+	defer stop()
+	waitForStatus(t, ctx, ready, http.StatusOK)
+	base := strings.TrimSuffix(ready, ReadinessPath)
+	state := stateOf(t, backend)
+	ownerBearer := issuer.bearer(t, testissuer.OwnerEmail)
+	owner := verifiedDeletionCaller(t, ctx, state, ownerBearer)
+	observed := openFixture(t, ctx, fixture)
+	defer observed.Close()
+	raw := savedUploadFixtureBytes(t)
+	replacement := bytes.ReplaceAll(raw, []byte("\n"), []byte("\r\n"))
+	uploadID := savedupload.IDForTrace(savedFixtureTraceID)
+	input := func(namespace string, data []byte, overwrite bool) operationInput[savedUploadInput] {
+		return inputValue(savedUploadInput{
+			stream: savedupload.Stream{Raw: bytes.NewReader(data), DeclaredLength: int64(len(data))},
+			confirmation: savedupload.Confirmation{RecordedFacts: savedupload.RecordedFacts{UploadID: uploadID, RecordedNamespace: "default"},
+				Destination: namespace, Overwrite: overwrite},
+		})
+	}
+	assertBytes := func(t *testing.T, base, namespace string, expected []byte) {
+		t.Helper()
+		result := sendSavedCloud(ctx, base, http.MethodGet, namespace, "/"+uploadID+"/raw", ownerBearer, nil)
+		result.want(t, http.StatusOK)
+		if !bytes.Equal(result.body, expected) {
+			t.Fatal("saved upload did not retain the expected bytes")
+		}
+	}
+	type deletionCase struct {
+		slug      string
+		overwrite bool
+		accepted  Application
+		bytes     []byte
+	}
+	cases := []deletionCase{{slug: "save-draft", bytes: raw}, {slug: "overwrite-published", overwrite: true, bytes: replacement}}
+	for i := range cases {
+		item := &cases[i]
+		t.Run(item.slug, func(t *testing.T) {
+			namespace := createStageApplication(t, ctx, base, ownerBearer, item.slug)
+			if item.overwrite {
+				if _, err := backend.SaveUpload(ctx, &state, owner, namespace, input(namespace, raw, false)); err != nil {
+					t.Fatal(err)
+				}
+				pack := stageArchive(t, namespace, "loomspan: {}\n", stageEntry{"asset", "published"})
+				stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), ownerBearer, bytes.NewReader(pack))).revision(t, "unavailable")
+				seedConfirmedPublication(t, state.DB, namespace, stage.RevisionID, "preserved-publication")
+			}
+			reached, release := make(chan struct{}), make(chan struct{})
+			result := make(chan error, 1)
+			quota := backend.checkManualUploadQuota(state.SavedUploads, namespace)
+			go func() {
+				_, err := backend.saveUpload(ctx, &state, owner, namespace, input(namespace, item.bytes, item.overwrite),
+					func(ctx context.Context, observation savedupload.SaveObservation) *consolecore.Error {
+						if domain := quota(ctx, observation); domain != nil {
+							return domain
+						}
+						if (observation.Replaced != nil) != item.overwrite {
+							t.Error("save admission disagreed with overwrite observation")
+						}
+						close(reached)
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+						return nil
+					})
+				result <- err
+			}()
+			select {
+			case <-reached:
+			case err := <-result:
+				t.Fatalf("save ended before reaching rename barrier: %v", err)
+			case <-ctx.Done():
+				t.Fatal("save did not reach rename barrier")
+			}
+			if item.overwrite {
+				assertBytes(t, base, namespace, raw)
+			}
+			var err error
+			item.accepted, err = state.DeleteApplication(ctx, owner, namespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertDeletionRow(t, ctx, observed, item.accepted)
+			close(release)
+			if err := awaitDeletion(t, ctx, result); err != nil {
+				t.Fatal(err)
+			}
+			assertBytes(t, base, namespace, item.bytes)
+			for _, overwrite := range []bool{false, true} {
+				if _, err := backend.SaveUpload(ctx, &state, owner, namespace, func() (savedUploadInput, error) {
+					t.Errorf("new save with overwrite=%t read input after Delete", overwrite)
+					return savedUploadInput{}, nil
+				}); !errors.Is(err, errApplicationDeleting) {
+					t.Fatalf("later save = %v", err)
+				}
+			}
+			sendSavedCloud(ctx, base, http.MethodDelete, namespace, "/"+uploadID, ownerBearer, nil).want(t, 409, `"reason":"Deleting"`)
+			assertBytes(t, base, namespace, item.bytes)
+		})
+		if t.Failed() {
+			return
+		}
+	}
+	independent := createStageApplication(t, ctx, base, ownerBearer, "independent")
+	independentPack := stageArchive(t, independent, "loomspan: {}\n", stageEntry{"asset", "ordinary restore"})
+	staged := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, independent), ownerBearer, bytes.NewReader(independentPack))).revision(t, "unavailable")
+	seedConfirmedPublication(t, state.DB, independent, staged.RevisionID, "independent-current")
+	stop()
+
+	restarted := New()
+	tls := makeStageTLS(t)
+	restoredNamespaces := make(chan string, 4)
+	peer := tls.peer(t, publicationObservationPeer(restarted, jvmOne, func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/internal/v1/publish" || request.ParseMultipartForm(2<<20) != nil {
+			t.Error("unexpected ordinary startup engine request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var wire publicationWireInputs
+		if err := json.Unmarshal([]byte(request.FormValue("metadata")), &wire.metadata); err != nil {
+			t.Error("could not read ordinary restore metadata")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		restoredNamespaces <- wire.metadata.Namespace
+		w.WriteHeader(http.StatusNoContent)
+	}, func() string { return "[]" }))
+	setStageObserver(restarted, tls.client(t, peer, restarted.proxy.expectedVersion), func(ctx context.Context, _ *slog.Logger, update podUpdate) {
+		pod := publicationPod("manual-restart", false)
+		update(map[string]EnginePod{pod.UID: pod}, true)
+		<-ctx.Done()
+	})
+	ready, stopRestart := serveFixtureFromConfig(t, ctx, restarted, config, deps, logger)
+	defer stopRestart()
+	waitForStatus(t, ctx, ready, http.StatusOK)
+	base = strings.TrimSuffix(ready, ReadinessPath)
+	newState := stateOf(t, restarted)
+	if namespace := awaitDeletion(t, ctx, restoredNamespaces); namespace != independent {
+		t.Fatalf("restarted backend tried to restore %s; only %s is Active", namespace, independent)
+	}
+	store := newState.publications.store.(postgresPublicationStore)
+	if planned, err := store.restoreNamespaces(ctx); err != nil || len(planned) != 1 || planned[0] != independent {
+		t.Fatalf("restarted restore plan = %v, %v", planned, err)
+	}
+	mcpFixture := reviewedPackFixture{ctx: ctx, base: base, issuer: issuer}
+	mcp := fixtureMCP(t, mcpFixture, testissuer.OwnerEmail)
+	for _, item := range cases {
+		assertDeletionRow(t, ctx, newState.DB, item.accepted)
+		response, err := doPostApplication(ctx, base, ownerBearer, fmt.Sprintf(`{"slug":%q}`, item.slug))
+		if err != nil || response.status != http.StatusConflict {
+			t.Fatalf("restarted REST Create = %d %s, %v", response.status, response.body, err)
+		}
+		mcpResult := mcpTool(t, mcpFixture, mcp, "create_application", mcpArgs{"slug": item.slug})
+		mcpExpectError(t, mcpResult, "Application is deleting and its slug is reserved.")
+		for _, body := range [][]byte{response.body, mcpResult.Structured} {
+			var rejected struct {
+				ApplicationID string
+				State         ApplicationState
+			}
+			if err := json.Unmarshal(body, &rejected); err != nil || rejected.ApplicationID != item.accepted.Namespace || rejected.State != ApplicationDeleting {
+				t.Fatalf("reserved slug response = %s, %v", body, err)
+			}
+		}
+		assertBytes(t, base, item.accepted.Namespace, item.bytes)
+		if item.overwrite {
+			pack := stageArchive(t, item.accepted.Namespace, "loomspan: {}\n", stageEntry{"asset", "published"})
+			current, err := currentConfirmedPublication(ctx, newState.DB, item.accepted.Namespace)
+			if err != nil || current.Version != "preserved-publication" || current.Digest != sha256.Sum256(pack) {
+				t.Fatalf("restarted publication = %+v, %v", current, err)
+			}
+			stored, err := (packStore{packRoot}).read(item.accepted.Namespace, current.Digest)
+			if err != nil || !bytes.Equal(stored, pack) {
+				t.Fatalf("restarted pack differs: %v", err)
+			}
+		}
+	}
+	if _, err := restarted.SaveUpload(ctx, &newState, owner, independent, input(independent, raw, false)); err != nil {
+		t.Fatal(err)
+	}
+	assertBytes(t, base, independent, raw)
+	select {
+	case namespace := <-restoredNamespaces:
+		t.Fatalf("unexpected additional startup engine exchange for %s", namespace)
+	default:
+	}
+}
 
 func savedUploadFixtureBytes(t *testing.T) []byte {
 	t.Helper()
@@ -194,10 +395,12 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 		if got := call(t, "GET", fixture.namespace, item+"/raw", fixture.owner, nil); !bytes.Equal(got.body, replacement) {
 			t.Fatal("incompatible original raw download differs")
 		}
-		call(t, "DELETE", fixture.namespace, item, fixture.owner, nil).want(t, 204)
-		call(t, "GET", fixture.namespace, item+"/raw", fixture.owner, nil).want(t, 404)
+		call(t, "DELETE", fixture.namespace, item, fixture.owner, nil).want(t, 409, `"reason":"Deleting"`)
+		if got := call(t, "GET", fixture.namespace, item+"/raw", fixture.owner, nil); !bytes.Equal(got.body, replacement) {
+			t.Fatal("lifecycle refusal changed the incompatible original")
+		}
 		if got := call(t, "GET", alternate, item+"/raw", manager, nil); !bytes.Equal(got.body, raw) {
-			t.Fatal("removal affected another destination")
+			t.Fatal("lifecycle refusal affected another destination")
 		}
 		call(t, "DELETE", alternate, item, manager, nil).want(t, 204)
 		call(t, "GET", alternate, item, manager, nil).want(t, 404)

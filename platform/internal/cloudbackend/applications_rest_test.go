@@ -59,6 +59,13 @@ func (store *applicationSpy) discover(context.Context, string) ([]discoverableAp
 	return nil, nil
 }
 
+func (store *applicationSpy) findCurrent(_ context.Context, namespace string) (Application, error) {
+	if namespace != store.app.Namespace {
+		return Application{}, sql.ErrNoRows
+	}
+	return store.app, store.lookupErr
+}
+
 func (*applicationSpy) listMembers(context.Context, string) ([]applicationMember, error) {
 	return nil, errors.New("unexpected member listing")
 }

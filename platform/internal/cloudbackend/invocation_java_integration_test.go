@@ -1,6 +1,7 @@
 package cloudbackend
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,7 +19,220 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
+
+func TestApplicationDeletionFinalTraceWriteRealJava(t *testing.T) {
+	jar := os.Getenv("LOOMSPAN_TEST_STAGE_ENGINE_JAR")
+	if jar == "" {
+		t.Skip("set LOOMSPAN_TEST_STAGE_ENGINE_JAR to the packaged pinned engine JAR")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "deletion_java")
+	traceRoot := t.TempDir()
+	address, arm, marker, release := startFinalTraceWriteGate(t, ctx)
+	tls := makeStageTLS(t)
+	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, traceRoot, "-agentlib:jdwp=transport=dt_socket,server=n,suspend=n,address="+address)
+	backend := New()
+	backend.proxy.expectedVersion = stageFrameworkVersion(t)
+	setStageObserver(backend, tls.client(t, peer, backend.proxy.expectedVersion), func(ctx context.Context, _ *slog.Logger, update podUpdate) {
+		pod := publicationPod("deletion-java", false)
+		pod.Ready = true
+		update(map[string]EnginePod{pod.UID: pod}, true)
+		<-ctx.Done()
+	})
+	issuer := newRESTIssuer(t)
+	base, stop := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
+	defer stop()
+	state := stateOf(t, backend)
+	ownerBearer := issuer.bearer(t, testissuer.OwnerEmail)
+	owner := verifiedDeletionCaller(t, ctx, state, ownerBearer)
+	namespace := createStageApplication(t, ctx, base, ownerBearer, "trace-writer")
+	membershipCall(t, ctx, base, namespace, ownerBearer, http.MethodPut, "/members", memberBody(fixtureCallerEmail, CallerRole)).want(t, 204)
+	if err := state.SetApplicationTracePolicy(ctx, owner, namespace, inputValue("ALWAYS")); err != nil {
+		t.Fatal(err)
+	}
+	waitStagePlacement(t, backend)
+	stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, namespace), ownerBearer, bytes.NewReader(authoredStageSample(t, namespace)))).revision(t, "completed")
+	receipt := publicationCall(ctx, http.MethodPost, base, namespace, ownerBearer, stage.RevisionID).receipt(t, 200, publicationSucceeded)
+	var original applicationclient.NamespacePublication
+	eventually(t, "old authenticated deployment", func() bool {
+		observation := backend.EngineObservations().Current
+		if observation != nil && observation.Connected {
+			for _, row := range observation.Instance.Namespaces {
+				if row.Namespace == namespace && row.PublicationVersion != nil && *row.PublicationVersion == receipt.TargetVersion &&
+					row.TracePersistencePolicy == "ALWAYS" && row.GenerationID != "" {
+					original = row
+					return true
+				}
+			}
+		}
+		return false
+	})
+	callerBearer := issuer.bearer(t, fixtureCallerEmail)
+	arm()
+	const body = `{"skill":"echo","input":{"text":"held-final-trace"}}`
+	invoked := make(chan publishHTTPResult, 1)
+	go func() { invoked <- invokeCall(ctx, base, namespace, callerBearer, strings.NewReader(body)) }()
+	line := marker()
+	session, ok := strings.CutPrefix(line, "TRACE_COMPLETED ")
+	if !ok || !retainedUUID.MatchString(session) {
+		t.Fatalf("unexpected final writer marker: %q", line)
+	}
+	t.Logf("Pinned Framework completion append suspended for the invoking root session %s", session)
+	pattern := filepath.Join(traceRoot, namespace, session+".*.execution-trace.ndjson")
+	files, err := filepath.Glob(pattern)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("final trace already visible at writer entry: %v, %v", files, err)
+	}
+	activeFiles, err := filepath.Glob(pattern + ".in-progress")
+	if err != nil || len(activeFiles) != 1 {
+		t.Fatalf("expected one in-progress trace for the writer session, got %d, %v", len(activeFiles), err)
+	}
+	accepted, err := state.DeleteApplication(ctx, owner, namespace)
+	if err != nil || accepted.State != ApplicationDeleting {
+		t.Fatalf("deletion while the final trace append is suspended: %+v, %v", accepted, err)
+	}
+	observed := openFixture(t, ctx, fixture)
+	defer observed.Close()
+	assertDeletionRow(t, ctx, observed, accepted)
+	for _, input := range []string{body, `{"skill":`} {
+		invokeCall(ctx, base, namespace, callerBearer, strings.NewReader(input)).want(t, 409, `"reason":"Deleting"`, `"outcome":"rejected_before_execution"`)
+	}
+	mcp := fixtureMCP(t, reviewedPackFixture{ctx: ctx, base: base, issuer: issuer}, fixtureCallerEmail)
+	for _, arguments := range []mcpArgs{
+		{"applicationId": namespace, "skill": "echo", "arguments": map[string]string{"text": "new"}},
+		{"applicationId": namespace, "skill": "echo", "arguments": map[string]any{}, "files": []mcpArgs{{"path": "unused", "filename": "unused", "contentType": "text/plain", "dataBase64": "!"}}},
+	} {
+		result, err := mcp.CallResult(ctx, "invoke_skill", arguments)
+		if err != nil || !result.IsError || !bytes.Contains(result.Structured, []byte(`"reason":"Deleting"`)) ||
+			!bytes.Contains(result.Structured, []byte(`"outcome":"rejected_before_execution"`)) {
+			t.Fatalf("later MCP Invoke = %+v, %v", result, err)
+		}
+	}
+	var entries int
+	if err := state.history.db.QueryRowContext(ctx, "SELECT count(*) FROM invocations WHERE application_id = ?", accepted.historyID).Scan(&entries); err != nil || entries != 1 {
+		t.Fatalf("invocation history while writer held = %d, %v", entries, err)
+	}
+	target, ok := backend.InvokeTarget(namespace)
+	if !ok {
+		t.Fatal("old engine is no longer observable while the trace is held")
+	}
+	snapshot, err := state.publications.refresh(ctx, target.Identity)
+	if err != nil || !slices.ContainsFunc(snapshot.Namespaces, func(row applicationclient.NamespacePublication) bool { return reflect.DeepEqual(row, original) }) {
+		t.Fatalf("old namespace generation changed while the trace was held: %v, %v", snapshot.Namespaces, err)
+	}
+	readEngineLog := func() []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(logDir, "java.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if got := bytes.Count(readEngineLog(), []byte("MILESTONE_INVOKE_STARTED ")); got != 1 {
+		t.Fatalf("Java started %d invocations before release", got)
+	}
+	release()
+	select {
+	case result := <-invoked:
+		result.want(t, 200, `"sessionId":"`+session+`"`, `"result":"staged/held-final-trace"`)
+	case <-ctx.Done():
+		t.Fatal("original invocation did not finish after releasing the trace writer")
+	}
+	files, err = filepath.Glob(pattern)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("finished trace count = %d, %v", len(files), err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil || !bytes.Contains(data, []byte(`"recordType":"TRACE_COMPLETED"`)) || !bytes.Contains(data, []byte(session)) {
+		t.Fatalf("finished trace missing its completion record or session: %v", err)
+	}
+	if got := bytes.Count(readEngineLog(), []byte("MILESTONE_INVOKE_STARTED ")); got != 1 {
+		t.Fatalf("Java started %d invocations after release", got)
+	}
+}
+
+func startFinalTraceWriteGate(t *testing.T, ctx context.Context) (string, func(), func() string, func()) {
+	t.Helper()
+	gateCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(gateCtx, stageJavaLauncher(), "--add-modules", "jdk.jdi", "testdata/deletion/FinalTraceWriteGate.java")
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	lines := make(chan string, 4)
+	done := make(chan struct{})
+	var processErr error
+	go func() {
+		scanner := bufio.NewScanner(output)
+		for scanner.Scan() {
+			select {
+			case lines <- scanner.Text():
+			case <-gateCtx.Done():
+			}
+		}
+		close(lines)
+		processErr = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() { cancel(); _ = input.Close(); <-done })
+	read := func() string {
+		t.Helper()
+		select {
+		case line, ok := <-lines:
+			if ok {
+				return line
+			}
+			<-done
+			t.Fatalf("JDI gate exited: %v\n%s", processErr, stderr.String())
+		case <-gateCtx.Done():
+			t.Fatal("timed out waiting for the JDI gate")
+		}
+		return ""
+	}
+	line := read()
+	address, ok := strings.CutPrefix(line, "LISTENING ")
+	if !ok || !strings.HasPrefix(address, "127.0.0.1:") {
+		t.Fatalf("unexpected JDI listener: %q", line)
+	}
+	send := func(command string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(input, command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arm := func() {
+		t.Helper()
+		send("arm")
+		if line := read(); line != "ARMED" {
+			t.Fatalf("unexpected JDI arm response: %q", line)
+		}
+	}
+	return address, arm, read, func() {
+		t.Helper()
+		send("release")
+		select {
+		case <-done:
+			if processErr != nil {
+				t.Fatalf("JDI gate failed to detach: %v\n%s", processErr, stderr.String())
+			}
+		case <-gateCtx.Done():
+			t.Fatal("JDI gate did not detach")
+		}
+	}
+}
 
 func TestInvokeRealJavaIntegration(t *testing.T) {
 	jar := os.Getenv("LOOMSPAN_TEST_STAGE_ENGINE_JAR")

@@ -188,7 +188,7 @@ func (loop startupLoop) run(ctx context.Context, current *atomic.Pointer[Runtime
 		loop.logger.Warn("Cloud saved upload analysis cache unavailable", "error", err)
 	}
 	recovery := &publicationRecovery{ops: state.publications, store: store, observer: &loop.controller.proxy.observer,
-		controller: loop.controller}
+		controller: loop.controller, admissions: &state.Applications.admissions}
 	state.logger = loop.logger
 	state.publications.workers.Go(recovery.run)
 	state.reloadChanged = make(chan struct{})

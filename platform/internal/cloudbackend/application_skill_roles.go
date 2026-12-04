@@ -54,10 +54,11 @@ func (operations *ApplicationOperations) DeleteSkillRole(ctx context.Context, ca
 }
 
 func (operations *ApplicationOperations) editSkillRole(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string], remove bool) error {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	name, err := read()
 	if err != nil {
 		return err
@@ -116,10 +117,11 @@ func (operations *ApplicationOperations) RevokeSkillRole(ctx context.Context, ca
 }
 
 func (operations *ApplicationOperations) editSkillRoleGrant(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[skillRoleGrant], remove bool) error {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	grant, err := read()
 	if err != nil {
 		return err

@@ -55,10 +55,11 @@ func (operations *ApplicationOperations) ListIntegrations(ctx context.Context, c
 }
 
 func (operations *ApplicationOperations) CreateIntegration(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) (applicationIntegration, error) {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return applicationIntegration{}, err
 	}
+	defer release()
 	name, err := read()
 	if err != nil {
 		return applicationIntegration{}, err
@@ -81,10 +82,11 @@ func (operations *ApplicationOperations) CreateIntegration(ctx context.Context, 
 }
 
 func (operations *ApplicationOperations) IssueIntegrationKey(ctx context.Context, caller cloudauth.Caller, namespace, integrationID string) (issuedIntegrationKey, error) {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return issuedIntegrationKey{}, err
 	}
+	defer release()
 	var entropy [32]byte
 	rand.Read(entropy[:])
 	secret := integrationKeyPrefix + base64.RawURLEncoding.EncodeToString(entropy[:])
@@ -103,10 +105,11 @@ func (operations *ApplicationOperations) IssueIntegrationKey(ctx context.Context
 }
 
 func (operations *ApplicationOperations) RevokeIntegrationKey(ctx context.Context, caller cloudauth.Caller, namespace, integrationID, keyID string) error {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	defer cancel()
 	if err := operations.store.revokeIntegrationKey(ctx, app, integrationID, keyID); err != nil {

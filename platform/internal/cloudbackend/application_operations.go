@@ -2,7 +2,9 @@ package cloudbackend
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,7 +20,7 @@ func inputValue[T any](value T) operationInput[T] {
 	return func() (T, error) { return value, nil }
 }
 
-func (operations *ApplicationOperations) admitWrite(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission) (Application, error) {
+func (operations *ApplicationOperations) requireActiveApplication(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission) (Application, error) {
 	app, err := operations.RequireApplication(ctx, caller, namespace, permission)
 	if err == nil && app.State == ApplicationDeleting {
 		return Application{}, errApplicationDeleting
@@ -26,16 +28,41 @@ func (operations *ApplicationOperations) admitWrite(ctx context.Context, caller 
 	return app, err
 }
 
+func (operations *ApplicationOperations) admitWrite(ctx context.Context, caller cloudauth.Caller, namespace string, permission ApplicationPermission) (Application, *applicationAdmission, func(), error) {
+	app, err := operations.requireActiveApplication(ctx, caller, namespace, permission)
+	if err != nil {
+		return Application{}, nil, nil, err
+	}
+	entry, unlock := operations.admissions.lock(namespace)
+	defer unlock()
+	attempt, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	current, err := operations.store.findCurrent(attempt, namespace)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Application{}, nil, nil, ErrApplicationNotFound
+	case err != nil:
+		return Application{}, nil, nil, fmt.Errorf("%w: %w", ErrApplicationAccess, err)
+	case current.historyID != app.historyID || current.OwnerID != app.OwnerID:
+		return Application{}, nil, nil, ErrApplicationNotFound
+	case current.State == ApplicationDeleting:
+		return Application{}, nil, nil, errApplicationDeleting
+	default:
+		return current, entry, entry.hold(), nil
+	}
+}
+
 func (state *RuntimeState) Stage(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[[]byte]) (stageResult, error) {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, admission, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return stageResult{}, err
 	}
+	defer release()
 	data, err := read()
 	if err != nil {
 		return stageResult{}, err
 	}
-	return state.staging.stage(ctx, app, caller, data)
+	return state.staging.stage(ctx, app, caller, data, admission)
 }
 
 type promotionSelection struct {
@@ -48,10 +75,11 @@ type promotionSourceError struct{ error }
 func (err promotionSourceError) Unwrap() error { return err.error }
 
 func (state *RuntimeState) Promote(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[promotionSelection]) (stageResult, error) {
-	destination, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	destination, admission, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return stageResult{}, err
 	}
+	defer release()
 	selection, err := read()
 	if err != nil {
 		return stageResult{}, err
@@ -74,14 +102,15 @@ func (state *RuntimeState) Promote(ctx context.Context, caller cloudauth.Caller,
 	if err != nil {
 		return stageResult{}, err
 	}
-	return state.staging.stage(ctx, destination, caller, data)
+	return state.staging.stage(ctx, destination, caller, data, admission)
 }
 
 func (state *RuntimeState) Validate(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) (stageResult, error) {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, admission, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return stageResult{}, err
 	}
+	defer release()
 	id, err := read()
 	if err != nil {
 		return stageResult{}, err
@@ -89,14 +118,15 @@ func (state *RuntimeState) Validate(ctx context.Context, caller cloudauth.Caller
 	if strings.TrimSpace(id) == "" {
 		return stageResult{}, invalidApplicationInput("Send one JSON object with a stagedRevisionId string.")
 	}
-	return state.staging.revalidate(ctx, app, id)
+	return state.staging.revalidate(ctx, app, id, admission)
 }
 
 func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[publishSelection]) (publicationReceipt, error) {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return publicationReceipt{}, err
 	}
+	defer release()
 	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
 		return publicationReceipt{}, err
 	}
@@ -110,21 +140,22 @@ func (state *RuntimeState) Publish(ctx context.Context, caller cloudauth.Caller,
 	if selection.currentStagedRevisionID != "" && strings.TrimSpace(selection.currentStagedRevisionID) == "" {
 		return publicationReceipt{}, invalidApplicationInput("Send currentStagedRevisionId as a nonblank string when confirming a selection.")
 	}
-	return state.publications.publish(ctx, app, caller.Email(), selection)
+	return state.publications.publish(ctx, app, caller.Email(), selection, release)
 }
 
 func (state *RuntimeState) Restart(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[struct{}]) (publicationReceipt, error) {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return publicationReceipt{}, err
 	}
+	defer release()
 	if err := state.publications.store.activeRequest(ctx, namespace); err != nil {
 		return publicationReceipt{}, err
 	}
 	if _, err := read(); err != nil {
 		return publicationReceipt{}, err
 	}
-	return state.publications.restart(ctx, app, caller.Email())
+	return state.publications.restart(ctx, app, caller.Email(), release)
 }
 
 func (state *RuntimeState) PublicationRequest(ctx context.Context, caller cloudauth.Caller, namespace, id string) (publicationReceipt, error) {
@@ -232,10 +263,11 @@ func (state *RuntimeState) ListApplicationVariables(ctx context.Context, caller 
 }
 
 func (state *RuntimeState) SetApplicationVariable(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[variableEdit]) error {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	edit, err := read()
 	if err != nil {
 		return err
@@ -252,10 +284,11 @@ func (state *RuntimeState) SetApplicationVariable(ctx context.Context, caller cl
 }
 
 func (state *RuntimeState) RemoveApplicationVariable(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) error {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	name, err := read()
 	if err != nil {
 		return err
@@ -269,10 +302,11 @@ func (state *RuntimeState) RemoveApplicationVariable(ctx context.Context, caller
 }
 
 func (state *RuntimeState) SetApplicationRequests(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[bool]) error {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	enabled, err := read()
 	if err != nil {
 		return err
@@ -289,23 +323,27 @@ func (state *RuntimeState) SetApplicationRequests(ctx context.Context, caller cl
 }
 
 func (state *RuntimeState) SetApplicationTracePolicy(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[string]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
+	defer release()
 	policy, err := read()
 	if err != nil {
 		return err
 	}
-	return setTracePersistencePolicy(ctx, state.DB, namespace, policy)
+	return setTracePersistencePolicy(ctx, state.DB, app, policy)
 }
 
 func (state *RuntimeState) SetApplicationMissionTimeout(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[*string]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
+	defer release()
 	override, err := read()
 	if err != nil {
 		return err
 	}
-	return setMissionTimeoutOverride(ctx, state.DB, namespace, state.Startup.MissionTimeout, override)
+	return setMissionTimeoutOverride(ctx, state.DB, app, state.Startup.MissionTimeout, override)
 }

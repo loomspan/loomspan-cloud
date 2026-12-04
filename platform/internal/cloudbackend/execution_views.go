@@ -19,9 +19,11 @@ func (state *RuntimeState) GetApplicationExecutionViews(ctx context.Context, cal
 }
 
 func (state *RuntimeState) SetApplicationExecutionViews(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[bool]) error {
-	if _, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission); err != nil {
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	if err != nil {
 		return err
 	}
+	defer release()
 	enabled, err := read()
 	if err != nil {
 		return err
@@ -33,7 +35,7 @@ func (state *RuntimeState) SetApplicationExecutionViews(ctx context.Context, cal
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	if _, err := lockAdmittedApplication(ctx, tx, app); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET execution_views_enabled = $2 WHERE namespace = $1", namespace, enabled); err != nil {

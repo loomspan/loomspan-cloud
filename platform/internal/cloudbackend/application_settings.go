@@ -36,7 +36,7 @@ func setRequestsEnabled(ctx context.Context, db *sql.DB, admitted Application, e
 	return true, nil
 }
 
-func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, policy string) error {
+func setTracePersistencePolicy(ctx context.Context, db *sql.DB, admitted Application, policy string) error {
 	switch policy {
 	case "NEVER", "ONERROR", "ALWAYS":
 	default:
@@ -49,16 +49,16 @@ func setTracePersistencePolicy(ctx context.Context, db *sql.DB, namespace, polic
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET trace_persistence = $2 WHERE namespace = $1", namespace, policy); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET trace_persistence = $2 WHERE namespace = $1", admitted.Namespace, policy); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, namespace string, policy cloudconfig.MissionTimeoutPolicy, input *string) error {
+func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, admitted Application, policy cloudconfig.MissionTimeoutPolicy, input *string) error {
 	var override *time.Duration
 	if input != nil {
 		duration, err := time.ParseDuration(*input)
@@ -74,10 +74,10 @@ func setMissionTimeoutOverride(ctx context.Context, db *sql.DB, namespace string
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := lockApplication(ctx, tx, namespace); err != nil {
+	if _, err := lockAdmittedApplication(ctx, tx, admitted); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET mission_timeout_override_ns = $2 WHERE namespace = $1", namespace, override); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE cloud_applications SET mission_timeout_override_ns = $2 WHERE namespace = $1", admitted.Namespace, override); err != nil {
 		return err
 	}
 	return tx.Commit()

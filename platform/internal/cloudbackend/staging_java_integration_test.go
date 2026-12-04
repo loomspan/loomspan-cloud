@@ -28,17 +28,21 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 )
 
-func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS, traceRoot string) (string, string, func()) {
-	t.Helper()
-	if !filepath.IsAbs(jar) {
-		t.Fatal("LOOMSPAN_TEST_STAGE_ENGINE_JAR must be an absolute path")
-	}
+func stageJavaLauncher() string {
 	launcher := "java"
 	if home := os.Getenv("JAVA_HOME"); home != "" {
 		launcher = filepath.Join(home, "bin", "java")
 		if runtime.GOOS == "windows" {
 			launcher += ".exe"
 		}
+	}
+	return launcher
+}
+
+func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFixtureTLS, traceRoot string, jvmArgs ...string) (string, string, func()) {
+	t.Helper()
+	if !filepath.IsAbs(jar) {
+		t.Fatal("LOOMSPAN_TEST_STAGE_ENGINE_JAR must be an absolute path")
 	}
 	dir := t.TempDir()
 	if traceRoot == "" {
@@ -60,7 +64,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 	}
 	defer log.Close()
 	runCtx, stop := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, launcher,
+	cmd := exec.CommandContext(runCtx, stageJavaLauncher(), append(jvmArgs,
 		"-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Dloader.path="+loaderPath, "-cp", jar,
 		"org.springframework.boot.loader.launch.PropertiesLauncher",
 		"--spring.profiles.active=k3s,milestone-fixture",
@@ -70,7 +74,7 @@ func launchStageJava(t *testing.T, ctx context.Context, jar string, tls stageFix
 		"--LOOMSPAN_ENGINE_TRUST_CERTIFICATE="+fileURI("ca.pem"), "--LOOMSPAN_CONSOLE_API_KEY="+stageKey,
 		"--loomspan.execution-trace.directory="+traceRoot,
 		"--server.tomcat.basedir="+dir, "--server.tomcat.accesslog.enabled=true", "--server.tomcat.accesslog.directory="+dir,
-		"--server.tomcat.accesslog.pattern=%m %U %s", "--server.tomcat.accesslog.buffered=false")
+		"--server.tomcat.accesslog.pattern=%m %U %s", "--server.tomcat.accesslog.buffered=false")...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(strings.ToUpper(entry), "=")

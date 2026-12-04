@@ -109,10 +109,11 @@ func (operations *ApplicationOperations) RemoveMember(ctx context.Context, calle
 var errMembershipUnavailable = errors.New("could not access application memberships")
 
 func (operations *ApplicationOperations) editMember(ctx context.Context, caller cloudauth.Caller, namespace string, read operationInput[applicationMember], remove bool) error {
-	app, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
+	app, _, release, err := operations.admitWrite(ctx, caller, namespace, OwnerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	member, err := read()
 	if err != nil {
 		return err

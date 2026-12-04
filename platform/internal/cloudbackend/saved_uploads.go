@@ -71,7 +71,13 @@ type savedUploadInput struct {
 func (backend *Backend) SaveUpload(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
 	read operationInput[savedUploadInput],
 ) (savedupload.Upload, error) {
-	app, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
+	return backend.saveUpload(ctx, state, caller, namespace, read, backend.checkManualUploadQuota(state.SavedUploads, namespace))
+}
+
+func (backend *Backend) saveUpload(ctx context.Context, state *RuntimeState, caller cloudauth.Caller, namespace string,
+	read operationInput[savedUploadInput], admitQuota func(context.Context, savedupload.SaveObservation) *consolecore.Error,
+) (savedupload.Upload, error) {
+	app, err := state.Applications.requireActiveApplication(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return savedupload.Upload{}, err
 	}
@@ -82,8 +88,7 @@ func (backend *Backend) SaveUpload(ctx context.Context, state *RuntimeState, cal
 	if _, ok := backend.manualUploadLimit(app.Namespace); !ok {
 		return savedupload.Upload{}, errManualUploadQuotaUnavailable
 	}
-	result, domain := state.SavedUploads.ConfirmSave(ctx, app.Namespace, input.stream, input.confirmation,
-		backend.checkManualUploadQuota(state.SavedUploads, app.Namespace))
+	result, domain := state.SavedUploads.ConfirmSave(ctx, app.Namespace, input.stream, input.confirmation, admitQuota)
 	return result, uploadDomain(domain)
 }
 
@@ -159,10 +164,11 @@ func (state *RuntimeState) openSavedUploadRange(ctx context.Context, caller clou
 }
 
 func (state *RuntimeState) DeleteSavedUpload(ctx context.Context, caller cloudauth.Caller, namespace, uploadID string) error {
-	app, err := state.Applications.RequireApplication(ctx, caller, namespace, ManagerPermission)
+	app, _, release, err := state.Applications.admitWrite(ctx, caller, namespace, ManagerPermission)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return uploadDomain(state.SavedUploads.DeleteByID(app.Namespace, uploadID))
 }
 

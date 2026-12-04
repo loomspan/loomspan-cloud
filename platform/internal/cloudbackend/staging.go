@@ -286,7 +286,7 @@ func newStagingOperations(ctx context.Context, store stagingStore, missionTimeou
 	}
 }
 
-func (operations *stagingOperations) stage(ctx context.Context, app Application, actor cloudauth.Caller, data []byte) (stageResult, error) {
+func (operations *stagingOperations) stage(ctx context.Context, app Application, actor cloudauth.Caller, data []byte, admission *applicationAdmission) (stageResult, error) {
 	pack, err := publicationpack.Inspect(app.Namespace, data)
 	if err != nil {
 		return stageResult{}, err
@@ -298,11 +298,11 @@ func (operations *stagingOperations) stage(ctx context.Context, app Application,
 	if revision.Report != nil {
 		return stageResult{revision.ID, completedFeedback(revision.Report, revision.CheckedAt)}, nil
 	}
-	attempt := operations.claim(revisionKey{app.Namespace, revision.ID}, app, data, pack.Variables, false)
+	attempt := operations.claim(revisionKey{app.Namespace, revision.ID}, app, data, pack.Variables, false, admission)
 	return waitForStageAttempt(ctx, revision.ID, attempt, false)
 }
 
-func (operations *stagingOperations) revalidate(ctx context.Context, app Application, id string) (stageResult, error) {
+func (operations *stagingOperations) revalidate(ctx context.Context, app Application, id string, admission *applicationAdmission) (stageResult, error) {
 	key := revisionKey{app.Namespace, id}
 	readCtx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
 	app, digest, err := operations.store.selectRevision(readCtx, key)
@@ -323,7 +323,7 @@ func (operations *stagingOperations) revalidate(ctx context.Context, app Applica
 	if err != nil {
 		return stageResult{}, fmt.Errorf("%w: %w", errValidationUnavailable, err)
 	}
-	attempt := operations.claim(key, app, data, pack.Variables, true)
+	attempt := operations.claim(key, app, data, pack.Variables, true, admission)
 	return waitForStageAttempt(ctx, id, attempt, true)
 }
 
@@ -340,7 +340,7 @@ func waitForStageAttempt(ctx context.Context, id string, attempt *stageAttempt, 
 	}
 }
 
-func (operations *stagingOperations) claim(key revisionKey, app Application, data []byte, variables publicationpack.Discovery, explicit bool) *stageAttempt {
+func (operations *stagingOperations) claim(key revisionKey, app Application, data []byte, variables publicationpack.Discovery, explicit bool, admission *applicationAdmission) *stageAttempt {
 	operations.mu.Lock()
 	defer operations.mu.Unlock()
 	// With no cached report, Stage shares the oldest active attempt for
@@ -355,6 +355,7 @@ func (operations *stagingOperations) claim(key revisionKey, app Application, dat
 		return attempt
 	}
 	operations.active[key] = append(operations.active[key], attempt)
+	release := admission.hold()
 	operations.workers.Go(func() {
 		result := operations.validate(key, app, data, variables, explicit)
 		operations.mu.Lock()
@@ -367,6 +368,7 @@ func (operations *stagingOperations) claim(key revisionKey, app Application, dat
 		} else {
 			operations.active[key] = active
 		}
+		release()
 		close(attempt.done)
 	})
 	return attempt

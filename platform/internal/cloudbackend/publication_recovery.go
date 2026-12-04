@@ -61,6 +61,12 @@ type publicationRecovery struct {
 	store      postgresPublicationStore
 	observer   *engineObserver
 	controller *placementController
+	admissions *applicationAdmissions
+}
+
+type restoreReservation struct {
+	done    chan struct{}
+	release func()
 }
 
 func (recovery *publicationRecovery) run() {
@@ -208,26 +214,28 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 	data []byte, values map[string]string, diagnostic string,
 ) (bool, error) {
 	ops := recovery.ops
-	claimed, done, err := recovery.reserve(namespace, target, selected, matching, diagnostic != "")
-	if !claimed {
-		return false, err
+	settled, reservation, err := recovery.reserve(namespace, target, selected, matching, diagnostic)
+	if reservation == nil {
+		return settled, err
 	}
-	if done == nil {
-		recovery.report(namespace, selected, diagnostic)
-		return true, nil
-	}
+	version := selected.intent.receipt.TargetVersion
+	// Finish the reservation before emitting an operator warning. Logging can
+	// block after the exchange and its diagnostic state have already settled.
+	defer func() {
+		recovery.logRestoreFailure(namespace, version, diagnostic)
+	}()
 	defer func() {
 		ops.mu.Lock()
 		delete(ops.restoring, namespace)
-		close(done)
+		close(reservation.done)
 		ops.mu.Unlock()
+		reservation.release()
 	}()
 	latest, eligible := recovery.observer.recoveryTarget()
 	if !eligible || latest.session != target.session {
 		return false, nil
 	}
 
-	version := selected.intent.receipt.TargetVersion
 	exchange := latest.Client.Publish(ops.ctx, namespace, version, data, selected.intent.settings, values)
 	switch exchange.Disposition {
 	case applicationclient.PublishAcknowledged, applicationclient.PublishAmbiguous:
@@ -240,13 +248,21 @@ func (recovery *publicationRecovery) claim(namespace string, target EngineTarget
 	case applicationclient.PublishUnsent:
 		diagnostic = "Could not connect to the execution engine for restore."
 	}
-	recovery.report(namespace, selected, diagnostic)
+	recovery.controller.setRestoreDiagnostic(namespace, version, diagnostic)
 	return true, nil
 }
 
 func (recovery *publicationRecovery) reserve(namespace string, target EngineTarget,
-	selected restoreSelection, matching, failedPreparation bool,
-) (bool, chan struct{}, error) {
+	selected restoreSelection, matching bool, diagnostic string,
+) (bool, *restoreReservation, error) {
+	// Apply the diagnostic while its selection is current, but write to the
+	// operator log only after releasing the row lock and admission gate.
+	var logFailure bool
+	defer func() {
+		if logFailure {
+			recovery.logRestoreFailure(namespace, selected.intent.receipt.TargetVersion, diagnostic)
+		}
+	}()
 	ops := recovery.ops
 	ctx, cancel := context.WithTimeout(ops.ctx, reportSQLTimeout)
 	defer cancel()
@@ -255,12 +271,20 @@ func (recovery *publicationRecovery) reserve(namespace string, target EngineTarg
 		return false, nil, err
 	}
 	defer tx.Rollback()
-	if err := lockPublicationApplication(ctx, tx, selected.intent); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			err = nil
-		}
+	app, err := lockApplication(ctx, tx, namespace)
+	if errors.Is(err, errApplicationDeleting) || errors.Is(err, ErrApplicationNotFound) {
+		return true, nil, nil
+	}
+	if err != nil {
 		return false, nil, err
 	}
+	if app.historyID != selected.intent.historyID {
+		return false, nil, nil
+	}
+	// Take the row lock before the process gate. Delete uses NOWAIT for the
+	// row lock, so it cannot wait on a restore claim that is entering the gate.
+	entry, unlock := recovery.admissions.lock(namespace)
+	defer unlock()
 	current, err := recovery.store.restoreSelection(ctx, tx, namespace)
 	if err != nil || current.requestID != selected.requestID || current.order != selected.order {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -279,7 +303,9 @@ func (recovery *publicationRecovery) reserve(namespace string, target EngineTarg
 		}
 		return false, nil, err
 	}
-	if matching || failedPreparation {
+	if matching || diagnostic != "" {
+		recovery.controller.setRestoreDiagnostic(namespace, selected.intent.receipt.TargetVersion, diagnostic)
+		logFailure = diagnostic != ""
 		return true, nil, nil
 	}
 	ops.mu.Lock()
@@ -289,12 +315,10 @@ func (recovery *publicationRecovery) reserve(namespace string, target EngineTarg
 	}
 	done := make(chan struct{})
 	ops.restoring[namespace] = done
-	return true, done, nil
+	return true, &restoreReservation{done: done, release: entry.hold()}, nil
 }
 
-func (recovery *publicationRecovery) report(namespace string, selection restoreSelection, message string) {
-	version := selection.intent.receipt.TargetVersion
-	recovery.controller.setRestoreDiagnostic(namespace, version, message)
+func (recovery *publicationRecovery) logRestoreFailure(namespace, version, message string) {
 	if message != "" && recovery.ops.ctx.Err() == nil {
 		recovery.ops.logger.Warn("Publication restore failed", "application", namespace, "version", version, "diagnostic", message)
 	}
