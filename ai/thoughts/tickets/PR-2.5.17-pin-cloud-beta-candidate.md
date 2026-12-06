@@ -15,7 +15,7 @@ A working-tree rehearsal can precede the developer’s local commit. Bind the ve
 ## Acceptance criteria
 
 - [ ] Tie the built artifacts to the final local source revisions. Record Cloud and Framework versions, Framework commit, both image indexes and platform entries, installer and native checksums, and actual macOS signing status. Verify the earlier independent-version rehearsal still applies.
-- [ ] Open a known run via standalone Console against the matching pinned target. Verify incompatible targets are rejected and Full Cloud browser diagnostics work through the signed-in application scope. Record which exact installer and workload images PR 2.5.18 must deploy.
+- [ ] Open a known run via standalone Console against the matching pinned target. Verify incompatible targets are rejected and Full Cloud browser diagnostics work through the signed-in application scope. Record which exact installer and workload images PR 2.5.18 will check locally.
 
 ## Context
 

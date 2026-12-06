@@ -8,14 +8,14 @@ Users receive standalone Console and its matching runtime skill in each supporte
 
 The Windows executable remains a native standalone download. Include the full runtime skill in every Console distribution. The published skill source is platform/agent-skills/loomspan-console at the installed Console's Cloud tag. Show the Framework version tested for that release. Users can choose a download from this information without an automated newest-compatible selector.
 
-Keep the existing beta macOS paths. A release with no Apple credentials may ship verified ad-hoc-signed/unnotarized artifacts. Incomplete credentials or a failed signing operation are different from a successful signed release. Pass the actual resulting status to the publisher for display beside the macOS downloads.
+Use the existing ad-hoc macOS packaging path for the beta. Defer Apple Developer ID signing and notarization until closer to v1. PR 2.5.9 validation requires no Apple credentials or signing tests. Identify both macOS downloads as unnotarized in the publisher handoff.
 
 Produce the Windows x86-64 ZIP, Linux x86-64 tarball, macOS arm64 tarball and DMG, plus their checksums. Keep manual non-publishing verification available.
 
 ## Acceptance criteria
 
 - [ ] Compare the complete packaged skill to its tagged-source candidate and validate each artifact against its checksum. Exercise the packaged executable's normal startup on its supported host.
-- [ ] Capture verification evidence for the credentials-absent macOS package and, when configured, the signing/notarization results. The information handed to PR 2.5.10 identifies which artifacts were actually notarized.
+- [ ] Verify the macOS tarball and DMG using the normal package checks and record their checksums. Identify both as unnotarized for PR 2.5.10.
 
 ## Context
 
@@ -27,7 +27,7 @@ Depends on [PR 2.5.6](PR-2.5.6-version-cloud-independently.md). [Phase 5 scope a
 
 - **Recommended:** Full 5-Step Pipeline
 - **Confidence:** high
-- **Rationale:** Native packaging spans signing credentials, several hosts and distribution integrity.
+- **Rationale:** Package startup and checksum verification cover four distribution formats across three host platforms.
 - **Reassessment triggers:** Reassess scope if a dependency changes the agreed ownership or acceptance boundary.
 
 ## Pipeline notes

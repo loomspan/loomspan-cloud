@@ -21,7 +21,7 @@ Extend the existing Cloud Console workflow to support tag-triggered publication 
 
 ## Context
 
-The release page must explicitly say new pre-v1 versions can require a fresh install and provide no migration or data-preservation guarantee across betas. Stable promotion is a later decision. PRs 2.5.17 and 2.5.18 supply candidate identity and native Arm evidence before the operator tags Cloud. PR 2.5.19 owns public execution and verification.
+The release page must explicitly say new pre-v1 versions can require a fresh install and provide no migration or data-preservation guarantee across betas. Stable promotion is a later decision. PRs 2.5.17 and 2.5.18 supply candidate identity and local Arm check results, including any hardware-dependent checks deferred before the operator tags Cloud. PR 2.5.19 owns public execution and verification.
 
 Depends on [PR 2.5.7](PR-2.5.7-build-multiarch-images.md), [PR 2.5.8](PR-2.5.8-bundle-linux-installers.md), [PR 2.5.9](PR-2.5.9-package-native-console.md). [Phase 5 scope and completion evidence](../phases/go-backend-phase-5-console-cutover-and-distribution.md) · [Framework inputs and platform builds](../../../platform/README.md#materialize-framework-inputs)
 

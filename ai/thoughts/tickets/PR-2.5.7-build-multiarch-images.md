@@ -8,7 +8,7 @@ The same two release image references work on Intel/AMD and Arm64 K3s nodes.
 
 One index represents the Go backend and another represents the Java engine. Each index must identify both linux/amd64 and linux/arm64 platform manifests. A digest for one architecture cannot serve as the common installer default. Distinguish the version of Cloud, including its embedded UI, from the Framework starter embedded in the engine. Use the existing image recipes and exact pinned-source proof as the build baseline.
 
-PR 2.5.8 consumes the index digests, PR 2.5.10 owns their release publication, and PR 2.5.18 validates the selected manifests on native Arm. Local candidate registries must support the unsynced rehearsal.
+PR 2.5.8 consumes the index digests, PR 2.5.10 owns their release publication, and PR 2.5.18 verifies the Arm manifests and exercises them on native Arm nodes when available locally. Local candidate registries must support the unsynced rehearsal.
 
 Build both image candidates locally and make their exact contents available for the later release window.
 

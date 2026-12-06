@@ -6,7 +6,7 @@ Operators can use the packaged Go installer, its runbooks and kubectl for the en
 
 ## Requirements
 
-Use the same packaged CLI and manifests for local overrides and released defaults. Rehearse both workload overrides from a registry reachable by a disposable K3s cluster, then capture the actual running image identities. WSL2 is the Windows operator path: establish access with kubectl inside that shell and perform a first installation using its Linux bundle. Native Arm runtime acceptance remains with PR 2.5.18.
+Use the same packaged CLI and manifests for local overrides and released defaults. Rehearse both workload overrides from a registry reachable by a disposable K3s cluster, then capture the actual running image identities. WSL2 is the Windows operator path: establish access with kubectl inside that shell and perform a first installation using its Linux bundle. PR 2.5.18 exercises the native Arm runtime when suitable local hardware is available.
 
 Distinguish a prerequisite that check can inspect from evidence requiring two different nodes. Preserve the encrypted shared-volume lock contention/release and atomic rename/visibility procedure. Describe the matching Postgres/Longhorn backups, keys and explicit empty-history decision in the recovery path. Update affected docs and tests before retiring the PowerShell installer. Do not remove unrelated PowerShell build tools.
 
