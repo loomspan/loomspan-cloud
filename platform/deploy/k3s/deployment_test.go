@@ -3,9 +3,11 @@ package k3s
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -182,6 +184,86 @@ func TestGoInstallerInitializeImageSelection(t *testing.T) {
 			}
 			test.initialize(t, "")
 			assertSelectedImages(t, test, want)
+		})
+	}
+}
+
+func TestGoInstallerPackagedImageSelection(t *testing.T) {
+	dir, receiptPath := os.Getenv("LOOMSPAN_TEST_INSTALLER_BUNDLE_DIR"), os.Getenv("LOOMSPAN_TEST_INSTALLER_WORKLOAD_RECEIPT")
+	if dir == "" && receiptPath == "" {
+		t.Skip("requires an unpacked Linux installer bundle and its verified workload receipt")
+	}
+	if runtime.GOOS != "linux" || !filepath.IsAbs(dir) || !filepath.IsAbs(receiptPath) {
+		t.Fatal("packaged installer smoke requires Linux and absolute bundle and receipt paths")
+	}
+	data, err := os.ReadFile(receiptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type image struct {
+		Reference   string `json:"reference"`
+		IndexDigest string `json:"indexDigest"`
+	}
+	var receipt struct {
+		SchemaVersion int    `json:"schemaVersion"`
+		CloudVersion  string `json:"cloudVersion"`
+		Backend       image  `json:"backend"`
+		Engine        image  `json:"engine"`
+	}
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if receipt.SchemaVersion != 1 || receipt.CloudVersion == "" ||
+		!strings.HasPrefix(receipt.Backend.IndexDigest, "sha256:") || !strings.HasPrefix(receipt.Engine.IndexDigest, "sha256:") ||
+		!strings.HasSuffix(receipt.Backend.Reference, "@"+receipt.Backend.IndexDigest) ||
+		!strings.HasSuffix(receipt.Engine.Reference, "@"+receipt.Engine.IndexDigest) {
+		t.Fatal("workload receipt does not identify the version and both index references")
+	}
+	const public = "ghcr.io/loomspan/"
+	defaults := DeploymentImages{
+		Backend: public + "loomspan-management-backend@" + receipt.Backend.IndexDigest,
+		Engine:  public + "loomspan-execution-engine@" + receipt.Engine.IndexDigest,
+	}
+	overrides := DeploymentImages{Backend: receipt.Backend.Reference, Engine: receipt.Engine.Reference}
+	binary := filepath.Join(dir, "loomspan-installer")
+	version := exec.Command(binary, "--version")
+	version.Dir = t.TempDir()
+	version.Env = []string{"PATH="}
+	if output, err := version.CombinedOutput(); err != nil || string(output) != receipt.CloudVersion+"\n" {
+		t.Fatalf("unpacked installer version: %v\n%s", err, output)
+	}
+	for _, tc := range []struct {
+		name string
+		want DeploymentImages
+	}{
+		{"bundled defaults", defaults},
+		{"both local overrides", overrides},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			test := setupInitialize(t)
+			test.defaults = tc.want
+			test.args = withoutImageFlags(test.args)
+			test.initialize(t, "")
+			const retentionKey = "cronjob/" + managementNS + "/loomspan-retention"
+			test.edit(t, func(f *fixture) {
+				for _, key := range []string{backendDeploymentKey, engineDeploymentKey, retentionKey} {
+					delete(f.Objects, key)
+				}
+			})
+			if err := os.WriteFile(filepath.Join(test.dir, "events.jsonl"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == overrides {
+				test.args = append(test.args, "--backend-image", overrides.Backend, "--engine-image", overrides.Engine)
+			}
+			cmd := exec.Command(binary, test.args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"PATH=" + test.dir, "KUBECONFIG=" + filepath.Join(test.dir, "never-read-kubeconfig"),
+				"LOOMSPAN_KUBE_FIXTURE=" + test.dir}
+			if output, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(output, []byte("Console URL: "+runtimeOrigin)) {
+				t.Fatalf("unpacked installer did not deploy the fixture: %v\n%s", err, output)
+			}
+			assertSelectedImages(t, test, tc.want)
 		})
 	}
 }

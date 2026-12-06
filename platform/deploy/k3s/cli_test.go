@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 )
 
 const fixtureIssuer = "fixture-issuer"
@@ -51,6 +53,12 @@ func freshCluster(f *fixture) {
 
 func TestGoInstallerArguments(t *testing.T) {
 	test := setupGoInstaller(t)
+	t.Run("--version", func(t *testing.T) {
+		code, stdout, stderr := runGoInstaller("--version")
+		if code != 0 || stdout != release.ProductVersion()+"\n" || stderr != "" {
+			t.Fatalf("version output: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+		}
+	})
 	for _, tc := range []struct {
 		args []string
 		code int
@@ -58,6 +66,7 @@ func TestGoInstallerArguments(t *testing.T) {
 	}{
 		{nil, 2, "Usage:"},
 		{[]string{"--help"}, 0, "loomspan-installer prepare"},
+		{[]string{"--version", "extra"}, 2, "--version accepts no arguments"},
 		{[]string{"check", "--help"}, 0, "-cluster-issuer"},
 		{[]string{"prepare", "--help"}, 0, "-context"},
 		{[]string{"initialize", "--help"}, 0, "-backend-image"},

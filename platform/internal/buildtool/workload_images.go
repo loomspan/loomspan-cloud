@@ -264,23 +264,23 @@ func inspectBackendBinary(filename, architecture string) (string, error) {
 		return "", err
 	}
 	defer file.Close()
-	if err := validateBackendELF(file, architecture); err != nil {
+	if err := validateLinuxELF(file, architecture); err != nil {
 		return "", fmt.Errorf("inspect backend %s: %w", filename, err)
 	}
 	info, err := buildinfo.Read(file)
 	if err != nil {
 		return "", fmt.Errorf("read %s backend Go build settings: %w", architecture, err)
 	}
-	if err := verifyBackendArchitectureTuning(architecture, info.Settings); err != nil {
+	if err := verifyLinuxArchitectureTuning(architecture, info.Settings); err != nil {
 		return "", err
 	}
 	return hashReader(file)
 }
 
-func validateBackendELF(reader io.ReaderAt, architecture string) error {
+func validateLinuxELF(reader io.ReaderAt, architecture string) error {
 	binary, err := elf.NewFile(reader)
 	if err != nil {
-		return fmt.Errorf("read %s backend ELF: %w", architecture, err)
+		return fmt.Errorf("read %s ELF: %w", architecture, err)
 	}
 	machine := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}
 	if expected, ok := machine[architecture]; !ok || binary.Machine != expected ||
@@ -297,14 +297,14 @@ func validateBackendELF(reader io.ReaderAt, architecture string) error {
 	return nil
 }
 
-func verifyBackendArchitectureTuning(architecture string, settings []debug.BuildSetting) error {
-	expected := backendArchitectureTuning[architecture]
+func verifyLinuxArchitectureTuning(architecture string, settings []debug.BuildSetting) error {
+	expected := linuxArchitectureTuning[architecture]
 	for _, setting := range settings {
 		if setting.Key+"="+setting.Value == expected {
 			return nil
 		}
 	}
-	return fmt.Errorf("backend %s must be built with %s", architecture, expected)
+	return fmt.Errorf("Linux %s binary must be built with %s", architecture, expected)
 }
 
 func assembleImage(options workloadImageOptions, namespace, name, context, dockerfile, engineCommit string,

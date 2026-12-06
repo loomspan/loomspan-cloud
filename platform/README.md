@@ -1,10 +1,10 @@
 # Loomspan platform
 
-The Go module in this directory builds two executables. [Full Cloud](cmd/loomspan-cloud/)
+The Go module in this directory builds [Full Cloud](cmd/loomspan-cloud/), which
 runs the Cloud API, Console proxy, placement controller, and router in one process.
 [Standalone Console](cmd/loomspan-console/) serves an embedded React/TypeScript
-application for inspecting a Framework target. Both commands use packages under
-`internal/`. Framework serves the Java observability API.
+application for inspecting a Framework target. [The Linux installer](cmd/loomspan-installer/)
+operates an existing K3s cluster through kubectl. Framework serves the Java observability API.
 
 The standalone Console owns one local profile, one disposable workspace, a paired
 browser security realm, and one process-local selected Loomspan application
@@ -85,13 +85,35 @@ Use those binaries and the pinned Java wrapper with the
 Keep the verified OCI archives and receipt for installer packaging and
 later digest-preserving promotion.
 
+## Linux installer bundles
+
+From `platform/`, with the exact Framework inputs materialized and an
+absolute `RECEIPT` path to the verified `workload-images.json` beside both OCI
+archives, build into a new output directory:
+
+```text
+go run ./internal/buildtool installer-bundles --workload-receipt RECEIPT --output NEW_DIRECTORY --expected-version VERSION
+```
+
+This packaging step uses the pinned Go version and verifies the OCI input
+offline. It writes `loomspan-installer-VERSION-linux-amd64.tar.gz` and
+`loomspan-installer-VERSION-linux-arm64.tar.gz` and a `.sha256` file for each.
+Both archives contain the same public index references, runbooks, manifests,
+sample YAML, and Supabase auth SQL. The binaries differ by administration-host
+architecture. Follow the [unpacked bundle instructions](../docs/runbook-k3s.md)
+and use both local image overrides when rehearsing before publication.
+
+## Cloud and Framework versions
+
 [`VERSION`](VERSION) supplies Cloud product identity for both Go profiles,
-their browser assets and MCP metadata, and the native packages. Change the
+their browser assets and MCP metadata, the installer, and the native packages. Change the
 canonical Console skill's `loomspan-version` with every Cloud version bump.
 Use the exact Cloud commit to identify a snapshot. For a release, run
 `go run ./internal/buildtool cloud-version --expected-tag vVERSION` to assert
 the tag against the checked-in value. `--expected-version VERSION` asserts
-that value for build, package and smoke. It does not set a version.
+that value for build, Console package and smoke, and installer bundles.
+
+## Standalone Console packages
 
 The verified root POM independently supplies the Framework starter version
 and the exact `consoleCompatibilityVersion` required for targets and traces.

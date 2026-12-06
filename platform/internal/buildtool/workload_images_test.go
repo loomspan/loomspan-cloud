@@ -69,8 +69,8 @@ func TestBackendLinuxBuildRejectsWrongArch(t *testing.T) {
 			binary.LittleEndian.PutUint16(header[18:], uint16(test.machine))
 			binary.LittleEndian.PutUint32(header[20:], uint32(elf.EV_CURRENT))
 			binary.LittleEndian.PutUint16(header[52:], 64)
-			if err := validateBackendELF(bytes.NewReader(header), "arm64"); (err == nil) != test.valid {
-				t.Fatalf("validateBackendELF: %v", err)
+			if err := validateLinuxELF(bytes.NewReader(header), "arm64"); (err == nil) != test.valid {
+				t.Fatalf("validateLinuxELF: %v", err)
 			}
 		})
 	}
@@ -84,13 +84,13 @@ func TestBackendLinuxBuildRejectsNarrowArchitecture(t *testing.T) {
 		{"arm64", "GOARM64", "v8.0", "v9.0"},
 	} {
 		t.Run(test.architecture, func(t *testing.T) {
-			if err := verifyBackendArchitectureTuning(test.architecture, []debug.BuildSetting{{Key: test.key, Value: test.baseline}}); err != nil {
+			if err := verifyLinuxArchitectureTuning(test.architecture, []debug.BuildSetting{{Key: test.key, Value: test.baseline}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := verifyBackendArchitectureTuning(test.architecture, []debug.BuildSetting{{Key: test.key, Value: test.tuned}}); err == nil {
+			if err := verifyLinuxArchitectureTuning(test.architecture, []debug.BuildSetting{{Key: test.key, Value: test.tuned}}); err == nil {
 				t.Fatalf("accepted %s=%s", test.key, test.tuned)
 			}
-			if err := verifyBackendArchitectureTuning(test.architecture, nil); err == nil {
+			if err := verifyLinuxArchitectureTuning(test.architecture, nil); err == nil {
 				t.Fatalf("accepted missing %s", test.key)
 			}
 		})

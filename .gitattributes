@@ -1,4 +1,6 @@
 LICENSE text eol=lf
+docs/runbook-k3s.md text eol=lf
+docs/runbook-supabase.md text eol=lf
 execution-engine/src/main/docker/*.sh text eol=lf
 platform/** text=auto eol=lf
 platform/**/*.cmd text eol=crlf

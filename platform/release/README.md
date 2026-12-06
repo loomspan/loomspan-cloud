@@ -12,14 +12,7 @@ On shutdown the current transient workspace is removed best-effort, but an enabl
 
 Release archives are named `loomspan-console-VERSION-windows-x86_64.zip`, `loomspan-console-VERSION-linux-x86_64.tar.gz`, and `loomspan-console-VERSION-macos-arm64.tar.gz`. macOS releases also provide `loomspan-console-VERSION-macos-arm64.dmg`, containing the native `Loomspan Console.app`. Verify a downloaded artifact against `SHA256SUMS` with `sha256sum -c SHA256SUMS` on POSIX systems, or on PowerShell compare `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash.ToLowerInvariant()` with its entry in `SHA256SUMS`.
 
-Full Cloud workload images are built separately. The Cloud repository's
-`platform/deploy/k3s/README.md` documents the local assembly procedure. Retain the
-backend and engine OCI archives, `workload-images.json`, and
-`pinned-framework.json` together. The two index digests serve both installer
-architectures. Any registry promotion must preserve the verified index and
-platform manifest digests recorded in the receipt.
-
-Each archive also contains `skills/loomspan-console/`, with one
+Each Console archive also contains `skills/loomspan-console/`, with one
 `SKILL.md` and five focused `references/*.md` files. The canonical skill is
 marked with the exact Cloud product version, including development snapshots,
 and is packaged atomically with this
@@ -36,3 +29,22 @@ continues, while exact storage/parser/projector forensics is unavailable. A
 missing tool is not protocol or target incompatibility. Without MCP the skill
 can provide only general practice; MCP remains independently usable without the skill. Hosted clients
 that cannot reach the local loopback listener are out of scope.
+
+## Full Cloud release assembly
+
+From a Cloud source checkout, follow `platform/deploy/k3s/README.md` to build
+the Full Cloud workload images locally. Retain the backend and engine OCI
+archives, `workload-images.json`, and `pinned-framework.json` together. Any
+registry promotion must preserve the verified index and platform manifest
+digests recorded in the receipt.
+
+From the Cloud repository root, use that receipt to build the Full Cloud
+installer bundles for Linux amd64 and arm64:
+
+```text
+go -C platform run ./internal/buildtool installer-bundles --workload-receipt RECEIPT --output NEW_DIRECTORY --expected-version VERSION
+```
+
+Keep each bundle and its checksum. Both bundles record the same two public
+references in `workload-images.json`, with the index digests verified in the
+local rehearsal.

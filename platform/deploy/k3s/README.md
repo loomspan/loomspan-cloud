@@ -1,14 +1,15 @@
 # Full Cloud on K3s
 
-Use kubectl and an explicit Kubernetes context for each installer operation. This runbook covers the Go installer from a Cloud checkout and the PowerShell 7.4 or newer lifecycle procedure used during cutover. Each installation uses dedicated `loomspan-management` and `loomspan-engine` namespaces.
+For an unpacked installer bundle, start with the [K3s runbook](../../../docs/runbook-k3s.md) and use the packaged executable for cluster operations. Each installation uses dedicated `loomspan-management` and `loomspan-engine` namespaces. Use kubectl and an explicit Kubernetes context for each operation.
+
+The image build, Cloud checkout commands, and PowerShell lifecycle procedure in this reference require a source checkout. The cluster prerequisites, settings, recovery, and verification guidance also apply to packaged installations.
 
 ## Build the images
 
 Use a clean Cloud source snapshot from local Git and an absolute
 `$frameworkSource` path to a local Framework repository containing the exact
 locked commit. From the Cloud repository root, use the
-[pinned Go, Node, and npm versions](../../README.md#exact-build-prerequisites)
-and Java 21 with Maven:
+pinned Go 1.26.5, Node.js 24.18.0, npm 12.0.2, and Java 21 with Maven:
 
 ```powershell
 go -C platform run ./internal/buildtool framework-inputs materialize --source $frameworkSource
@@ -60,8 +61,8 @@ both platforms. Each build uses a new candidate registry namespace. The command
 drops its local Arm image reference before pulling amd64 so Docker's classic image store can switch
 platforms. The registry index remains available throughout. Preserve the
 two OCI archives with `workload-images.json` and `pinned-framework.json`.
-Use the receipt's `backend.reference` and `engine.reference` strings for the
-local installer bundle. A cluster needs a registry address reachable from its
+Use the receipt's `backend.reference` and `engine.reference` strings as the
+two overrides to the packaged installer for a local rehearsal. A cluster needs a registry address reachable from its
 nodes and must receive the same index digests. Native Arm and application
 verification are separate from the local build and digest pulls.
 
@@ -270,7 +271,9 @@ units and keep the default at or below the maximum. The engine exchange adds
 At a 60s maximum, the respective budgets are 75s and 90s.
 
 To increase or decrease either setting, write the new durable `cloud.yaml`
-and run [Go Reconcile](#reconcile-from-a-cloud-checkout) for a Go installation.
+and run `./loomspan-installer reconcile --context "$context"` from the
+[unpacked bundle](../../../docs/runbook-k3s.md#3-initialize-update-and-recover).
+For a checkout build, use the [source Reconcile command](#reconcile-from-a-cloud-checkout).
 Use the following command for an installation made with the PowerShell entry
 point.
 
@@ -389,7 +392,7 @@ If the history backup is unusable, choose empty history explicitly. This provisi
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -StartEmptyHistory
 ```
 
-Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. Follow the [Go replacement-cluster procedure](#recover-from-a-cloud-checkout) to establish new resource identities with the original variable key.
+Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. Follow the [bundled Recover procedure](../../../docs/runbook-k3s.md#3-initialize-update-and-recover) to establish new resource identities with the original variable key. A [source checkout procedure](#recover-from-a-cloud-checkout) is also available.
 
 For an installation made with the PowerShell entry point, stop Go after losing the Secret and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run PowerShell Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
 

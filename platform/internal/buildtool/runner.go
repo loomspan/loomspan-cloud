@@ -86,17 +86,25 @@ type linuxBuild struct {
 func backendLinuxBuild(context pipelineContext, architecture string) linuxBuild {
 	return linuxBuild{
 		output:      filepath.Join(context.paths.build, "linux", architecture, "loomspan-cloud"),
-		environment: []string{"GOOS=linux", "GOARCH=" + architecture, "CGO_ENABLED=0", backendArchitectureTuning[architecture]},
+		environment: linuxBuildEnvironment(architecture),
 	}
 }
 
-var backendArchitectureTuning = map[string]string{"amd64": "GOAMD64=v1", "arm64": "GOARM64=v8.0"}
+var linuxArchitectureTuning = map[string]string{"amd64": "GOAMD64=v1", "arm64": "GOARM64=v8.0"}
+
+func linuxBuildEnvironment(architecture string) []string {
+	return []string{"GOOS=linux", "GOARCH=" + architecture, "CGO_ENABLED=0", linuxArchitectureTuning[architecture]}
+}
 
 func buildExecutableAt(context pipelineContext, target, output string, environment []string) error {
+	return buildLinkedExecutable(context.paths.module, target, output, releaseLinkFlags(context), environment)
+}
+
+func buildLinkedExecutable(directory, target, output, linkFlags string, environment []string) error {
 	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
 		return err
 	}
-	return runCommand(context.paths.module, environment, "go", "build", "-trimpath", "-ldflags", releaseLinkFlags(context), "-o", output, "./cmd/"+target)
+	return runCommand(directory, environment, "go", "build", "-trimpath", "-ldflags", linkFlags, "-o", output, "./cmd/"+target)
 }
 
 func releaseLinkFlags(context pipelineContext) string {

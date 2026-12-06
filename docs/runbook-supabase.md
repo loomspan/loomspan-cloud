@@ -10,7 +10,7 @@ Choose the public HTTPS hostname you will pass to the K3s installer. The example
 | --- | --- |
 | Supabase Auth Site URL | `https://cloud.example.com` |
 | OAuth audience in the Loomspan auth SQL | `https://cloud.example.com/mcp` |
-| K3s installer `-Hostname` | `cloud.example.com` |
+| K3s installer `--hostname` | `cloud.example.com` |
 
 Create the hosted project and record its project URL, exact Auth issuer (normally `https://<project-ref>.supabase.co/auth/v1`), and `sb_publishable_…` key. The browser uses the publishable key. Store the database password separately for the backend.
 
@@ -32,7 +32,7 @@ Create the hosted project and record its project URL, exact Auth issuer (normall
 
 In the project's **Connect** panel, choose the direct PostgreSQL endpoint if reachable from the cluster, or the **session pooler** for IPv4 connectivity. Copy the host, port, database and username from the selected connection. The pooler username can include the project reference. Give the database user permission to connect, create the migration history and create or update application schema objects. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
-Make an installation-specific copy of [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml). Fill in `startup.issuer`, `startup.supabase-publishable-key`, and the `startup.postgres` connection fields. Keep TLS mode `verify-full` and use the endpoint hostname from **Connect**. When a CA file is needed, obtain the database CA, set `root-ca-file` to `/etc/loomspan/postgres/ca.crt`, and pass its Secret key name to the installer. Keep `password-file` pointing to `/etc/loomspan/postgres/password`.
+Make an installation-specific copy of [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml). Fill in `startup.issuer`, `startup.supabase-publishable-key`, and the `startup.postgres` connection fields. Keep TLS mode `verify-full` and use the endpoint hostname from **Connect**. When a CA file is needed, obtain the database CA, set `root-ca-file` to `/etc/loomspan/postgres/ca.crt`, and pass its Secret key name with `--postgres-ca-key`. Keep `password-file` pointing to `/etc/loomspan/postgres/password` and supply the password through the Secret selected by `--postgres-secret`.
 
 Continue with the [K3s runbook](runbook-k3s.md) using that YAML, the database password, and the CA if required.
 

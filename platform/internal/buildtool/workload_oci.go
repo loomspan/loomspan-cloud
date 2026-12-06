@@ -160,6 +160,10 @@ func verifyImageArchive(filename string, index ociDescriptor, registry func(ociD
 		return nil, err
 	}
 	defer file.Close()
+	return verifyOpenImageArchive(file, index, registry)
+}
+
+func verifyOpenImageArchive(file *os.File, index ociDescriptor, registry func(ociDescriptor) ([]byte, error)) (map[string]platformReceipt, error) {
 	entries, err := indexOCIArchive(file)
 	if err != nil {
 		return nil, err
@@ -178,24 +182,9 @@ func verifyImageArchive(filename string, index ociDescriptor, registry func(ociD
 	if err != nil {
 		return nil, err
 	}
-	indexBytes := entryBytes
-	if !matchesDescriptor(entryBytes, index) {
-		var entry ociIndexDocument
-		if err := json.Unmarshal(entryBytes, &entry); err != nil {
-			return nil, fmt.Errorf("decode OCI layout index: %w", err)
-		}
-		if entry.SchemaVersion != 2 || (entry.MediaType != "" && entry.MediaType != ociIndex) ||
-			len(entry.Manifests) != 1 || !sameDescriptor(entry.Manifests[0], index) {
-			return nil, fmt.Errorf("OCI archive entry point does not identify %s", index.Digest)
-		}
-		name, err := checkBlob(entries, index)
-		if err != nil {
-			return nil, err
-		}
-		indexBytes, err = readArchiveMetadata(file, entries, name)
-		if err != nil {
-			return nil, err
-		}
+	index, indexBytes, err := resolveArchiveIndex(file, entries, entryBytes, index)
+	if err != nil {
+		return nil, err
 	}
 	if err := compareRegistry(index, indexBytes, registry); err != nil {
 		return nil, err
@@ -227,6 +216,38 @@ func verifyImageArchive(filename string, index ociDescriptor, registry func(ociD
 		platforms[key] = result
 	}
 	return platforms, nil
+}
+
+// Buildx supplies the expected size. A retained receipt supplies only the index
+// digest, so the offline path resolves the size from the layout entry.
+func resolveArchiveIndex(file *os.File, entries map[string]ociArchiveEntry, entryBytes []byte, expected ociDescriptor) (ociDescriptor, []byte, error) {
+	direct := expected
+	if direct.Size == 0 {
+		direct.Size = int64(len(entryBytes))
+	}
+	if matchesDescriptor(entryBytes, direct) {
+		return direct, entryBytes, nil
+	}
+	var entry ociIndexDocument
+	if err := json.Unmarshal(entryBytes, &entry); err != nil {
+		return ociDescriptor{}, nil, fmt.Errorf("decode OCI layout index: %w", err)
+	}
+	if entry.SchemaVersion != 2 || (entry.MediaType != "" && entry.MediaType != ociIndex) || len(entry.Manifests) != 1 {
+		return ociDescriptor{}, nil, fmt.Errorf("OCI archive entry point does not identify %s", expected.Digest)
+	}
+	index := entry.Manifests[0]
+	if expected.Size == 0 {
+		expected.Size = index.Size
+	}
+	if !sameDescriptor(index, expected) {
+		return ociDescriptor{}, nil, fmt.Errorf("OCI archive entry point does not identify %s", expected.Digest)
+	}
+	name, err := checkBlob(entries, index)
+	if err != nil {
+		return ociDescriptor{}, nil, err
+	}
+	data, err := readArchiveMetadata(file, entries, name)
+	return index, data, err
 }
 
 func verifyPlatformManifest(file *os.File, entries map[string]ociArchiveEntry, descriptor ociDescriptor,
@@ -291,6 +312,9 @@ func matchesDescriptor(data []byte, descriptor ociDescriptor) bool {
 func compareRegistry(descriptor ociDescriptor, archive []byte, registry func(ociDescriptor) ([]byte, error)) error {
 	if !matchesDescriptor(archive, descriptor) {
 		return fmt.Errorf("archive manifest %s disagrees with its size or digest", descriptor.Digest)
+	}
+	if registry == nil {
+		return nil
 	}
 	actual, err := registry(descriptor)
 	if err != nil {

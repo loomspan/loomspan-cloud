@@ -11,9 +11,11 @@ import (
 	"strings"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/credentialprompt"
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 )
 
 const usage = `Usage:
+  loomspan-installer --version
   loomspan-installer check --context CONTEXT --cluster-issuer ISSUER
   loomspan-installer prepare --context CONTEXT
   loomspan-installer initialize --context CONTEXT --help
@@ -50,6 +52,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 	switch name {
 	case "-h", "--help":
 		fmt.Fprint(stdout, usage)
+		return 0
+	case "--version":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "--version accepts no arguments")
+			return 2
+		}
+		fmt.Fprintln(stdout, release.ProductVersion())
 		return 0
 	case "check", "prepare", "initialize", "reconcile", "recover":
 	default:
