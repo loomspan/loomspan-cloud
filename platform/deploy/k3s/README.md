@@ -1,6 +1,6 @@
 # Full Cloud on K3s
 
-Run the installer from the Console module with PowerShell 7.4 or newer and kubectl. Specify the Kubernetes context in each command. The installer targets a single installation with dedicated `loomspan-management` and `loomspan-engine` namespaces.
+Use kubectl and an explicit Kubernetes context for each installer operation. This runbook covers the Go installer from a Cloud checkout and the PowerShell 7.4 or newer lifecycle procedure used during cutover. Each installation uses dedicated `loomspan-management` and `loomspan-engine` namespaces.
 
 ## Build the images
 
@@ -51,21 +51,23 @@ go run ./cmd/loomspan-installer prepare --context CONTEXT
 
 `prepare` applies the two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
 
-### Bootstrap storage and credentials from a Cloud checkout
+### Initialize from a Cloud checkout
 
-After Prepare and Secret provisioning, run the Go initializer from `platform` on Linux or inside WSL2. Use a candidate backend image that every cluster node can pull. Create `cloud.yaml` from [the example](cloud.example.yaml).
+After Prepare and Secret provisioning, run the Go initializer from `platform` on Linux or inside WSL2. Use candidate backend and engine references that the eligible cluster nodes can pull. Create `cloud.yaml` from [the example](cloud.example.yaml).
 
 ```sh
 go run ./cmd/loomspan-installer initialize --context CONTEXT --cluster-issuer ISSUER \
-  --hostname CLOUD_HOSTNAME --backend-image BACKEND_IMAGE --initial-config PATH_TO_CLOUD_YAML \
-  --ingress-tls-secret INGRESS_TLS_SECRET --postgres-secret POSTGRES_SECRET
+  --hostname CLOUD_HOSTNAME --backend-image BACKEND_IMAGE --engine-image ENGINE_IMAGE \
+  --initial-config PATH_TO_CLOUD_YAML --ingress-tls-secret INGRESS_TLS_SECRET --postgres-secret POSTGRES_SECRET
 ```
 
 Both volumes default to `10Gi`. Use `--capacity` for shared data and `--history-capacity` for SQLite history. Use `--postgres-password-key` to select a key other than `password`, and `--postgres-ca-key` to select an optional CA. Initialize rechecks the selected cluster, both namespaces, engine policy, input Secrets and Certificate admission every time. Enter the externally saved Longhorn passphrase at the hidden prompt. The initializer uses it for both encrypted volumes. The application-variable key and the shared Console key are generated separately.
 
-Initialize waits for the storage bindings and bootstrap Jobs and records their identities. It seeds the durable YAML and protected variable key copy, initializes both history tables, and prepares the trace-only engine mount. This stage requests the installation Certificates and reports storage and credential completion. The deployment stage will report the Console URL after workloads become Ready.
+Initialize records the storage bindings and bootstrap Jobs, seeds the durable YAML and protected variable key copy, initializes both history tables, and prepares the trace-only engine mount. It requests the installation Certificates and deploys both workloads. A packaged installer supplies immutable backend and engine references. Each image flag overrides its corresponding bundled reference. A plain checkout build requires both image flags.
 
-After interruption, rerun with the same inputs and seed file. The initializer verifies the recorded prefix and continues at the first incomplete step. A recorded passphrase Secret skips the prompt. A completed bootstrap can also finish deleting its original temporary seed. Inspect and recover a lost or replaced recorded resource, a failed initializer Job, or a conflicting Console key before retrying. Preserve both volumes and the original keys. The fixture tests exercise these decisions locally. Verify actual mounted files and cross-node storage behavior on a disposable cluster using the [live storage probe](#shared-trace-visibility-rename-and-locking).
+The command prints the Console URL when the requested backend and engine revisions are both Ready. The readiness wait defaults to five minutes. Use `--rollout-timeout` with a duration such as `10m` to change it. The public hostname serves the browser, REST, and MCP through the backend. The engine's authenticated snapshot probe can pass before any application is published. Application sign-in follows the procedure below.
+
+After interruption, rerun with the same inputs and seed file. The initializer verifies the recorded prefix and continues at the first incomplete step. A recorded passphrase Secret skips the prompt. A completed bootstrap can also finish deleting its original temporary seed. A rollout timeout names the pending deployment and leaves the applied workloads and durable state in place. Correct the cause before retrying. An installed timeout-policy change uses the Go Reconcile command introduced in [PR 2.5.4](../../../ai/thoughts/tickets/PR-2.5.4-reconcile-requested-revisions.md). Inspect and recover a lost or replaced recorded resource, a failed initializer Job, or a conflicting Console key before retrying. Preserve both volumes and the original keys. Verify actual mounted files and cross-node storage behavior on a disposable cluster using the [live storage probe](#shared-trace-visibility-rename-and-locking).
 
 ## Cloud sign-in and companion OAuth
 

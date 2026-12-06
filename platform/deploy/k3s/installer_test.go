@@ -52,6 +52,8 @@ type fixture struct {
 	Bootstrap                 bool
 	NextBootstrapUID          int
 	SeededConfig              string
+	HoldRollout               map[string]int
+	RolloutReadsBeforeBlock   map[string]int
 }
 
 type kubeEvent struct {
@@ -125,7 +127,7 @@ func assertRetentionInstallation(t *testing.T, test installerFixture, offset int
 		t.Fatal("retention should have exactly the trace and TLS mounts")
 	}
 	data, tlsMount := mounts[0].(map[string]any), mounts[1].(map[string]any)
-	if data["name"] != "data" || data["subPath"] != "engine-traces" || data["readOnly"] != false ||
+	if data["name"] != "data" || data["subPath"] != "engine-traces" || data["readOnly"] == true ||
 		data["mountPath"] != "/var/lib/loomspan/engine-traces" ||
 		child(volumes[0].(map[string]any), "persistentVolumeClaim")["claimName"] != "loomspan-data" ||
 		tlsMount["name"] != "retention-tls" || tlsMount["readOnly"] != true ||
@@ -1250,6 +1252,9 @@ func runFakeKube(dir string, args []string) error {
 	}
 	action := args[2]
 	if f.Bootstrap {
+		if handled, err := runFakeDeployment(dir, &f, event); handled {
+			return err
+		}
 		handled, err := runFakeBootstrap(dir, &f, event, rawConsoleKey, rawVariableKey, rawPassphrase)
 		if handled {
 			return err

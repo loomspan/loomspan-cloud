@@ -47,7 +47,7 @@ func (b storageBinding) facts() map[string]string {
 
 func (b bootstrapRun) ensureStorage(ctx context.Context, layout storageLayout, manifest, capacity, stage string) (storageBinding, error) {
 	var binding storageBinding
-	objects, err := renderBootstrap(manifest, "__CAPACITY__", "'"+capacity+"'", "__RECOVERY_BINDING__", "")
+	objects, err := renderManifest(manifest, "__CAPACITY__", "'"+capacity+"'", "__RECOVERY_BINDING__", "")
 	if err != nil {
 		return binding, err
 	}
@@ -181,7 +181,7 @@ func matchesPVClaim(spec, claim kubeObject) bool {
 }
 
 func (b bootstrapRun) ensureJob(ctx context.Context, manifest string, substitutions ...string) error {
-	objects, err := renderBootstrap(manifest, substitutions...)
+	objects, err := renderManifest(manifest, substitutions...)
 	if err != nil {
 		return err
 	}
@@ -240,23 +240,37 @@ func matchesBootstrapWorkload(got, want kubeObject) bool {
 	if !hasFields(got.value("spec"), want.value("spec")) {
 		return false
 	}
-	actual, expected := got.object("spec", "template", "spec"), want.object("spec", "template", "spec")
+	return matchesPodSpec(got.object("spec", "template", "spec"), want.object("spec", "template", "spec"))
+}
+
+func matchesPodSpec(actual, expected kubeObject) bool {
+	if !hasFields(map[string]any(actual), map[string]any(expected)) {
+		return false
+	}
 	if actual.value("hostNetwork") == true || actual.value("hostPID") == true || actual.value("hostIPC") == true ||
 		lenList(actual.value("initContainers")) != 0 || lenList(actual.value("ephemeralContainers")) != 0 {
 		return false
 	}
 	containers, _ := actual.value("containers").([]any)
 	expectedContainers, _ := expected.value("containers").([]any)
+	if len(containers) != len(expectedContainers) {
+		return false
+	}
 	for i, item := range containers {
 		config, _ := item.(map[string]any)
 		expectedConfig, _ := expectedContainers[i].(map[string]any)
 		current, expected := kubeObject(config), kubeObject(expectedConfig)
-		if current.value("securityContext", "privileged") == true ||
+		if current.value("securityContext", "privileged") == true || lenList(current.value("envFrom")) != 0 ||
 			!reflect.DeepEqual(current.value("securityContext", "capabilities", "add"),
 				expected.value("securityContext", "capabilities", "add")) ||
 			lenList(current.value("command")) != lenList(expected.value("command")) ||
 			lenList(current.value("args")) != lenList(expected.value("args")) {
 			return false
+		}
+		for _, field := range []string{"runAsUser", "runAsGroup", "runAsNonRoot", "seccompProfile"} {
+			if !reflect.DeepEqual(current.value("securityContext", field), expected.value("securityContext", field)) {
+				return false
+			}
 		}
 		mounts, _ := current.value("volumeMounts").([]any)
 		expectedMounts, _ := expected.value("volumeMounts").([]any)
@@ -266,11 +280,26 @@ func matchesBootstrapWorkload(got, want kubeObject) bool {
 		for j, raw := range mounts {
 			mount := kubeObject(raw.(map[string]any))
 			wanted := kubeObject(expectedMounts[j].(map[string]any))
+			propagation := mount.string("mountPropagation")
 			if mount.string("subPath") != wanted.string("subPath") ||
 				mount.string("subPathExpr") != wanted.string("subPathExpr") ||
+				(propagation != wanted.string("mountPropagation") && !(propagation == "None" && wanted.string("mountPropagation") == "")) ||
 				(mount.value("readOnly") == true) != (wanted.value("readOnly") == true) {
 				return false
 			}
+		}
+	}
+	volumes, _ := actual.value("volumes").([]any)
+	expectedVolumes, _ := expected.value("volumes").([]any)
+	if len(volumes) != len(expectedVolumes) {
+		return false
+	}
+	for i, raw := range volumes {
+		volume := kubeObject(raw.(map[string]any))
+		wanted := kubeObject(expectedVolumes[i].(map[string]any))
+		if (volume.value("persistentVolumeClaim", "readOnly") == true) != (wanted.value("persistentVolumeClaim", "readOnly") == true) ||
+			(volume.value("secret", "optional") == true) != (wanted.value("secret", "optional") == true) {
+			return false
 		}
 	}
 	return true
@@ -282,7 +311,7 @@ type shareEndpoint struct {
 
 func (b bootstrapRun) ensureShare(ctx context.Context, image, handle string) (shareEndpoint, error) {
 	var endpoint shareEndpoint
-	objects, err := renderBootstrap("storage-keepalive", "__IMAGE__", "'"+image+"'")
+	objects, err := renderManifest("storage-keepalive", "__IMAGE__", "'"+image+"'")
 	if err != nil {
 		return endpoint, err
 	}
@@ -353,7 +382,7 @@ func readShareEndpoint(ctx context.Context, kube kubectl, handle string) (shareE
 }
 
 func (b bootstrapRun) ensureProjection(ctx context.Context, share shareEndpoint, capacity string) error {
-	objects, err := renderBootstrap("trace-projection", "__CAPACITY__", "'"+capacity+"'",
+	objects, err := renderManifest("trace-projection", "__CAPACITY__", "'"+capacity+"'",
 		"__SHARE_HOST__", "'"+share.Host+"'", "__SHARE_PATH__", "'"+share.Path+"'")
 	if err != nil {
 		return err

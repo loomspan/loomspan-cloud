@@ -20,19 +20,24 @@ const usage = `Usage:
 
 check inspects cluster prerequisites.
 prepare applies the Loomspan namespaces.
-initialize bootstraps installation storage and credentials.
+initialize bootstraps and deploys Full Cloud, then waits for both workloads.
 `
 
 var objectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
+// DeploymentImages contains the immutable workload references supplied by the build.
+type DeploymentImages struct {
+	Backend, Engine string
+}
+
 // Run executes an installer command and returns its process exit code.
-func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, func() ([]byte, error) {
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults DeploymentImages) int {
+	return run(ctx, args, stdout, stderr, defaults, func() ([]byte, error) {
 		return credentialprompt.ReadInterruptible(ctx, os.Stdin, os.Stderr, "Saved Longhorn volume passphrase", "Longhorn volume passphrase")
 	})
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, prompt func() ([]byte, error)) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults DeploymentImages, prompt func() ([]byte, error)) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -93,6 +98,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, prompt fu
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
+		if err := options.selectImages(flags, defaults); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 
 	fmt.Fprintf(stdout, "Context: %s\n", *clusterContext)
@@ -105,7 +114,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, prompt fu
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintln(stdout, "Storage and credential bootstrap complete.")
+		if err := deployInitialized(ctx, kube, options); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Full Cloud is ready. Console URL: https://%s\n", options.Hostname)
 		return 0
 	}
 	if err := prepare(ctx, kube); err != nil {

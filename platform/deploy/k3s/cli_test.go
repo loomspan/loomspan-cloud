@@ -24,7 +24,7 @@ func setupGoInstaller(t *testing.T) installerFixture {
 
 func runGoInstaller(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	code := Run(context.Background(), args, &stdout, &stderr)
+	code := Run(context.Background(), args, &stdout, &stderr, DeploymentImages{})
 	return code, stdout.String(), stderr.String()
 }
 
@@ -64,7 +64,7 @@ func TestGoInstallerArguments(t *testing.T) {
 		{[]string{"initialize", "--context", fakeContext}, 2, "--cluster-issuer is required"},
 		{[]string{"initialize", "--context", fakeContext, "--cluster-issuer", fixtureIssuer}, 2, "--hostname"},
 		{[]string{"initialize", "--context", fakeContext, "--cluster-issuer", fixtureIssuer, "--hostname", "example.test",
-			"--ingress-tls-secret", "owned-tls", "--postgres-secret", "owned-postgres", "--backend-image", "bad image"},
+			"--ingress-tls-secret", "owned-tls", "--postgres-secret", "owned-postgres", "--backend-image", "bad image", "--initial-config", "sample.yaml"},
 			2, "--backend-image"},
 		{[]string{"initialize", "--context", fakeContext, "--cluster-issuer", fixtureIssuer, "--hostname", "example.test",
 			"--ingress-tls-secret", "owned-tls", "--postgres-secret", "owned-postgres", "--backend-image", "cloud:v1",

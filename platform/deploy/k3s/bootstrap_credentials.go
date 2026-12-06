@@ -273,7 +273,7 @@ func (b bootstrapRun) repairConsoleKey(ctx context.Context, missing, survivor ku
 func installationCertificates(issuer string) ([]kubeObject, error) {
 	var objects []kubeObject
 	for _, name := range []string{"engine-certificates", "retention-certificates"} {
-		part, err := renderBootstrap(name, "__CLUSTER_ISSUER__", "'"+issuer+"'")
+		part, err := renderManifest(name, "__CLUSTER_ISSUER__", "'"+issuer+"'")
 		if err != nil {
 			return nil, err
 		}

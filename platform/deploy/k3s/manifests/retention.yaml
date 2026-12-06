@@ -39,7 +39,6 @@ spec:
                 - name: data
                   mountPath: /var/lib/loomspan/engine-traces
                   subPath: engine-traces
-                  readOnly: false
                 - name: retention-tls
                   mountPath: /etc/loomspan/retention-worker-tls
                   readOnly: true

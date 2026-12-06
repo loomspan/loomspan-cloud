@@ -61,7 +61,7 @@ func resourceObject(apiVersion, kind, name, namespace string, fields kubeObject)
 	return fields
 }
 
-func renderBootstrap(name string, substitutes ...string) ([]kubeObject, error) {
+func renderManifest(name string, substitutes ...string) ([]kubeObject, error) {
 	raw, err := installerManifests.ReadFile("manifests/" + name + ".yaml")
 	if err != nil {
 		return nil, err
@@ -177,6 +177,20 @@ func (k kubectl) writeObject(ctx context.Context, verb string, object kubeObject
 		return nil, fmt.Errorf("%s %s returned invalid resource JSON", verb, object.resource())
 	}
 	return result, nil
+}
+
+func (k kubectl) deleteCoreObject(ctx context.Context, r kubeResource, plural, uid string) error {
+	body, err := json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": uid},
+	})
+	if err != nil {
+		return fmt.Errorf("encode cleanup precondition for %s: %w", r, err)
+	}
+	path := "/api/v1/namespaces/" + r.namespace + "/" + plural + "/" + r.name
+	if _, err := k.run(ctx, bytes.NewReader(body), "delete", "--raw", path, "-f", "-", requestTimeoutFlag); err != nil {
+		return fmt.Errorf("clean up %s: %w", r, err)
+	}
+	return nil
 }
 
 func (k kubectl) waitFor(ctx context.Context, r kubeResource, condition string, timeout time.Duration) error {

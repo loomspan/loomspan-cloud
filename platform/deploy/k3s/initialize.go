@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -137,7 +136,7 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 }
 
 func engineEgressManifest() (kubeObject, error) {
-	objects, err := renderBootstrap("identity")
+	objects, err := renderManifest("identity")
 	if err != nil {
 		return nil, err
 	}
@@ -174,17 +173,7 @@ func (b bootstrapRun) cleanupSeed(ctx context.Context) error {
 	if !exists || object.uid() != entry.UID {
 		return recoveryFault(seedResource.String(), "refusing to delete a replacement seed ConfigMap")
 	}
-	body, err := json.Marshal(map[string]any{
-		"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"uid": entry.UID},
-	})
-	if err != nil {
-		return errors.New("encode seed cleanup precondition")
-	}
-	path := "/api/v1/namespaces/" + seedResource.namespace + "/configmaps/" + seedResource.name
-	if _, err := b.kube.run(ctx, bytes.NewReader(body), "delete", "--raw", path, "-f", "-", requestTimeoutFlag); err != nil {
-		return fmt.Errorf("clean up %s: %w", seedResource, err)
-	}
-	return nil
+	return b.kube.deleteCoreObject(ctx, seedResource, "configmaps", entry.UID)
 }
 
 const (
@@ -196,11 +185,15 @@ const (
 type initializeOptions struct {
 	Issuer, Hostname, Image, InitialConfig, IngressSecret, PostgresSecret string
 	PasswordKey, CAKey, Capacity, HistoryCapacity                         string
+	EngineImage                                                           string
+	RolloutTimeout                                                        time.Duration
 }
 
 func (o *initializeOptions) flags(flags *flag.FlagSet) {
 	flags.StringVar(&o.Hostname, "hostname", "", "public Cloud hostname (required)")
-	flags.StringVar(&o.Image, "backend-image", "", "backend image reference (required)")
+	flags.StringVar(&o.Image, "backend-image", "", "override the bundled backend image reference")
+	flags.StringVar(&o.EngineImage, "engine-image", "", "override the bundled engine image reference")
+	flags.DurationVar(&o.RolloutTimeout, "rollout-timeout", 5*time.Minute, "maximum wait for both applied deployments")
 	flags.StringVar(&o.InitialConfig, "initial-config", "", "initial cloud.yaml file (required)")
 	flags.StringVar(&o.IngressSecret, "ingress-tls-secret", "", "management namespace ingress TLS Secret (required)")
 	flags.StringVar(&o.PostgresSecret, "postgres-secret", "", "management namespace PostgreSQL Secret (required)")
@@ -228,9 +221,6 @@ func (o *initializeOptions) validate() error {
 	if o.IngressSecret == o.PostgresSecret || installationSecretName(o.IngressSecret) || installationSecretName(o.PostgresSecret) {
 		return errors.New("ingress TLS and PostgreSQL must use distinct operator Secrets")
 	}
-	if !imageArgument.MatchString(o.Image) {
-		return errors.New("--backend-image must be a valid image reference")
-	}
 	if !secretKeyArgument.MatchString(o.PasswordKey) || (o.CAKey != "" && !secretKeyArgument.MatchString(o.CAKey)) {
 		return errors.New("provide valid Secret key names for PostgreSQL inputs")
 	}
@@ -240,6 +230,35 @@ func (o *initializeOptions) validate() error {
 	}
 	if o.InitialConfig == "" {
 		return errors.New("--initial-config is required")
+	}
+	if o.RolloutTimeout <= 0 {
+		return errors.New("--rollout-timeout must be positive")
+	}
+	return nil
+}
+
+var digestImage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[a-f0-9]{64}$`)
+
+func (o *initializeOptions) selectImages(flags *flag.FlagSet, defaults DeploymentImages) error {
+	explicit := make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	for _, image := range []struct {
+		flag, bundled string
+		reference     *string
+	}{
+		{"backend-image", defaults.Backend, &o.Image},
+		{"engine-image", defaults.Engine, &o.EngineImage},
+	} {
+		if explicit[image.flag] {
+			if !imageArgument.MatchString(*image.reference) {
+				return fmt.Errorf("--%s must be a valid image reference", image.flag)
+			}
+			continue
+		}
+		if !digestImage.MatchString(image.bundled) {
+			return fmt.Errorf("no valid bundled digest for --%s; supply an image reference", image.flag)
+		}
+		*image.reference = image.bundled
 	}
 	return nil
 }
@@ -329,7 +348,7 @@ func checkEnginePolicies(ctx context.Context, kube kubectl) error {
 	}
 	expected := map[string]kubeObject{}
 	for _, manifest := range []string{"identity", "engine-network-policy"} {
-		objects, err := renderBootstrap(manifest)
+		objects, err := renderManifest(manifest)
 		if err != nil {
 			return err
 		}

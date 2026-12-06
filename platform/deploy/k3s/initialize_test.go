@@ -15,12 +15,15 @@ import (
 
 const initialFixtureYAML = "# initial seed\r\nmissionTimeouts: {}\r\n"
 const fixtureBackend = "registry.fixture.invalid/cloud:bootstrap"
+const fixtureEngine = "registry.fixture.invalid/engine:fixture"
 
 type initializedFixture struct {
 	installerFixture
 	args        []string
 	prompts     int
 	promptError error
+	defaults    DeploymentImages
+	onOutput    func(string)
 }
 
 func setupInitialize(t *testing.T) *initializedFixture {
@@ -59,7 +62,7 @@ func setupInitialize(t *testing.T) *initializedFixture {
 	}
 	return &initializedFixture{installerFixture: test, args: []string{
 		"initialize", "--context", fakeContext, "--cluster-issuer", fixtureIssuer,
-		"--hostname", "cloud.fixture.invalid", "--backend-image", fixtureBackend,
+		"--hostname", "cloud.fixture.invalid", "--backend-image", fixtureBackend, "--engine-image", fixtureEngine,
 		"--initial-config", path, "--ingress-tls-secret", "fixture-ingress", "--postgres-secret", "fixture-postgres",
 		"--capacity", "20Gi",
 	}}
@@ -68,7 +71,8 @@ func setupInitialize(t *testing.T) *initializedFixture {
 func (test *initializedFixture) initialize(t *testing.T, wantError string) string {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), test.args, &stdout, &stderr, func() ([]byte, error) {
+	out := observedOutput{destination: &stdout, observe: test.onOutput}
+	code := run(context.Background(), test.args, out, &stderr, test.defaults, func() ([]byte, error) {
 		test.prompts++
 		if test.promptError != nil {
 			return nil, test.promptError
@@ -83,14 +87,23 @@ func (test *initializedFixture) initialize(t *testing.T, wantError string) strin
 		if code != 0 {
 			t.Fatalf("initialize exited %d: %s", code, output)
 		}
-		requireText(t, stdout.String(), "Context: "+fakeContext, "Storage and credential bootstrap complete.")
-		if strings.Contains(output, "https://") {
-			t.Fatal("bootstrap printed an installation URL")
-		}
-	} else if code != 1 || !strings.Contains(stderr.String(), wantError) {
+		requireText(t, stdout.String(), "Context: "+fakeContext, "Full Cloud is ready. Console URL: https://cloud.fixture.invalid")
+	} else if code != 1 || !strings.Contains(stderr.String(), wantError) || strings.Contains(stdout.String(), "Console URL") {
 		t.Fatalf("initialize exited %d, expected failure containing %q: %s", code, wantError, output)
 	}
 	return output
+}
+
+type observedOutput struct {
+	destination *bytes.Buffer
+	observe     func(string)
+}
+
+func (o observedOutput) Write(p []byte) (int, error) {
+	if o.observe != nil {
+		o.observe(string(p))
+	}
+	return o.destination.Write(p)
 }
 
 func (test *initializedFixture) edit(t *testing.T, apply func(*fixture)) {
@@ -119,6 +132,7 @@ func TestGoInstallerInitializePreflight(t *testing.T) {
 		edit           func(*fixture)
 	}{
 		{"stale Check", "Longhorn CSI driver", func(f *fixture) { delete(f.Objects, "csidriver//driver.longhorn.io") }},
+		{"skipped Check", "Longhorn CSI driver", func(f *fixture) { delete(f.Objects, "csidriver//driver.longhorn.io") }},
 		{"forbidden", "Forbidden", func(f *fixture) { f.Forbid = "crd//certificates.cert-manager.io" }},
 		{"issuer not current", "ClusterIssuer", func(f *fixture) {
 			issuer := kubeObject(f.Objects["clusterissuer//fixture-issuer"])
@@ -270,7 +284,7 @@ func TestGoInstallerInitializeStorage(t *testing.T) {
 		}
 	}
 	events := readEvents(t, test.dir)
-	writes := bootstrapWrites(events)
+	writes := provisioningWrites(events)
 	passphraseIndex := bootstrapWriteIndex(writes, "create", passphraseResource)
 	egressIndex := bootstrapWriteIndex(writes, "create", egress.resource())
 	historyIndex := bootstrapWriteIndex(writes, "create", historyStorage.classResource())
@@ -279,18 +293,22 @@ func TestGoInstallerInitializeStorage(t *testing.T) {
 		egressIndex >= sharedIndex || len(writes) < 2 || writes[len(writes)-2].Args[2] != "replace" || writes[len(writes)-1].Args[2] != "delete" {
 		t.Fatal("invalid provisioning sequence")
 	}
-	for _, resource := range []string{"deployment/" + managementNS + "/loomspan-cloud", "deployment/" + engineNS + "/execution-engine", "cronjob/" + managementNS + "/loomspan-retention"} {
-		if f.Objects[resource] != nil {
-			t.Fatalf("bootstrap deployed %s", resource)
-		}
-	}
 	if test.prompts != 1 {
 		t.Fatalf("expected first passphrase prompt, got %d", test.prompts)
 	}
 	test.initialize(t, "")
-	if test.prompts != 1 || len(bootstrapWrites(readEvents(t, test.dir)[len(events):])) != 0 {
+	if test.prompts != 1 || len(provisioningWrites(readEvents(t, test.dir)[len(events):])) != 0 {
 		t.Fatal("completed retry prompted or repeated provisioning writes")
 	}
+}
+
+func provisioningWrites(events []kubeEvent) []kubeEvent {
+	writes := bootstrapWrites(events)
+	return slices.DeleteFunc(writes, func(event kubeEvent) bool {
+		return event.Args[2] == "apply" ||
+			(event.Args[2] == "create" && len(event.Documents) == 1 && event.Documents[0]["kind"] == "Pod") ||
+			(event.Args[2] == "delete" && strings.Contains(event.Args[4], "/pods/"))
+	})
 }
 
 func assertBootstrapPodMounts(t *testing.T, bootstrap, keepalive kubeObject) {
@@ -355,13 +373,18 @@ func TestGoInstallerInitializeStorageRetry(t *testing.T) {
 		kubeObject(after.Objects[fixtureResourceKey(historyJobResource)]).uid() != job {
 		t.Fatal("retry replaced history identity or initializer Job")
 	}
-	delete(before.Objects, fixtureResourceKey(seedResource))
-	if !reflect.DeepEqual(before.Objects, after.Objects) {
-		t.Fatal("finalized retry changed resources other than the temporary seed")
+	seedKey := fixtureResourceKey(seedResource)
+	if after.Objects[seedKey] != nil {
+		t.Fatal("finalized retry retained the temporary seed")
 	}
-	writes := bootstrapWrites(readEvents(t, test.dir)[len(events):])
+	for key, object := range before.Objects {
+		if key != seedKey && !reflect.DeepEqual(object, after.Objects[key]) {
+			t.Errorf("finalized retry changed recorded resource %s", key)
+		}
+	}
+	writes := provisioningWrites(readEvents(t, test.dir)[len(events):])
 	if len(writes) != 1 || writes[0].Args[2] != "delete" {
-		t.Fatal("retry should only remove its own seed")
+		t.Fatal("bootstrap retry should only remove its own seed before deploying workloads")
 	}
 }
 
