@@ -140,12 +140,12 @@ func requireObject(ctx context.Context, kube kubectl, r kubeResource) (kubeObjec
 	return obj, err
 }
 
-func listObjects(ctx context.Context, kube kubectl, kind, namespace string) ([]kubeObject, error) {
+func listObjects(ctx context.Context, kube kubectl, kind, namespace string, options ...string) ([]kubeObject, error) {
 	args := []string{"get", kind, "-o", "json", requestTimeoutFlag}
 	if namespace != "" {
 		args = append(args, "-n", namespace)
 	}
-	output, err := kube.run(ctx, nil, args...)
+	output, err := kube.run(ctx, nil, append(args, options...)...)
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", kind, err)
 	}

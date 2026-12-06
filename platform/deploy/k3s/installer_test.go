@@ -54,6 +54,8 @@ type fixture struct {
 	SeededConfig              string
 	HoldRollout               map[string]int
 	RolloutReadsBeforeBlock   map[string]int
+	DrainPodReads             map[string]int
+	ScaleOwnsReplicas         map[string]bool
 }
 
 type kubeEvent struct {

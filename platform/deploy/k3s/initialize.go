@@ -122,6 +122,12 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 		}
 	}
 	if repair != nil {
+		// A replacement seed indicates foreign state even on a completed retry.
+		if b.state.record.Complete {
+			if _, err := b.recordedSeed(ctx); err != nil {
+				return result, err
+			}
+		}
 		if err := repair(ctx); err != nil {
 			return result, err
 		}
@@ -165,15 +171,23 @@ func (b bootstrapRun) ensureSeed(ctx context.Context, seed []byte) error {
 }
 
 func (b bootstrapRun) cleanupSeed(ctx context.Context) error {
-	object, err := getObject(ctx, b.kube, seedResource)
+	object, err := b.recordedSeed(ctx)
 	if err != nil || object == nil {
 		return err
 	}
+	return b.kube.deleteCoreObject(ctx, seedResource, "configmaps", object.uid())
+}
+
+func (b bootstrapRun) recordedSeed(ctx context.Context) (kubeObject, error) {
+	object, err := getObject(ctx, b.kube, seedResource)
+	if err != nil || object == nil {
+		return nil, err
+	}
 	entry, exists := b.state.entry(seedResource.String())
 	if !exists || object.uid() != entry.UID {
-		return recoveryFault(seedResource.String(), "refusing to delete a replacement seed ConfigMap")
+		return nil, recoveryFault(seedResource.String(), "refusing to delete a replacement seed ConfigMap")
 	}
-	return b.kube.deleteCoreObject(ctx, seedResource, "configmaps", entry.UID)
+	return object, nil
 }
 
 const (
@@ -191,9 +205,6 @@ type initializeOptions struct {
 
 func (o *initializeOptions) flags(flags *flag.FlagSet) {
 	flags.StringVar(&o.Hostname, "hostname", "", "public Cloud hostname (required)")
-	flags.StringVar(&o.Image, "backend-image", "", "override the bundled backend image reference")
-	flags.StringVar(&o.EngineImage, "engine-image", "", "override the bundled engine image reference")
-	flags.DurationVar(&o.RolloutTimeout, "rollout-timeout", 5*time.Minute, "maximum wait for both applied deployments")
 	flags.StringVar(&o.InitialConfig, "initial-config", "", "initial cloud.yaml file (required)")
 	flags.StringVar(&o.IngressSecret, "ingress-tls-secret", "", "management namespace ingress TLS Secret (required)")
 	flags.StringVar(&o.PostgresSecret, "postgres-secret", "", "management namespace PostgreSQL Secret (required)")
@@ -201,6 +212,12 @@ func (o *initializeOptions) flags(flags *flag.FlagSet) {
 	flags.StringVar(&o.CAKey, "postgres-ca-key", "", "optional PostgreSQL CA Secret key")
 	flags.StringVar(&o.Capacity, "capacity", "10Gi", "shared filesystem capacity")
 	flags.StringVar(&o.HistoryCapacity, "history-capacity", "10Gi", "history filesystem capacity")
+}
+
+func (o *initializeOptions) runtimeFlags(flags *flag.FlagSet) {
+	flags.StringVar(&o.Image, "backend-image", "", "override the bundled backend image reference")
+	flags.StringVar(&o.EngineImage, "engine-image", "", "override the bundled engine image reference")
+	flags.DurationVar(&o.RolloutTimeout, "rollout-timeout", 5*time.Minute, "maximum wait for both applied deployments")
 }
 
 var (
@@ -211,10 +228,20 @@ var (
 
 func (o *initializeOptions) validate() error {
 	o.Hostname = strings.ToLower(o.Hostname)
+	if err := o.validateInstallation(); err != nil {
+		return err
+	}
+	if o.InitialConfig == "" {
+		return errors.New("--initial-config is required")
+	}
+	return nil
+}
+
+func (o initializeOptions) validateInstallation() error {
 	for _, argument := range []struct{ name, value string }{
 		{"hostname", o.Hostname}, {"ingress-tls-secret", o.IngressSecret}, {"postgres-secret", o.PostgresSecret},
 	} {
-		if len(argument.value) > 253 || !objectName.MatchString(argument.value) {
+		if !validResourceName(argument.value) {
 			return fmt.Errorf("--%s must be a valid DNS name", argument.name)
 		}
 	}
@@ -228,18 +255,15 @@ func (o *initializeOptions) validate() error {
 		quantityBytes(o.Capacity) == 0 || quantityBytes(o.HistoryCapacity) == 0 {
 		return errors.New("capacities must be positive Ki, Mi, Gi or Ti quantities")
 	}
-	if o.InitialConfig == "" {
-		return errors.New("--initial-config is required")
-	}
-	if o.RolloutTimeout <= 0 {
-		return errors.New("--rollout-timeout must be positive")
-	}
 	return nil
 }
 
 var digestImage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[a-f0-9]{64}$`)
 
-func (o *initializeOptions) selectImages(flags *flag.FlagSet, defaults DeploymentImages) error {
+func (o *initializeOptions) selectRuntime(flags *flag.FlagSet, defaults DeploymentImages) error {
+	if o.RolloutTimeout <= 0 {
+		return errors.New("--rollout-timeout must be positive")
+	}
 	explicit := make(map[string]bool)
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	for _, image := range []struct {

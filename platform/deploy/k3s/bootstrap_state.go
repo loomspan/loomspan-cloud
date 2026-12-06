@@ -91,6 +91,17 @@ func readBootstrapState(ctx context.Context, kube kubectl, stages []bootstrapSta
 }
 
 func decodeBootstrapState(obj kubeObject, stages []bootstrapStage) (*bootstrapState, error) {
+	state, err := decodeBootstrapRecord(obj)
+	if err != nil {
+		return nil, err
+	}
+	if err := state.validateStages(stages); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func decodeBootstrapRecord(obj kubeObject) (*bootstrapState, error) {
 	state := &bootstrapState{uid: obj.uid(), resourceVersion: obj.string("metadata", "resourceVersion")}
 	data := obj.string("data", "bootstrap.json")
 	decoder := json.NewDecoder(bytes.NewBufferString(data))
@@ -101,18 +112,22 @@ func decodeBootstrapState(obj kubeObject, stages []bootstrapStage) (*bootstrapSt
 		(obj.value("immutable") == true) != state.record.Complete {
 		return nil, recoveryFault(stateResource.String(), "invalid Go bootstrap state record")
 	}
-	entries := state.record.Entries
-	if len(entries) > len(stages) || (state.record.Complete && len(entries) != len(stages)) {
-		return nil, recoveryFault(stateResource.String(), "invalid bootstrap checkpoint count")
+	return state, nil
+}
+
+func (s *bootstrapState) validateStages(stages []bootstrapStage) error {
+	entries := s.record.Entries
+	if len(entries) > len(stages) || (s.record.Complete && len(entries) != len(stages)) {
+		return recoveryFault(stateResource.String(), "invalid bootstrap checkpoint count")
 	}
 	for i, entry := range entries {
 		stage := stages[i]
 		if stage.name != entry.Name || (stage.resource.name != "") != (entry.UID != "") ||
 			(stage.resource.name == "") != (len(entry.Facts) != 0) {
-			return nil, recoveryFault(stateResource.String(), "invalid bootstrap checkpoint for "+stage.name)
+			return recoveryFault(stateResource.String(), "invalid bootstrap checkpoint for "+stage.name)
 		}
 	}
-	return state, nil
+	return nil
 }
 
 func (s *bootstrapState) persist(ctx context.Context, kube kubectl, stages []bootstrapStage) error {

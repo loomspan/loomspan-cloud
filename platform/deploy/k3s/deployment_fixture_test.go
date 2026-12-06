@@ -64,6 +64,10 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		}
 		meta := object.object("metadata")
 		old := kubeObject(f.Objects[key])
+		if version := object.string("metadata", "resourceVersion"); version != "" &&
+			(version != old.string("metadata", "resourceVersion") || object.uid() != old.uid()) {
+			return true, errors.New("Conflict")
+		}
 		if old == nil {
 			f.NextBootstrapUID++
 			meta["uid"] = "go-runtime-" + strconv.Itoa(f.NextBootstrapUID)
@@ -71,6 +75,14 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 			meta["uid"] = old.uid()
 		}
 		if r.kind == "deployment" {
+			replicaCount, err := strconv.Atoi(fmt.Sprint(object.value("spec", "replicas")))
+			if err != nil {
+				return true, errors.New("expected a numeric deployment replica count")
+			}
+			replicas := float64(replicaCount)
+			if f.ScaleOwnsReplicas[key] && old.value("spec", "replicas") != replicas {
+				return true, errors.New("Conflict: replica field is owned by the scale subresource")
+			}
 			generation, _ := old.value("metadata", "generation").(float64)
 			previous, _ := json.Marshal(old.value("spec"))
 			desired, _ := json.Marshal(object.value("spec"))
@@ -78,7 +90,8 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 				generation++
 			}
 			meta["generation"] = generation
-			object["status"] = document{"observedGeneration": generation, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1, "availableReplicas": 1}
+			meta["resourceVersion"] = strconv.FormatInt(int64(generation), 10)
+			object["status"] = fixtureDeploymentStatus(generation, replicas)
 		}
 		if r.kind == "pod" {
 			phase := "Succeeded"
@@ -112,6 +125,19 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		_, err := fmt.Fprintln(os.Stdout, budgets)
 		return true, err
 	case "delete":
+		if len(args) >= 5 && strings.HasPrefix(args[4], "/api/v1/namespaces/"+managementNS+"/services/") {
+			if args[3] != "--raw" || len(event.Documents) != 1 {
+				return true, errors.New("expected UID-guarded service cleanup")
+			}
+			name := args[4][strings.LastIndexByte(args[4], '/')+1:]
+			key := "service/" + managementNS + "/" + name
+			object := kubeObject(f.Objects[key])
+			if object == nil || kubeObject(event.Documents[0]).string("preconditions", "uid") != object.uid() || f.Fail == "delete:"+key {
+				return true, errors.New("Conflict")
+			}
+			delete(f.Objects, key)
+			return true, writeFixture(dir, *f)
+		}
 		if len(args) < 5 || !strings.HasPrefix(args[4], "/api/v1/namespaces/"+managementNS+"/pods/"+inspectorPrefix) {
 			return false, nil
 		}
@@ -129,7 +155,52 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		}
 		delete(f.Objects, key)
 		return true, writeFixture(dir, *f)
+	case "scale":
+		name := strings.TrimPrefix(args[3], "deployment/")
+		namespaceIndex := slices.Index(args, "-n")
+		if namespaceIndex == -1 {
+			return true, errors.New("missing scale namespace")
+		}
+		key := "deployment/" + args[namespaceIndex+1] + "/" + name
+		object := kubeObject(f.Objects[key])
+		replicas, _ := object.value("spec", "replicas").(float64)
+		to, scaleErr := strconv.Atoi(strings.TrimPrefix(args[4], "--replicas="))
+		if object == nil || scaleErr != nil || to < 0 || to > 1 || replicas == float64(to) || object.string("metadata", "resourceVersion") == "" ||
+			!slices.Contains(args, "--resource-version="+object.string("metadata", "resourceVersion")) ||
+			!slices.Contains(args, "--current-replicas="+strconv.FormatInt(int64(replicas), 10)) ||
+			(f.Fail == "scale/"+name && to == 0) || (f.Fail == "start/"+name && to == 1) {
+			return true, errors.New("Conflict")
+		}
+		generation, _ := object.value("metadata", "generation").(float64)
+		generation++
+		object.object("spec")["replicas"] = to
+		object.object("metadata")["generation"] = generation
+		object.object("metadata")["resourceVersion"] = strconv.FormatInt(int64(generation), 10)
+		object["status"] = fixtureDeploymentStatus(generation, float64(to))
+		if f.ScaleOwnsReplicas == nil {
+			f.ScaleOwnsReplicas = make(map[string]bool)
+		}
+		f.ScaleOwnsReplicas[key] = true
+		return true, writeFixture(dir, *f)
 	case "get":
+		if len(args) >= 7 && args[3] == "pods" {
+			if i := slices.Index(args, "-l"); i != -1 {
+				name := strings.TrimPrefix(args[i+1], "app.kubernetes.io/name=")
+				namespace := args[slices.Index(args, "-n")+1]
+				key := "deployment/" + namespace + "/" + name
+				items := []document{}
+				if f.DrainPodReads[key] > 0 {
+					f.DrainPodReads[key]--
+					if err := writeFixture(dir, *f); err != nil {
+						return true, err
+					}
+					items = append(items, document{"metadata": document{
+						"name": name + "-old", "namespace": namespace, "deletionTimestamp": "synthetic",
+					}})
+				}
+				return true, json.NewEncoder(os.Stdout).Encode(document{"items": items})
+			}
+		}
 		if len(args) < 7 || args[3] != "deployment" {
 			return false, nil
 		}
@@ -152,7 +223,7 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 				return true, err
 			}
 		}
-		if f.HoldRollout[key] == 0 {
+		if f.HoldRollout[key] == 0 || object.value("spec", "replicas") == float64(0) {
 			return false, nil
 		}
 		if f.HoldRollout[key] > 0 {
@@ -168,4 +239,9 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+func fixtureDeploymentStatus(generation, replicas float64) document {
+	return document{"observedGeneration": generation, "replicas": replicas, "updatedReplicas": replicas,
+		"readyReplicas": replicas, "availableReplicas": replicas}
 }

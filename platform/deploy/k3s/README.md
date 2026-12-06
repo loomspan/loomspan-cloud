@@ -67,7 +67,20 @@ Initialize records the storage bindings and bootstrap Jobs, seeds the durable YA
 
 The command prints the Console URL when the requested backend and engine revisions are both Ready. The readiness wait defaults to five minutes. Use `--rollout-timeout` with a duration such as `10m` to change it. The public hostname serves the browser, REST, and MCP through the backend. The engine's authenticated snapshot probe can pass before any application is published. Application sign-in follows the procedure below.
 
-After interruption, rerun with the same inputs and seed file. The initializer verifies the recorded prefix and continues at the first incomplete step. A recorded passphrase Secret skips the prompt. A completed bootstrap can also finish deleting its original temporary seed. A rollout timeout names the pending deployment and leaves the applied workloads and durable state in place. Correct the cause before retrying. An installed timeout-policy change uses the Go Reconcile command introduced in [PR 2.5.4](../../../ai/thoughts/tickets/PR-2.5.4-reconcile-requested-revisions.md). Inspect and recover a lost or replaced recorded resource, a failed initializer Job, or a conflicting Console key before retrying. Preserve both volumes and the original keys. Verify actual mounted files and cross-node storage behavior on a disposable cluster using the [live storage probe](#shared-trace-visibility-rename-and-locking).
+After interruption, rerun with the same inputs and seed file. The initializer verifies the recorded prefix and continues at the first incomplete step. A recorded passphrase Secret skips the prompt. A completed bootstrap can also finish deleting its original temporary seed. A rollout timeout names the pending deployment and leaves the applied workloads and durable state in place. After correcting the cause, use [Reconcile](#reconcile-from-a-cloud-checkout) to finish a deployment with a completed bootstrap. Inspect and recover a lost or replaced recorded resource, a failed initializer Job, or a conflicting Console key before retrying. Preserve both volumes and the original keys. Verify actual mounted files and cross-node storage behavior on a disposable cluster using the [live storage probe](#shared-trace-visibility-rename-and-locking).
+
+### Reconcile from a Cloud checkout
+
+Run Reconcile from `platform` on Linux or inside WSL2 to update an installation with a completed Go bootstrap. Use the selected context and workload images. In a packaged installer, omit either image flag to use its bundled digest.
+
+```sh
+go run ./cmd/loomspan-installer reconcile --context CONTEXT \
+  --backend-image BACKEND_IMAGE --engine-image ENGINE_IMAGE </dev/null
+```
+
+Reconcile accepts closed stdin. It reads the installed hostname, issuer, Secret references and key names, and volume settings from the immutable bootstrap record. It verifies the recorded storage and credential identities and reads the current timeout policy from durable `cloud.yaml` with a temporary read-only inspector. A compatible update or retry preserves the same storage, configuration, passphrase, and keys. Inspect an incompatible recorded resource before continuing.
+
+An image update waits for both requested Deployment revisions. Reconcile can return on its first readiness pass when both revisions are already Ready with unchanged templates. To change timeouts, follow the [mounted settings procedure](#mounted-settings-and-engine-interface) and plan for downtime during the coordinated drain and restart. A rollout timeout names the pending deployment and preserves its applied update. Correct the cause and rerun Reconcile with the same requested images. Use `--rollout-timeout` to adjust the five-minute readiness wait.
 
 ## Cloud sign-in and companion OAuth
 
@@ -212,7 +225,9 @@ units and keep the default at or below the maximum. The engine exchange adds
 At a 60s maximum, the respective budgets are 75s and 90s.
 
 To increase or decrease either setting, write the new durable `cloud.yaml`
-and run the existing installation reconciliation.
+and run [Go Reconcile](#reconcile-from-a-cloud-checkout) for a Go installation.
+Use the following command for an installation made with the PowerShell entry
+point.
 
 ```powershell
 & ./deploy/k3s/install.ps1 @install -Mode Reconcile
@@ -220,10 +235,13 @@ and run the existing installation reconciliation.
 
 Plan for downtime while the workloads restart. The installer checks the
 mounted timeout policy with the Cloud image and validates the matching ingress
-before it stops the engine and then Go. The engine has a fixed 60s shutdown
+before it stops the engine and then Go. The Go installer finishes waiting for
+each deployment and its selected pods to stop before proceeding. The engine has a fixed 60s shutdown
 drain and a 75s Kubernetes termination grace period regardless of the mission
 timeout. The installer applies the new ingress and its matching Invoke Service
-before starting either replacement. Startup waits if Go reads a policy that
+before starting either replacement. Go Reconcile applies the new templates
+to stopped deployments at zero replicas and then starts the new revisions.
+Startup waits if Go reads a policy that
 differs from the installed pair. Keep the durable file stable during
 reconciliation. After a failure, correct the reported file or deployment
 prerequisite and rerun Reconcile against the existing volume and Secrets.
@@ -305,7 +323,9 @@ If the history backup is unusable, choose empty history explicitly. This provisi
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -StartEmptyHistory
 ```
 
-Initialize creates the variable key once. Reconcile requires the preserved Secret. If the Secret is lost on an existing installation, stop Go and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
+Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. The [Go Recover ticket](../../../ai/thoughts/tickets/PR-2.5.5-recover-cluster.md) owns the replacement-cluster procedure that establishes new resource identities with the original variable key.
+
+For an installation made with the PowerShell entry point, stop Go after losing the Secret and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run PowerShell Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
 
 ## Verification on the designated fixture
 

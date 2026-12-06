@@ -144,11 +144,65 @@ func deployInitialized(ctx context.Context, kube kubectl, options initializeOpti
 			return fmt.Errorf("%s has a different mounted mission timeout policy; use Reconcile", backendDeployment)
 		}
 	}
-	requested, err := applyRuntime(ctx, kube, options, budgets)
+	runtime, err := planRuntime(ctx, kube, options, budgets)
 	if err != nil {
 		return err
 	}
-	return waitForDeployments(ctx, kube, requested, options.RolloutTimeout)
+	if err := runtime.applyRouting(ctx, kube); err != nil {
+		return err
+	}
+	return runtime.deploy(ctx, kube, options.RolloutTimeout, nil)
+}
+
+func (r runtimePlan) deploy(ctx context.Context, kube kubectl, timeout time.Duration, stopped map[kubeResource]kubeObject) error {
+	var requested []requestedDeployment
+	var staged []kubeObject
+	for _, object := range r.workloads {
+		if old := stopped[object.resource()]; old != nil {
+			admitted, err := stageStoppedDeployment(ctx, kube, object, old)
+			if err != nil {
+				return err
+			}
+			staged = append(staged, admitted)
+			continue
+		}
+		admitted, err := applyRuntimeObject(ctx, kube, object)
+		if err != nil {
+			return err
+		}
+		if object.string("kind") == "Deployment" {
+			revision, err := captureDeployment(admitted)
+			if err != nil {
+				return err
+			}
+			requested = append(requested, revision)
+		}
+	}
+	// The scale subresource can own replicas after a drain. Apply the new
+	// templates at the existing zero count and scale them up after admission.
+	for _, object := range staged {
+		revision, err := startStagedDeployment(ctx, kube, object)
+		if err != nil {
+			return err
+		}
+		requested = append(requested, revision)
+	}
+	return waitForDeployments(ctx, kube, requested, timeout)
+}
+
+type runtimePlan struct {
+	routing, identity, workloads []kubeObject
+}
+
+func (r runtimePlan) applyRouting(ctx context.Context, kube kubectl) error {
+	for _, group := range [][]kubeObject{r.identity, r.routing} {
+		for _, object := range group {
+			if _, err := applyRuntimeObject(ctx, kube, object); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func namedContainer(pod kubeObject, name string) kubeObject {
@@ -162,20 +216,20 @@ func namedContainer(pod kubeObject, name string) kubeObject {
 	return nil
 }
 
-func applyRuntime(ctx context.Context, kube kubectl, options initializeOptions, budgets invokeBudgets) ([]requestedDeployment, error) {
+func planRuntime(ctx context.Context, kube kubectl, options initializeOptions, budgets invokeBudgets) (runtimePlan, error) {
 	egress, err := engineEgressManifest()
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	installed, err := requireObject(ctx, kube, egress.resource())
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	if !reflect.DeepEqual(installed.value("spec"), egress.value("spec")) {
-		return nil, fmt.Errorf("%s differs from the maintained engine boundary", egress.resource())
+		return runtimePlan{}, fmt.Errorf("%s differs from the maintained engine boundary", egress.resource())
 	}
 	if err := checkEnginePolicies(ctx, kube); err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	caItem := ""
 	if options.CAKey != "" {
@@ -185,60 +239,42 @@ func applyRuntime(ctx context.Context, kube kubectl, options initializeOptions, 
 		"__POSTGRES_SECRET__", "'"+options.PostgresSecret+"'", "__POSTGRES_KEY__", "'"+options.PasswordKey+"'", "__POSTGRES_CA_ITEM__", caItem,
 		"__MISSION_DEFAULT__", budgets.Default, "__MISSION_MAXIMUM__", budgets.Maximum, "__PUBLIC_NANOS__", budgets.PublicNanoseconds)
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	ingress, err := renderManifest("ingress", "__HOSTNAME__", options.Hostname, "__INGRESS_TLS__", "'"+options.IngressSecret+"'",
 		"__PUBLIC_BUDGET__", budgets.Public, "__MCP_BUDGET__", budgets.mcpBudget(), "__PUBLIC_NANOS__", budgets.PublicNanoseconds)
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	identity, err := renderManifest("identity")
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
+	identity = slices.DeleteFunc(identity, func(object kubeObject) bool { return object.resource() == egress.resource() })
 	enginePolicy, err := renderManifest("engine-network-policy")
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	invoke, err := renderManifest("invoke-service", "__PUBLIC_NANOS__", budgets.PublicNanoseconds)
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	engine, err := renderManifest("engine", "__ENGINE_IMAGE__", "'"+options.EngineImage+"'")
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	retention, err := renderManifest("retention", "__IMAGE__", "'"+options.Image+"'")
 	if err != nil {
-		return nil, err
+		return runtimePlan{}, err
 	}
 	routing := slices.Concat(enginePolicy, backend[1:], invoke, ingress)
 	// Check admission before changing routing for workloads that may already be running.
 	for _, object := range routing {
 		if _, err := applyRuntimeObject(ctx, kube, object, "--dry-run=server"); err != nil {
-			return nil, err
+			return runtimePlan{}, err
 		}
 	}
-	var requested []requestedDeployment
-	for _, group := range [][]kubeObject{identity, routing, engine, backend[:1], retention} {
-		for _, object := range group {
-			if object.resource() == egress.resource() {
-				continue
-			}
-			admitted, err := applyRuntimeObject(ctx, kube, object)
-			if err != nil {
-				return nil, err
-			}
-			if object.string("kind") == "Deployment" {
-				revision, err := captureDeployment(admitted)
-				if err != nil {
-					return nil, err
-				}
-				requested = append(requested, revision)
-			}
-		}
-	}
-	return requested, nil
+	return runtimePlan{routing: routing, identity: identity, workloads: slices.Concat(engine, backend[:1], retention)}, nil
 }
 
 func applyRuntimeObject(ctx context.Context, kube kubectl, desired kubeObject, dryRun ...string) (kubeObject, error) {
@@ -246,12 +282,16 @@ func applyRuntimeObject(ctx context.Context, kube kubectl, desired kubeObject, d
 	if err != nil {
 		return nil, err
 	}
+	return applied, validateRuntimeObject(applied, desired, len(dryRun) != 0)
+}
+
+func validateRuntimeObject(applied, desired kubeObject, dryRun bool) error {
 	if applied.string("apiVersion") != desired.string("apiVersion") ||
-		(len(dryRun) == 0 && applied.uid() == "") || applied.value("metadata", "deletionTimestamp") != nil ||
+		(!dryRun && applied.uid() == "") || applied.value("metadata", "deletionTimestamp") != nil ||
 		!hasFields(map[string]any(applied), map[string]any(desired)) || !matchesRuntimeBoundary(applied, desired) {
-		return nil, fmt.Errorf("admitted %s differs from the required runtime manifest", desired.resource())
+		return fmt.Errorf("admitted %s differs from the required runtime manifest", desired.resource())
 	}
-	return applied, nil
+	return nil
 }
 
 func matchesRuntimeBoundary(applied, desired kubeObject) bool {
