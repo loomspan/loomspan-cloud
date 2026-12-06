@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -34,6 +35,13 @@ func main() {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(release.ProductVersion())
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--verify-assets" {
+		if err := printVerifiedAssetVersions(os.Stdout, webassets.Embedded, release.ProductVersion(), release.FrameworkCompatibilityVersion()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--print-invoke-budgets" {
@@ -79,14 +87,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's HTTPS public origin.")
 		os.Exit(2)
 	}
-	if err := release.ValidateFrameworkCompatibilityVersion(release.FrameworkCompatibilityVersion()); err != nil {
-		slog.Error("Full Cloud Framework compatibility version failed verification", "error", err)
-		os.Exit(1)
-	}
-	files, err := webassets.Embedded()
-	if err == nil {
-		_, err = webassets.Verify(files, release.ProductVersion())
-	}
+	files, err := verifiedAssets(webassets.Embedded, release.ProductVersion(), release.FrameworkCompatibilityVersion())
 	if err != nil {
 		slog.Error("Full Cloud browser assets failed verification", "error", err)
 		os.Exit(1)
@@ -99,12 +100,36 @@ func main() {
 	}
 }
 
+func verifiedAssets(embedded func() (fs.FS, error), productVersion, frameworkVersion string) (fs.FS, error) {
+	if err := release.ValidateFrameworkCompatibilityVersion(frameworkVersion); err != nil {
+		return nil, fmt.Errorf("Full Cloud Framework compatibility version: %w", err)
+	}
+	files, err := embedded()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := webassets.Verify(files, productVersion); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func printVerifiedAssetVersions(out io.Writer, embedded func() (fs.FS, error), productVersion, frameworkVersion string) error {
+	if _, err := verifiedAssets(embedded, productVersion, frameworkVersion); err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(struct {
+		ProductVersion         string `json:"productVersion"`
+		FrameworkCompatibility string `json:"frameworkCompatibilityVersion"`
+	}{productVersion, frameworkVersion})
+}
+
 func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
 	if len(args) == 0 {
 		return cloudbackend.StartupDependencies{}, nil
 	}
 	if len(args) != 3 || args[0] != "--expect-mission-timeout" {
-		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --check-restored-variable-key | --run-retention-pass | --expect-mission-timeout DEFAULT MAXIMUM]")
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --verify-assets | --print-invoke-budgets | --initialize-history | --check-history | --check-restored-variable-key | --run-retention-pass | --expect-mission-timeout DEFAULT MAXIMUM]")
 	}
 	defaultTimeout, defaultErr := time.ParseDuration(args[1])
 	maximum, maximumErr := time.ParseDuration(args[2])

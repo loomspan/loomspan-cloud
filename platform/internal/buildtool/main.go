@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -29,6 +30,9 @@ func run(arguments []string) error {
 	if len(arguments) > 0 && arguments[0] == "framework-inputs" {
 		return runFrameworkInputs(arguments[1:])
 	}
+	if len(arguments) > 0 && arguments[0] == "workload-images" {
+		return runWorkloadImages(arguments[1:])
+	}
 	if len(arguments) > 0 && arguments[0] == "agent-eval" {
 		return runAgentEval(arguments[1:])
 	}
@@ -43,13 +47,20 @@ func run(arguments []string) error {
 		return runMCPConformance(paths)
 	}
 	if len(arguments) == 0 || (arguments[0] != string(modeVerify) && arguments[0] != string(modeBuild) && arguments[0] != string(modePackage) && arguments[0] != string(modeSmoke) && arguments[0] != string(modeBuildCloud)) {
-		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|cloud-version|framework-inputs|mcp-conformance|agent-eval> [options]")
+		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|cloud-version|framework-inputs|mcp-conformance|agent-eval|workload-images> [options]")
 	}
 	mode := buildMode(arguments[0])
 	flags := flag.NewFlagSet("buildtool", flag.ContinueOnError)
 	expected := flags.String("expected-version", "", "require Cloud VERSION to equal this value")
 	archive := flags.String("archive", "", "release archive to verify in smoke mode")
+	var linuxImages bool
+	if mode == modeBuildCloud {
+		flags.BoolVar(&linuxImages, "linux-images", false, "build Linux amd64 and arm64 binaries")
+	}
 	if err := flags.Parse(arguments[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	if flags.NArg() != 0 {
@@ -83,7 +94,7 @@ func run(arguments []string) error {
 		return smokeReleaseArchive(*archive, version, frameworkVersion)
 	}
 	fmt.Printf("loomspan Console %s: %s (Framework compatibility %s)\n", mode, version, frameworkVersion)
-	context := pipelineContext{paths: paths, productVersion: version, frameworkCompatibilityVersion: frameworkVersion}
+	context := pipelineContext{paths: paths, productVersion: version, frameworkCompatibilityVersion: frameworkVersion, linuxImages: linuxImages}
 	if err := runPipeline(mode, context, pipelineDependencies{run: realRunner{}.run}); err != nil {
 		return err
 	}

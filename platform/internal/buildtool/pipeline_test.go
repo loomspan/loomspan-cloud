@@ -74,6 +74,29 @@ func TestFullCloudBuildVerifiesAssetsBeforeLinking(t *testing.T) {
 	}
 }
 
+func TestBackendLinuxImagesUseOneHostVerificationRun(t *testing.T) {
+	var calls []phase
+	pipeline := pipelineContext{linuxImages: true, productVersion: "1.0.0-beta.11", frameworkCompatibilityVersion: "1.0.0-beta.10"}
+	err := runPipeline(modeBuildCloud, pipeline, pipelineDependencies{run: func(current phase, context pipelineContext) error {
+		if context != pipeline {
+			t.Fatalf("pipeline context = %+v", context)
+		}
+		calls = append(calls, current)
+		return nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[phase]int{}
+	for _, phase := range calls {
+		counts[phase]++
+	}
+	if counts[phaseGoTests] != 1 || counts[phaseVerifyManifest] != 1 || counts[phaseCloudBuild] != 1 ||
+		calls[len(calls)-3] != phaseVerifyManifest || calls[len(calls)-2] != phaseGoTests || calls[len(calls)-1] != phaseCloudBuild {
+		t.Fatalf("Linux image phases = %v", calls)
+	}
+}
+
 func TestRunPipelineStopsAtEveryFailedPhase(t *testing.T) {
 	all := []phase{
 		phaseToolchains, phaseNPMCI, phaseAgentSkill, phaseAgentEval, phaseFrontendTypecheck, phaseFrontendCoverage,

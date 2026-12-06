@@ -1,3 +1,7 @@
 *
 !build/
-!build/loomspan-cloud
+!build/linux/
+!build/linux/amd64/
+!build/linux/amd64/loomspan-cloud
+!build/linux/arm64/
+!build/linux/arm64/loomspan-cloud

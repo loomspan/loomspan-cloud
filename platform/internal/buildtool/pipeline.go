@@ -34,6 +34,7 @@ type pipelineContext struct {
 	paths                         projectPaths
 	productVersion                string
 	frameworkCompatibilityVersion string
+	linuxImages                   bool
 }
 
 type pipelineDependencies struct {

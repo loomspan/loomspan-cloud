@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/cipher"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,11 +18,64 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudbackend"
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
+	"github.com/loomspan/loomspan-cloud/platform/internal/webassets"
 )
+
+func TestPrintVerifiedAssetVersions(t *testing.T) {
+	const cloud = "1.0.0-beta.11"
+	const framework = "1.0.0-beta.10"
+	for _, test := range []string{"valid", "missing", "wrong Cloud version", "modified asset", "invalid Framework version"} {
+		t.Run(test, func(t *testing.T) {
+			files := fstest.MapFS{
+				webassets.DefaultEntry:        {Data: []byte(`<script type="module" src="/assets/app-12345678.js"></script>`)},
+				webassets.DefaultViteManifest: {Data: []byte(`{"index.html":{"file":"assets/app-12345678.js","isEntry":true}}`)},
+				"assets/app-12345678.js":      {Data: []byte("export {};")},
+			}
+			inventory, err := webassets.Inventory(files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifestCloud := cloud
+			if test == "wrong Cloud version" {
+				manifestCloud = framework
+			}
+			manifest, err := json.Marshal(webassets.Manifest{
+				SchemaVersion: webassets.CurrentSchema, ProductVersion: manifestCloud, EntryDocument: webassets.DefaultEntry,
+				ViteManifest: webassets.ViteFile{
+					Path: webassets.DefaultViteManifest, SHA256: fmt.Sprintf("%x", sha256.Sum256(files[webassets.DefaultViteManifest].Data)),
+				},
+				Assets: inventory,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test != "missing" {
+				files[webassets.ManifestName] = &fstest.MapFile{Data: manifest}
+			}
+			if test == "modified asset" {
+				files["assets/app-12345678.js"].Data = []byte("modified")
+			}
+			frameworkVersion := framework
+			if test == "invalid Framework version" {
+				frameworkVersion = "${project.version}"
+			}
+			var output bytes.Buffer
+			err = printVerifiedAssetVersions(&output, func() (fs.FS, error) { return files, nil }, cloud, frameworkVersion)
+			if test == "valid" {
+				if err != nil || strings.TrimSpace(output.String()) != `{"productVersion":"1.0.0-beta.11","frameworkCompatibilityVersion":"1.0.0-beta.10"}` {
+					t.Fatalf("verification output %q: %v", output.String(), err)
+				}
+			} else if err == nil || output.Len() != 0 {
+				t.Fatalf("unexpected verification output %q: %v", output.String(), err)
+			}
+		})
+	}
+}
 
 func TestReadInvokeBudgets(t *testing.T) {
 	for _, tc := range []struct {

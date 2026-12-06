@@ -12,6 +12,13 @@ On shutdown the current transient workspace is removed best-effort, but an enabl
 
 Release archives are named `loomspan-console-VERSION-windows-x86_64.zip`, `loomspan-console-VERSION-linux-x86_64.tar.gz`, and `loomspan-console-VERSION-macos-arm64.tar.gz`. macOS releases also provide `loomspan-console-VERSION-macos-arm64.dmg`, containing the native `Loomspan Console.app`. Verify a downloaded artifact against `SHA256SUMS` with `sha256sum -c SHA256SUMS` on POSIX systems, or on PowerShell compare `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash.ToLowerInvariant()` with its entry in `SHA256SUMS`.
 
+Full Cloud workload images are built separately. The Cloud repository's
+`platform/deploy/k3s/README.md` documents the local assembly procedure. Retain the
+backend and engine OCI archives, `workload-images.json`, and
+`pinned-framework.json` together. The two index digests serve both installer
+architectures. Any registry promotion must preserve the verified index and
+platform manifest digests recorded in the receipt.
+
 Each archive also contains `skills/loomspan-console/`, with one
 `SKILL.md` and five focused `references/*.md` files. The canonical skill is
 marked with the exact Cloud product version, including development snapshots,

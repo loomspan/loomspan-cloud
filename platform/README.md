@@ -78,6 +78,13 @@ executable beneath `build/` with two independent version values.
 Both executables embed the verified browser bundle and serve a profile endpoint
 that selects their matching browser routes and credential flow.
 
+`build-cloud --linux-images` runs the host checks once and links Linux amd64
+and arm64 backend binaries into separate directories under `build/linux/`.
+Use those binaries and the pinned Java wrapper with the
+[local workload image assembly procedure](deploy/k3s/README.md#build-the-images).
+Keep the verified OCI archives and receipt for installer packaging and
+later digest-preserving promotion.
+
 [`VERSION`](VERSION) supplies Cloud product identity for both Go profiles,
 their browser assets and MCP metadata, and the native packages. Change the
 canonical Console skill's `loomspan-version` with every Cloud version bump.

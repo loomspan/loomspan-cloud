@@ -165,10 +165,14 @@ func verifiedFrameworkVersion(paths projectPaths) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := verifyFrameworkInputs(paths.frameworkInputs, lock); err != nil {
+	return lock.verifiedVersion(paths.frameworkInputs)
+}
+
+func (lock frameworkLock) verifiedVersion(directory string) (string, error) {
+	if err := verifyFrameworkInputs(directory, lock); err != nil {
 		return "", err
 	}
-	return readFrameworkPOMVersion(filepath.Join(paths.frameworkInputs, "pom.xml"))
+	return readFrameworkPOMVersion(filepath.Join(directory, "pom.xml"))
 }
 
 func verifyFrameworkInputs(directory string, lock frameworkLock) error {

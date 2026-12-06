@@ -4,34 +4,75 @@ Use kubectl and an explicit Kubernetes context for each installer operation. Thi
 
 ## Build the images
 
-On Linux, materialize the [locked Framework inputs](../../README.md) and build with the image target's architecture. The runtime image contains the linked Cloud binary, system trust roots, and the shell and filesystem utilities used for storage setup and verification.
+Use a clean Cloud source snapshot from local Git and an absolute
+`$frameworkSource` path to a local Framework repository containing the exact
+locked commit. From the Cloud repository root, use the
+[pinned Go, Node, and npm versions](../../README.md#exact-build-prerequisites)
+and Java 21 with Maven:
 
 ```powershell
-go run ./internal/buildtool framework-inputs materialize --source ../../loomspan-framework
-go run ./internal/buildtool build-cloud
-go run ./internal/buildtool cloud-version
-./build/loomspan-cloud --version
-docker build --file deploy/k3s/Dockerfile --tag $cloudImage .
-docker run --rm --network none $cloudImage --version
+go -C platform run ./internal/buildtool framework-inputs materialize --source $frameworkSource
+$cloudVersion = go -C platform run ./internal/buildtool cloud-version
+go -C platform run ./internal/buildtool build-cloud --expected-version $cloudVersion --linux-images
+pwsh -NoProfile -File ./execution-engine/build-pinned.ps1 -FrameworkSource $frameworkSource
 ```
 
-The Cloud version query and both executable checks report the checked-in Cloud
-product version. `go run ./internal/buildtool framework-inputs version` reports
-the independently pinned Framework starter and compatibility version. Make the
-backend image available to every eligible node. The examples assume an
-operator-controlled image reference in `$cloudImage`.
+The Cloud build verifies the frontend and runs host tests once, then links
+`platform/build/linux/amd64/loomspan-cloud` and
+`platform/build/linux/arm64/loomspan-cloud`. Both embed the same verified browser
+assets and carry the independently pinned Framework compatibility version.
+The release binaries use the baseline Go CPU levels for both platforms
+regardless of the build host's CPU tuning.
+The Java build verifies the nested Framework starter and records the commit,
+POM version and byte hashes in `execution-engine/target/pinned-framework.json`.
 
-Build the Java engine from the same Framework lock with Java 21 and Maven. From `execution-engine/`:
+For a local rehearsal, use a Buildx builder and Docker daemon that support
+`linux/amd64` and `linux/arm64` execution, using emulation when needed. Use a
+dedicated registry volume and a free port bound to loopback. The following
+Docker Desktop example puts BuildKit in the registry container's network
+namespace so the same address works from BuildKit, Docker and the build tool.
+Choose a new `$candidateDir` under an existing output parent outside the
+temporary source snapshot, and an available `$registryPort`.
 
 ```powershell
-pwsh -NoProfile -File ./build-pinned.ps1 -FrameworkSource ../../loomspan-framework
-$proof = Get-Content -Raw ./target/pinned-framework.json | ConvertFrom-Json
-docker build --build-arg "FRAMEWORK_COMMIT=$($proof.frameworkCommit)" --tag $engineImage .
-docker image inspect $engineImage --format '{{.Id}} {{index .Config.Labels "ai.loomspan.framework.commit"}}'
-pwsh -NoProfile -File ./verify-image.ps1 -Image $engineImage -FrameworkVersion $proof.frameworkVersion
+$fixture = "loomspan-images-$([guid]::NewGuid().ToString('N'))"
+$registry = "127.0.0.1:$registryPort"
+$registryName = "$fixture-registry"
+$builder = "$fixture-builder"
+$config = Join-Path ([IO.Path]::GetTempPath()) "$fixture.toml"
+docker volume create $registryName
+docker run -d --name $registryName -p "${registry}:$registryPort" `
+  -e "REGISTRY_HTTP_ADDR=0.0.0.0:$registryPort" -v "${registryName}:/var/lib/registry" registry:3
+@("[registry.`"$registry`"]", "  http = true") | Set-Content -Encoding utf8NoBOM $config
+docker buildx create --name $builder --driver docker-container `
+  --driver-opt "network=container:$registryName" --buildkitd-config $config
+docker buildx inspect --bootstrap $builder
+go -C platform run ./internal/buildtool workload-images --builder $builder --registry $registry `
+  --output $candidateDir --expected-version $cloudVersion
 ```
 
-The build exports the locked source, builds its pinned JSLT and starter in an isolated Maven repository, runs the wrapper suite, and compares the embedded starter byte for byte. The image test uses local Docker and OpenSSL to exercise the packaged probe and management TLS against a fresh JVM on isolated loopback. Keep the build proof and the image ID together. Make the verified `$engineImage` available to the eligible nodes.
+The command builds both maintained Dockerfiles, checks each registry index and
+each selected platform against the retained OCI archive, and pulls both
+architectures explicitly by index digest. It compares each copied backend
+executable with its linked build, runs version and embedded-asset checks with
+networking disabled, and verifies the engine wrapper and nested starter on
+both platforms. Each build uses a new candidate registry namespace. The command
+drops its local Arm image reference before pulling amd64 so Docker's classic image store can switch
+platforms. The registry index remains available throughout. Preserve the
+two OCI archives with `workload-images.json` and `pinned-framework.json`.
+Use the receipt's `backend.reference` and `engine.reference` strings for the
+local installer bundle. A cluster needs a registry address reachable from its
+nodes and must receive the same index digests. Native Arm and application
+verification are separate from the local build and digest pulls.
+
+The local engine readiness probe also uses Docker and OpenSSL to exercise
+authenticated management TLS and the packaged probe. Run it on the pulled amd64
+image from the repository root:
+
+```powershell
+$images = Get-Content -Raw (Join-Path $candidateDir 'workload-images.json') | ConvertFrom-Json
+pwsh -NoProfile -File ./execution-engine/verify-image.ps1 -Image $images.engine.reference -FrameworkVersion $images.frameworkVersion
+```
 
 ## Cluster and database prerequisites
 

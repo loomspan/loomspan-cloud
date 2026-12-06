@@ -53,6 +53,15 @@ func (realRunner) run(current phase, context pipelineContext) error {
 	case phaseGoBuild:
 		return buildExecutable(context, "loomspan-console")
 	case phaseCloudBuild:
+		if context.linuxImages {
+			for _, target := range workloadArchitectures {
+				build := backendLinuxBuild(context, target)
+				if err := buildExecutableAt(context, "loomspan-cloud", build.output, build.environment); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		return buildExecutable(context, "loomspan-cloud")
 	default:
 		return fmt.Errorf("unknown pipeline phase %q", current)
@@ -60,18 +69,40 @@ func (realRunner) run(current phase, context pipelineContext) error {
 }
 
 func buildExecutable(context pipelineContext, target string) error {
-	if err := os.MkdirAll(context.paths.build, 0o755); err != nil {
-		return err
-	}
 	name := target
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	output := filepath.Join(context.paths.build, name)
+	return buildExecutableAt(context, target, filepath.Join(context.paths.build, name), nil)
+}
+
+var workloadArchitectures = [...]string{"amd64", "arm64"}
+
+type linuxBuild struct {
+	output      string
+	environment []string
+}
+
+func backendLinuxBuild(context pipelineContext, architecture string) linuxBuild {
+	return linuxBuild{
+		output:      filepath.Join(context.paths.build, "linux", architecture, "loomspan-cloud"),
+		environment: []string{"GOOS=linux", "GOARCH=" + architecture, "CGO_ENABLED=0", backendArchitectureTuning[architecture]},
+	}
+}
+
+var backendArchitectureTuning = map[string]string{"amd64": "GOAMD64=v1", "arm64": "GOARM64=v8.0"}
+
+func buildExecutableAt(context pipelineContext, target, output string, environment []string) error {
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		return err
+	}
+	return runCommand(context.paths.module, environment, "go", "build", "-trimpath", "-ldflags", releaseLinkFlags(context), "-o", output, "./cmd/"+target)
+}
+
+func releaseLinkFlags(context pipelineContext) string {
 	const releasePackage = "github.com/loomspan/loomspan-cloud/platform/internal/release."
-	ldflags := "-X=" + releasePackage + "productVersion=" + context.productVersion +
+	return "-X=" + releasePackage + "productVersion=" + context.productVersion +
 		" -X=" + releasePackage + "frameworkCompatibilityVersion=" + context.frameworkCompatibilityVersion
-	return runCommand(context.paths.module, nil, "go", "build", "-trimpath", "-ldflags", ldflags, "-o", output, "./cmd/"+target)
 }
 
 func executableName() string {
