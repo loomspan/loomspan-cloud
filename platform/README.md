@@ -150,11 +150,11 @@ Compare the SHA-256 of the archive you downloaded with its named entry in
 or `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash` in PowerShell.
 Cloud `.github/workflows/console-ci.yml` runs the Console
 race, native MCP, official Agent Skill, protocol conformance, verified builds
-and Playwright checks. The manually dispatched, read-only
+and Playwright checks. Manual verification in
 `.github/workflows/console-release.yml` builds and smokes all four native
-downloads. It retains the verified archives, individual checksums, and
-combined `SHA256SUMS` as workflow artifacts. Framework owns the Java producer
-tests.
+downloads with read-only rights. It retains the verified archives, individual
+checksums, and combined `SHA256SUMS` as workflow artifacts. Framework owns the
+Java producer tests.
 
 Both macOS arm64 beta downloads are unnotarized and contain the ad-hoc signed
 `Loomspan Console.app`. On native macOS arm64, run
@@ -191,6 +191,68 @@ The smoke script builds the pinned Java source in temporary storage. Its test
 serves the pinned `single-attempt-success.ndjson` fixture using Framework's
 observability catalog and authenticates the paired Console against that local
 JVM. Both processes bind to loopback.
+
+## Cloud prerelease promotion
+
+Prepare a candidate in a clean Cloud checkout at the intended commit, with the
+exact Framework inputs materialized. Gather the four native packages, both
+Linux installer bundles, their individual sidecars, both OCI archives,
+`workload-images.json`, and `pinned-framework.json` in one flat input directory.
+Record the native smoke and the two macOS packages' ad-hoc signing and
+unnotarized observations with that candidate. The buildtool can verify the
+archive bytes and package metadata on one host. The actual macOS startup and
+signing checks run on macOS arm64.
+
+To rehearse hosted Framework acquisition from an unsynced source, run the
+same script from `platform/` under Bash with a disposable `RUNNER_TEMP`
+directory and `--local-source ABSOLUTE_FRAMEWORK_CHECKOUT`. It fetches the
+full locked commit from that repository. The commit must be reachable from a
+local ref, and the local rehearsal uses no hosted read credential.
+
+```text
+go -C platform run ./internal/buildtool release-candidate prepare --input-dir INPUTS --output NEW_DIRECTORY --expected-tag vVERSION
+go -C platform run ./internal/buildtool release-candidate verify --candidate-dir NEW_DIRECTORY --expected-tag vVERSION
+```
+
+Retain the resulting `candidate.json`, its printed SHA-256, and every file
+beside it for promotion. The candidate joins one Cloud source revision to the
+separately tested Framework version, exact commit and starter digest. The
+installer bundles and generated release notes use the same two digest-qualified
+public workload references. The six download archives share one `SHA256SUMS`.
+Check the candidate fits GitHub's per-file limit of less than 2 GiB before
+transferring it. Keep the original bytes and verification record through the
+release window.
+
+During the authorized release window, first make the exact Framework commit
+available to hosted CI. Confirm GitHub immutable releases are enabled and the
+Cloud version tag rules allow maintainer creation while preventing updates
+and deletion. Require approval for the `cloud-release` environment, and
+reserve version-tag writes in the two GHCR workload repositories for this
+serialized publisher. Configure GHCR package access for the Cloud repository
+and public visibility for both packages. If a new package requires a separate
+visibility change, the protected job stops at the anonymous read check and
+can resume from the same draft after an administrator enables public access.
+
+Upload the contents of the candidate directory to an unpublished GitHub draft
+with placeholder tag name `cloud-candidate-VERSION` and target the exact Cloud
+commit. Use this draft only to transfer the verified files. Record its numeric
+release ID. Create the annotated product tag `vVERSION` on the approved commit
+with these two lines in its annotation:
+
+```text
+Cloud-Candidate-SHA256: SHA256_OF_CANDIDATE_JSON
+Cloud-Candidate-Draft-ID: NUMERIC_STAGING_RELEASE_ID
+```
+
+The authorized tag push triggers the protected job. It reads the annotated
+object, checks the staged files, then creates or resumes a separate prerelease
+draft for `vVERSION`. It confirms the exact image indexes can be read
+anonymously and reconciles the six downloads and their combined checksums
+before making the prerelease public. If a run stops, retain the staging draft
+and retry the original tag and original files. A version whose approved source
+or bytes need changes requires a new version. See the [public verification
+ticket](../ai/thoughts/tickets/PR-2.5.19-verify-public-beta.md) for release-window
+checks.
 
 ## Runtime configuration
 

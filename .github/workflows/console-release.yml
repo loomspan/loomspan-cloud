@@ -2,6 +2,9 @@ name: Console Native Package Verification
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
@@ -12,6 +15,7 @@ concurrency:
 
 jobs:
   validate:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -58,6 +62,7 @@ jobs:
           echo "framework_commit=$framework_commit" >> "$GITHUB_OUTPUT"
 
   package:
+    if: github.event_name == 'workflow_dispatch'
     needs: validate
     strategy:
       fail-fast: false
@@ -129,6 +134,7 @@ jobs:
           retention-days: 7
 
   aggregate:
+    if: github.event_name == 'workflow_dispatch'
     needs: [validate, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -180,3 +186,39 @@ jobs:
           name: console-checksums
           path: release-output/SHA256SUMS
           if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'loomspan/loomspan-cloud' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: cloud-release
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: 1.26.5
+          cache-dependency-path: platform/go.sum
+      - name: Materialize exact Framework inputs
+        working-directory: platform
+        shell: bash
+        env:
+          FRAMEWORK_READ_TOKEN: ${{ secrets.FRAMEWORK_READ_TOKEN }}
+        run: bash ../.github/scripts/materialize-framework-inputs.sh
+      - name: Install OCI transport
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y skopeo
+      - name: Publish only the approved candidate bytes
+        working-directory: platform
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_TAG: ${{ github.ref_name }}
+          CLOUD_PUSH_OBJECT: ${{ github.event.after }}
+        run: go run ./internal/buildtool publish-cloud --expected-tag "$CLOUD_TAG" --event-object "$CLOUD_PUSH_OBJECT"

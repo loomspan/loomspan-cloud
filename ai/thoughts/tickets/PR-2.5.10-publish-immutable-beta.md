@@ -35,3 +35,7 @@ Depends on [PR 2.5.7](PR-2.5.7-build-multiarch-images.md), [PR 2.5.8](PR-2.5.8-b
 ## Pipeline notes
 
 Target model: Sol 6.2. The developer commits locally after each completed ticket. Work from the current local checkouts and Git objects. Do not push, open a remote PR, create a public tag or publish during the unsynced ticket sequence. Make the breaking change directly without compatibility shims. An intermediate build may be broken at a dependency boundary. Run the checks available now and record the specific failure, cause and receiving ticket for each deferred check. PR 2.5.19 owns final public-path verification.
+
+## Developer-approved rehearsal deferral
+
+The developer approved independent review and a local implementation commit with the genuine six-archive rehearsal deferred to the macOS follow-up. Preserve the requirement to run the full rehearsal before final candidate approval. Use all six real archives and both workload indexes from the same candidate, with both installer bundles referencing those indexes. Use the genuine macOS tarball and DMG from the native verification workflow. PR 2.5.17 must record that evidence for the final receipt. [Local rehearsal](../plans/PR-2.5.10-publish-immutable-beta-testing.md#observed-local-rehearsal) · [Native follow-up](PR-2.5.9-package-native-console.md#post-phase-verification)

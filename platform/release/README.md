@@ -56,3 +56,10 @@ go -C platform run ./internal/buildtool installer-bundles --workload-receipt REC
 Keep each bundle and its checksum. Both bundles record the same two public
 references in `workload-images.json`, with the index digests verified in the
 local rehearsal.
+
+For maintainers preparing the prerelease, the [Cloud prerelease promotion
+procedure](https://github.com/loomspan/loomspan-cloud/blob/main/platform/README.md#cloud-prerelease-promotion)
+explains how to verify and transfer the exact approved files. The prerelease
+lists the tested Framework version and commit, both workload index digests,
+and the unnotarized status of both macOS files. Before v1, upgrades can require
+a fresh installation and carry no migration or data-preservation guarantee.

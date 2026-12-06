@@ -184,7 +184,7 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 				t.Errorf("%s lacks %q", name, required)
 			}
 		}
-		if strings.Contains(contents, "contents: write") {
+		if name == "console-ci.yml" && strings.Contains(contents, "contents: write") {
 			t.Errorf("%s grants repository write access", name)
 		}
 		for _, line := range strings.Split(contents, "\n") {
@@ -216,7 +216,7 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 	if strings.Count(releaseWorkflow, "VERSION: ${{ needs.validate.outputs.cloud_version }}") != 2 {
 		t.Error("native archive and aggregate steps must consume only the Cloud version output")
 	}
-	for _, forbidden := range []string{"tags:", "push:", "gh release", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_KEY_ID", "dist/*.sha256", "dist/*.zip", "dist/*.tar.gz", "dist/*.dmg"} {
+	for _, forbidden := range []string{"gh release", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_KEY_ID", "dist/*.sha256", "dist/*.zip", "dist/*.tar.gz", "dist/*.dmg"} {
 		if strings.Contains(releaseWorkflow, forbidden) {
 			t.Errorf("migration package workflow contains %q", forbidden)
 		}
@@ -226,6 +226,61 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 		if !strings.Contains(script, required) {
 			t.Errorf("Framework acquisition script lacks %q", required)
 		}
+	}
+}
+
+func TestConsoleWorkflowsPublishOnlyApprovedTags(t *testing.T) {
+	paths, err := resolveProjectPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Events      map[string]any    `yaml:"on"`
+		Permissions map[string]string `yaml:"permissions"`
+		Concurrency struct {
+			Group  string `yaml:"group"`
+			Cancel bool   `yaml:"cancel-in-progress"`
+		}
+		Jobs map[string]struct {
+			If          string            `yaml:"if"`
+			Environment string            `yaml:"environment"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Run string `yaml:"run"`
+			}
+		}
+	}
+	path := filepath.Join(paths.repository, ".github", "workflows", "console-release.yml")
+	if err := yaml.Unmarshal([]byte(readTestFile(t, path)), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := workflow.Events["workflow_dispatch"]; !exists {
+		t.Fatal("release workflow lacks a manual verification route")
+	}
+	push, exists := workflow.Events["push"].(map[string]any)
+	if !exists || len(push) != 1 || push["tags"] == nil {
+		t.Fatal("release workflow lacks a version-tag-only publication route")
+	}
+	if len(workflow.Permissions) != 1 || workflow.Permissions["contents"] != "read" || workflow.Concurrency.Cancel || !strings.Contains(workflow.Concurrency.Group, "github.ref") {
+		t.Fatal("release workflow must default to read-only and serialize attempts by ref without cancellation")
+	}
+	for name, job := range workflow.Jobs {
+		if name != "publish" && (!strings.Contains(job.If, "workflow_dispatch") || len(job.Permissions) != 0) {
+			t.Errorf("%s must be manual-only and inherit read-only permissions", name)
+		}
+	}
+	job := workflow.Jobs["publish"]
+	if !strings.Contains(job.If, "github.event_name == 'push'") || !strings.Contains(job.If, "loomspan/loomspan-cloud") ||
+		job.Environment != "cloud-release" || len(job.Permissions) != 2 || job.Permissions["contents"] != "write" || job.Permissions["packages"] != "write" {
+		t.Fatal("publisher lacks canonical repository, tag push, environment, or exact permission guards")
+	}
+	var runs strings.Builder
+	for _, step := range job.Steps {
+		runs.WriteString(step.Run)
+	}
+	commands := runs.String()
+	if !strings.Contains(commands, "materialize-framework-inputs.sh") || !strings.Contains(commands, "publish-cloud") || strings.Contains(commands, "build-cloud") || strings.Contains(commands, " package ") {
+		t.Fatal("publisher must promote the existing approved bytes using the exact Framework input")
 	}
 }
 

@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	installerCommand = "loomspan-installer"
-	publicWorkloads  = "ghcr.io/loomspan/"
-	installerK3sDir  = "platform/deploy/k3s"
+	installerCommand   = "loomspan-installer"
+	installerBuildPath = "github.com/loomspan/loomspan-cloud/platform/cmd/" + installerCommand
+	publicWorkloads    = "ghcr.io/loomspan/"
+	installerK3sDir    = "platform/deploy/k3s"
 )
 
 type installerReferences struct {
@@ -273,6 +274,9 @@ func inspectInstallerBinary(contents []byte, architecture string) error {
 	info, err := buildinfo.Read(reader)
 	if err != nil {
 		return err
+	}
+	if info.Path != installerBuildPath {
+		return fmt.Errorf("unexpected installer executable command %q", info.Path)
 	}
 	for _, expected := range linuxBuildEnvironment(architecture) {
 		if !slices.ContainsFunc(info.Settings, func(setting debug.BuildSetting) bool {

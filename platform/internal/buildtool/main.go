@@ -36,6 +36,12 @@ func run(arguments []string) error {
 	if len(arguments) > 0 && arguments[0] == "installer-bundles" {
 		return runInstallerBundles(arguments[1:])
 	}
+	if len(arguments) > 0 && arguments[0] == "release-candidate" {
+		return runReleaseCandidate(arguments[1:])
+	}
+	if len(arguments) > 0 && arguments[0] == "publish-cloud" {
+		return runPublishCloud(arguments[1:])
+	}
 	if len(arguments) > 0 && arguments[0] == "agent-eval" {
 		return runAgentEval(arguments[1:])
 	}
@@ -50,7 +56,7 @@ func run(arguments []string) error {
 		return runMCPConformance(paths)
 	}
 	if len(arguments) == 0 || (arguments[0] != string(modeVerify) && arguments[0] != string(modeBuild) && arguments[0] != string(modePackage) && arguments[0] != string(modeSmoke) && arguments[0] != string(modeBuildCloud)) {
-		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|cloud-version|framework-inputs|mcp-conformance|agent-eval|workload-images|installer-bundles> [options]")
+		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|cloud-version|framework-inputs|mcp-conformance|agent-eval|workload-images|installer-bundles|release-candidate|publish-cloud> [options]")
 	}
 	mode := buildMode(arguments[0])
 	flags := flag.NewFlagSet("buildtool", flag.ContinueOnError)
