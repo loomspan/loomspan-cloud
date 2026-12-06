@@ -253,6 +253,25 @@ func TestInstallerBundleRunbookLinks(t *testing.T) {
 		}
 	}
 	detail := string(readBundleFixture(t, filepath.Join(extract, "bundle", installerK3sDir, "README.md")))
+	for _, phrase := range []string{"disposable test data", "fresh installation", "#inspect-go-installation-storage", "#shared-trace-visibility-rename-and-locking"} {
+		if !bytes.Contains(main, []byte(phrase)) {
+			t.Errorf("K3s entry guide lacks %q", phrase)
+		}
+	}
+	_, storage, _ := strings.Cut(detail, "\n### Inspect Go installation storage\n")
+	storage, _, _ = strings.Cut(storage, "\n### ")
+	for _, phrase := range []string{`.spec.volumeName`, `.spec.csi.volumeHandle`, `bootstrap.json`, `"shared binding"`, `"history binding"`, `"NFS share"`} {
+		if !strings.Contains(storage, phrase) {
+			t.Errorf("Go installation storage procedure lacks %q", phrase)
+		}
+	}
+	_, probes, _ := strings.Cut(detail, "\n### Shared trace visibility, rename and locking\n")
+	probes, _, _ = strings.Cut(probes, "\n### ")
+	for _, phrase := range []string{`kubectl --context "$context"`, `loomspan-engine-traces`, `.spec.nodeName`, `flock -E 91 -n`, `"$1.tmp"`, `"$1.release"`} {
+		if !strings.Contains(probes, phrase) {
+			t.Errorf("two-node trace procedure lacks %q", phrase)
+		}
+	}
 	_, mounted, _ := strings.Cut(detail, "\n## Mounted settings and engine interface\n")
 	mounted, _, _ = strings.Cut(mounted, "\n## ")
 	if !strings.Contains(mounted, `./loomspan-installer reconcile --context "$context"`) {

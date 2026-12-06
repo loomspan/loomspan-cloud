@@ -2,6 +2,8 @@
 
 The installer deploys the Go backend, Java execution engine, and scheduled trace retention into an existing K3s cluster. The browser, REST, and MCP interfaces share one public HTTPS hostname. The engine stays internal.
 
+Before v1, use disposable test data. An upgrade between beta releases can require a fresh installation. For a compatible installation, follow Reconcile or Recover to preserve its data and credentials.
+
 ## 1. Verify and unpack the installer
 
 Choose the Linux bundle matching the administration host. Use `linux-amd64` for x86-64 or `linux-arm64` for AArch64. On Windows, use the bundle matching your WSL2 distribution and run the installer and kubectl from that shell. The administration host and the K3s nodes can use different architectures.
@@ -64,7 +66,7 @@ Copy [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml) to your ins
 
 Initialize seeds durable configuration, provisions encrypted storage for packs, traces, and uploads, and provisions a separate SQLite history volume. Each volume defaults to `10Gi`. Set `--capacity` and `--history-capacity` if needed. The backend applies its PostgreSQL application migrations at startup. The installer prints the Console URL after both requested workload revisions are Ready.
 
-For a local image rehearsal, add the two flags below to the same command. Supply complete digest references reachable from the K3s nodes. Each flag overrides its respective bundled reference:
+For a local image rehearsal, add the two flags below to the same command. Supply complete digest references that each K3s node can pull. Verify registry access from the nodes separately from access through Linux or WSL2. Each flag overrides its respective bundled reference.
 
 ```sh
 ./loomspan-installer initialize --context "$context" --cluster-issuer "$issuer" \
@@ -75,7 +77,7 @@ For a local image rehearsal, add the two flags below to the same command. Supply
 
 To update or finish a compatible installation, use `./loomspan-installer reconcile --context "$context"` with the same image overrides if needed. The initial YAML seeds storage once. Use the [mounted settings procedure](../platform/deploy/k3s/README.md#mounted-settings-and-engine-interface) to change it and retain the recorded volumes and credentials for retries.
 
-For a replacement cluster, preserve the backups and original passphrase, complete Prepare and Secret provisioning, then use the [recovery procedure](../platform/deploy/k3s/README.md#failure-and-volume-recovery):
+For a replacement cluster, restore the matching PostgreSQL and encrypted Longhorn backups. Keep the original volume passphrase and the protected application-variable key in the restored shared filesystem. Complete Prepare and provision fresh operator Secrets. Recover requests fresh internal TLS certificates and a new Console key for the replacement cluster. Follow the [recovery procedure](../platform/deploy/k3s/README.md#failure-and-volume-recovery) before running the command below.
 
 ```sh
 ./loomspan-installer recover --context "$context" --cluster-issuer "$issuer" \
@@ -98,4 +100,4 @@ kubectl --context "$context" -n loomspan-management logs deployment/loomspan-clo
 
 Expect bound claims, Ready certificates, and available deployments. In the Go logs, look for `Engine Pod discovery changed` followed by `Engine Console connected` for the running engine. Zero publications is normal on first start. If Go stalls before readiness, check the mounted configuration and the database endpoint, CA, and password. For a pending engine Pod, inspect its events, claim, and certificate conditions. [Cold-start checks](../platform/deploy/k3s/README.md#certificate-issuance-and-cold-start-observation)
 
-Open the Console and sign in with an email code. Verify the installed MCP endpoint and configured authorization server through `/.well-known/oauth-protected-resource/mcp` on the public hostname. Complete the [browser and companion checks](runbook-supabase.md#verify-after-cloud-starts), [cross-node storage probes](../platform/deploy/k3s/README.md#shared-trace-visibility-rename-and-locking), and [ingress checks](../platform/deploy/k3s/README.md#ingress-response-and-body-verification).
+Open the Console and sign in with an email code. Verify the installed MCP endpoint and configured authorization server through `/.well-known/oauth-protected-resource/mcp` on the public hostname. Complete the [browser and companion checks](runbook-supabase.md#verify-after-cloud-starts), [Go storage identity checks](../platform/deploy/k3s/README.md#inspect-go-installation-storage), [cross-node storage probes](../platform/deploy/k3s/README.md#shared-trace-visibility-rename-and-locking), and [ingress checks](../platform/deploy/k3s/README.md#ingress-response-and-body-verification).

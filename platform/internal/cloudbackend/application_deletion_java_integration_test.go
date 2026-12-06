@@ -58,7 +58,7 @@ func exerciseRealApplicationDeletion(t *testing.T, mode string) {
 	tls := makeStageTLS(t)
 	peer, logDir, stopEngine := launchStageJava(t, ctx, jar, tls, traceRoot,
 		"-agentlib:jdwp=transport=dt_socket,server=n,suspend=n,address="+address,
-		"-Dloomspan.cloud.engine.termination-message-path="+terminationFile)
+		"-Dloomspan-cloud.engine.termination-message-path="+terminationFile)
 	backend := New()
 	backend.proxy.expectedVersion = stageFrameworkVersion(t)
 	locked := struct{ Commit string }{}

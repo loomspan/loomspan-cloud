@@ -75,6 +75,10 @@ func TestGoInstallerInitializeDeploymentGraph(t *testing.T) {
 		namedMember(enginePod.value("volumes"), "data") != nil {
 		t.Fatal("deployment crossed the required storage or credential boundaries")
 	}
+	assertBackendRuntimeBoundaries(t, backend, cloudPod, cloud)
+	assertEngineRuntimeBoundaries(t, f, engine, enginePod, jvm)
+	assertInstalledRetention(t, f)
+	assertInstalledTLSIdentities(t, f)
 	for key := range f.Objects {
 		if strings.HasPrefix(key, "service/"+engineNS+"/") || strings.HasPrefix(key, "pod/"+managementNS+"/"+inspectorPrefix) {
 			t.Fatalf("unexpected retained or exposed resource %s", key)
@@ -94,12 +98,190 @@ func TestGoInstallerInitializeDeploymentGraph(t *testing.T) {
 	if bootstrapEnd < 0 || precheck <= bootstrapEnd || identity <= precheck || policy <= identity || engineWrite <= policy {
 		t.Fatal("workload apply did not follow validated storage, ingress dry-run, identity, and engine isolation")
 	}
+	backendWrite := runtimeEventIndex(events, "apply", "deployment", "loomspan-cloud")
+	retentionWrite := runtimeEventIndex(events, "apply", "cronjob", "loomspan-retention")
+	if backendWrite <= engineWrite || retentionWrite <= backendWrite || f.Objects["job/"+managementNS+"/loomspan-retention"] != nil {
+		t.Fatal("Initialize must apply the retention CronJob after both Deployments and never create a retention Job directly")
+	}
 	test.edit(t, func(f *fixture) {
 		f.PolicyJSON = `{"default":"45s","maximum":"190s","engine":"205s","public":"220s","publicNanoseconds":"220000000000"}`
 	})
 	test.initialize(t, "use Reconcile")
 	if runtimeEventIndex(readEvents(t, test.dir)[len(events):], "apply", "ingressroute", "loomspan-cloud") != -1 {
 		t.Fatal("Initialize changed routing with an incompatible installed policy")
+	}
+}
+
+func assertEngineRuntimeBoundaries(t *testing.T, f fixture, engine, pod, container kubeObject) {
+	t.Helper()
+	if engine.value("spec", "replicas") != float64(1) || engine.string("spec", "strategy", "type") != "Recreate" ||
+		pod.value("automountServiceAccountToken") != false || pod.value("terminationGracePeriodSeconds") != float64(75) ||
+		container.value("securityContext", "readOnlyRootFilesystem") != true {
+		t.Fatal("engine lost its restricted runtime, rollout strategy or drain period")
+	}
+	for _, volume := range pod.value("volumes").([]any) {
+		claim := kubeObject(volume.(map[string]any)).object("persistentVolumeClaim")
+		if claim != nil && claim.string("claimName") != "loomspan-engine-traces" {
+			t.Fatal("engine uses a non-trace claim")
+		}
+	}
+
+	admission := kubeObject(f.Objects["networkpolicy/"+engineNS+"/loomspan-engine-api-ingress"])
+	wantIngress := []any{document{
+		"from": []any{document{
+			"namespaceSelector": document{"matchLabels": document{"kubernetes.io/metadata.name": managementNS}},
+			"podSelector":       document{"matchLabels": document{"app.kubernetes.io/name": "loomspan-cloud"}},
+		}},
+		"ports": []any{document{"protocol": "TCP", "port": float64(8443)}},
+	}}
+	if !reflect.DeepEqual(admission.value("spec", "ingress"), wantIngress) ||
+		admission.string("spec", "podSelector", "matchLabels", "app.kubernetes.io/name") != "execution-engine" {
+		t.Fatal("engine ingress must allow only the management backend on the private API port")
+	}
+
+	discovery := kubeObject(f.Objects["role/"+engineNS+"/loomspan-engine-discovery"])
+	binding := kubeObject(f.Objects["rolebinding/"+engineNS+"/loomspan-engine-discovery"])
+	wantRules := []any{document{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list", "watch"}}}
+	wantSubjects := []any{document{"kind": "ServiceAccount", "name": "loomspan-cloud", "namespace": managementNS}}
+	wantRole := document{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "loomspan-engine-discovery"}
+	if !reflect.DeepEqual(discovery.value("rules"), wantRules) || !reflect.DeepEqual(binding.value("subjects"), wantSubjects) ||
+		!reflect.DeepEqual(binding.value("roleRef"), wantRole) {
+		t.Fatal("engine discovery must grant only list and watch to the management backend")
+	}
+	publicService := kubeObject(f.Objects["service/"+managementNS+"/loomspan-cloud"])
+	if publicService.string("spec", "type") != "ClusterIP" {
+		t.Fatal("the Cloud Service must stay inside the cluster")
+	}
+}
+
+func assertInstalledRetention(t *testing.T, f fixture) {
+	t.Helper()
+	cron := kubeObject(f.Objects["cronjob/"+managementNS+"/loomspan-retention"])
+	spec := cron.object("spec")
+	job := spec.object("jobTemplate", "spec")
+	pod := job.object("template", "spec")
+	worker := namedContainer(pod, "retention")
+	security := pod.object("securityContext")
+	containerSecurity := worker.object("securityContext")
+	if cron.string("apiVersion") != "batch/v1" ||
+		spec.string("schedule") != "*/5 * * * *" || spec.string("timeZone") != "Etc/UTC" ||
+		spec.string("concurrencyPolicy") != "Forbid" || spec.value("startingDeadlineSeconds") != float64(10) ||
+		job.value("parallelism") != float64(1) || job.value("completions") != float64(1) || job.value("backoffLimit") != float64(0) {
+		t.Fatal("retention must schedule one non-overlapping pass every five minutes UTC")
+	}
+	if pod.string("restartPolicy") != "Never" || pod.value("automountServiceAccountToken") != false ||
+		security.value("runAsNonRoot") != true || security.value("runAsUser") != float64(10001) ||
+		security.value("runAsGroup") != float64(10001) || security.string("seccompProfile", "type") != "RuntimeDefault" ||
+		containerSecurity.value("allowPrivilegeEscalation") != false || containerSecurity.value("readOnlyRootFilesystem") != true ||
+		!equalStrings(containerSecurity.value("capabilities", "drop"), "ALL") ||
+		worker.string("image") != fixtureBackend || !equalStrings(worker.value("args"), "--run-retention-pass") {
+		t.Fatal("retention must run the selected backend image with its restricted pass configuration")
+	}
+	mounts := worker.value("volumeMounts")
+	volumes := pod.value("volumes")
+	traces := namedMember(mounts, "data")
+	tls := namedMember(mounts, "retention-tls")
+	credential := namedMember(volumes, "retention-tls").object("secret")
+	if lenList(mounts) != 2 || lenList(volumes) != 2 ||
+		traces.string("mountPath") != "/var/lib/loomspan/engine-traces" || traces.string("subPath") != "engine-traces" ||
+		traces.value("readOnly") == true || namedMember(volumes, "data").string("persistentVolumeClaim", "claimName") != "loomspan-data" ||
+		tls.string("mountPath") != "/etc/loomspan/retention-worker-tls" || tls.value("readOnly") != true ||
+		credential.string("secretName") != "loomspan-retention-worker-tls" || credential.value("optional") != false {
+		t.Fatal("retention may mount only its writable trace subtree and read-only worker identity")
+	}
+	service := kubeObject(f.Objects["service/"+managementNS+"/loomspan-retention-api"]).object("spec")
+	wantPorts := []any{document{"name": "retention-tls", "port": float64(8081), "targetPort": "retention-tls"}}
+	if service.string("type") != "ClusterIP" || service.string("selector", "app.kubernetes.io/name") != "loomspan-cloud" ||
+		!reflect.DeepEqual(service.value("ports"), wantPorts) {
+		t.Fatal("retention must reach the backend only through its private mTLS Service")
+	}
+}
+
+func assertInstalledTLSIdentities(t *testing.T, f fixture) {
+	t.Helper()
+	for _, identity := range []struct{ namespace, name, dns, uri, usage string }{
+		{managementNS, "loomspan-management-client-tls", "", "spiffe://loomspan-cloud/management/backend", "client auth"},
+		{engineNS, "loomspan-engine-server-tls", "execution-engine.loomspan-engine.svc", "", "server auth"},
+		{engineNS, "loomspan-engine-readiness-tls", "", "spiffe://loomspan-cloud/engine/readiness", "client auth"},
+		{managementNS, "loomspan-retention-server-tls", "loomspan-retention-api.loomspan-management.svc", "", "server auth"},
+		{managementNS, "loomspan-retention-worker-tls", "", "spiffe://loomspan-cloud/management/retention", "client auth"},
+	} {
+		spec := kubeObject(f.Objects["certificate/"+identity.namespace+"/"+identity.name]).object("spec")
+		if spec.string("secretName") != identity.name || spec.string("issuerRef", "name") != fixtureIssuer ||
+			spec.string("issuerRef", "kind") != "ClusterIssuer" || spec.string("privateKey", "rotationPolicy") != "Always" ||
+			!equalStrings(spec.value("usages"), "digital signature", identity.usage) || spec.value("ipAddresses") != nil {
+			t.Fatalf("unexpected issuer or TLS purpose for %s", identity.name)
+		}
+		if identity.dns != "" && (!equalStrings(spec.value("dnsNames"), identity.dns) || spec.value("uris") != nil) ||
+			identity.uri != "" && (!equalStrings(spec.value("uris"), identity.uri) || spec.value("dnsNames") != nil) {
+			t.Fatalf("unexpected DNS or URI identity for %s", identity.name)
+		}
+	}
+}
+
+func assertBackendRuntimeBoundaries(t *testing.T, backend, pod, container kubeObject) {
+	t.Helper()
+	if backend.value("spec", "replicas") != float64(1) || backend.string("spec", "strategy", "type") != "Recreate" ||
+		pod.string("serviceAccountName") != "loomspan-cloud" || container.value("securityContext", "readOnlyRootFilesystem") != true {
+		t.Fatal("backend rollout, identity or root filesystem differs from the deployment contract")
+	}
+
+	const analysisPath = "/var/run/loomspan/saved-analysis"
+	env := container.value("env")
+	if namedMember(env, "LOOMSPAN_PUBLIC_ORIGIN").string("value") != runtimeOrigin ||
+		namedMember(env, "LOOMSPAN_RETENTION_LISTEN_ADDRESS").string("value") != ":8081" {
+		t.Fatal("expected the public origin and dedicated retention listener")
+	}
+	analysis := namedMember(pod.value("volumes"), "saved-analysis").object("emptyDir")
+	if namedMember(env, "LOOMSPAN_SAVED_ANALYSIS_WORKSPACE").string("value") != analysisPath+"/workspace" ||
+		analysis.value("medium") != nil || analysis.string("sizeLimit") != "5Gi" {
+		t.Fatal("derived analysis must use the bounded disk-backed workspace")
+	}
+
+	wantMounts := map[string]struct {
+		volume, subPath string
+		readOnly        bool
+	}{
+		"/var/lib/loomspan/packs":               {"data", "packs", false},
+		"/var/lib/loomspan/engine-traces":       {"data", "engine-traces", false},
+		"/var/lib/loomspan/manual-uploads":      {"data", "manual-uploads", false},
+		"/var/lib/loomspan/application-history": {"history", "", false},
+		analysisPath:                            {"saved-analysis", "", false},
+		"/etc/loomspan/config":                  {"data", "config", true},
+		"/etc/loomspan/postgres":                {"postgres", "", true},
+		"/etc/loomspan/engine-tls":              {"engine-tls", "", true},
+		"/etc/loomspan/retention-server-tls":    {"retention-tls", "", true},
+		"/etc/loomspan/console":                 {"console-key", "", true},
+		"/etc/loomspan/variable-encryption":     {"variable-key", "", true},
+	}
+	for _, entry := range container.value("volumeMounts").([]any) {
+		mount := kubeObject(entry.(map[string]any))
+		path := mount.string("mountPath")
+		want, ok := wantMounts[path]
+		if !ok || mount.string("name") != want.volume || mount.string("subPath") != want.subPath ||
+			(mount.value("readOnly") == true) != want.readOnly {
+			t.Fatalf("unexpected backend mount scope %s", path)
+		}
+		delete(wantMounts, path)
+	}
+	if len(wantMounts) != 0 {
+		t.Fatal("missing backend mounts")
+	}
+
+	wantTLSItems := []any{
+		document{"key": "tls.crt", "path": "tls.crt"}, document{"key": "tls.key", "path": "tls.key"}, document{"key": "ca.crt", "path": "ca.crt"},
+	}
+	for name, secretName := range map[string]string{"engine-tls": "loomspan-management-client-tls", "retention-tls": "loomspan-retention-server-tls"} {
+		secret := namedMember(pod.value("volumes"), name).object("secret")
+		if secret.string("secretName") != secretName || secret.value("optional") != false || !reflect.DeepEqual(secret.value("items"), wantTLSItems) {
+			t.Fatalf("expected required scoped mTLS credentials in %s", name)
+		}
+	}
+	for name, key := range map[string]string{"console-key": "api-key", "variable-key": "key"} {
+		secret := namedMember(pod.value("volumes"), name).object("secret")
+		if !reflect.DeepEqual(secret.value("items"), []any{document{"key": key, "path": key}}) {
+			t.Fatalf("expected only the selected Secret key in %s", name)
+		}
 	}
 }
 

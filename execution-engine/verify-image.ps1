@@ -6,6 +6,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$manifest = Join-Path $PSScriptRoot '../platform/deploy/k3s/manifests/engine.yaml'
+$arguments = [regex]::Matches((Get-Content -Raw -LiteralPath $manifest),
+    '(?m)^[ \t]+args:[ \t]*\[(?<argument>--[a-z][a-z0-9.-]*=/dev/termination-log)\][ \t]*\r?$')
+if ($arguments.Count -ne 1) { throw 'The engine Deployment must supply exactly one termination log argument.' }
+$manifestArgument = $arguments[0].Groups['argument'].Value
 $fixture = [IO.Directory]::CreateTempSubdirectory('loomspan-pr213-image-fixture-').FullName
 $previousKey = $env:LOOMSPAN_CONSOLE_API_KEY
 function New-Cert([string]$Name, [string]$Usage, [string]$SAN, [int]$Serial) {
@@ -17,6 +22,12 @@ function New-Cert([string]$Name, [string]$Usage, [string]$SAN, [int]$Serial) {
 }
 Push-Location -LiteralPath $fixture
 try {
+    $terminationLog = Join-Path $fixture 'termination-log'
+    $null = New-Item -ItemType File -Path $terminationLog
+    if (!$IsWindows) {
+        chmod 0666 -- $terminationLog
+        if ($LASTEXITCODE) { throw 'Unable to make the fixture termination log writable.' }
+    }
     openssl req -x509 -newkey ec -pkeyopt 'ec_paramgen_curve:P-256' -nodes -days 2 -subj '/CN=Fixture CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' -keyout ca.key -out ca.crt 2>$null
     if ($LASTEXITCODE) { throw 'Unable to generate fixture CA.' }
     New-Cert 'server' 'serverAuth' 'DNS:execution-engine.loomspan-engine.svc' 11
@@ -38,7 +49,7 @@ if /app/snapshot-readiness.sh; then
     echo "Snapshot probe was already ready before Java started."
     exit 1
 fi
-java -jar /app/execution-engine.jar > /tmp/jvm.log 2>&1 &
+java -jar /app/execution-engine.jar "$2" > /tmp/jvm.log 2>&1 &
 jvm=$!
 trap 'kill -TERM "$jvm" 2>/dev/null || true; wait "$jvm" || true' EXIT
 started=false
@@ -62,6 +73,9 @@ printf 'header = "X-loomspan-Api-Key: %s"\n' "$LOOMSPAN_CONSOLE_API_KEY" |
 grep -Fq "\"consoleCompatibilityVersion\":\"$1\"" /tmp/instance.json
 grep -q '"instanceId":"' /tmp/instance.json
 grep -q '"namespaces":\[' /tmp/instance.json
+instance_id=$(sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p' /tmp/instance.json)
+test -n "$instance_id"
+grep -Fxq "loomspan-console-instance=$instance_id" /dev/termination-log
 if grep -q '"publicationVersion":"' /tmp/instance.json; then exit 1; fi
 kill -TERM "$jvm"
 for count in $(seq 1 30); do
@@ -82,8 +96,9 @@ exit 1
         '--tmpfs', '/var/run/loomspan/engine-transport:rw,uid=10001,gid=10001,mode=0700',
         '--tmpfs', '/var/run/loomspan/engine-readiness:rw,uid=10001,gid=10001,mode=0700',
         '--mount', "type=bind,source=$fixture,target=/fixture,readonly",
+        '--mount', "type=bind,source=$terminationLog,target=/dev/termination-log",
         '--env', 'LOOMSPAN_CONSOLE_API_KEY', '--env', 'SPRING_PROFILES_ACTIVE=k3s',
-        '--entrypoint', '/bin/sh', $Image, '/fixture/smoke.sh', $FrameworkVersion)
+        '--entrypoint', '/bin/sh', $Image, '/fixture/smoke.sh', $FrameworkVersion, $manifestArgument)
     docker @dockerArgs
     if ($LASTEXITCODE) { throw 'Engine image smoke failed.' }
 } finally {

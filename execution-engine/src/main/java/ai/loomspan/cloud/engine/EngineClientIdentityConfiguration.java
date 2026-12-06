@@ -48,12 +48,12 @@ class EngineClientIdentityConfiguration {
 
     @Bean
     FilterRegistrationBean<Filter> engineClientIdentityFilter(
-            @Value("${loomspan.cloud.engine.management-client-uri:" + MANAGEMENT_CLIENT_IDENTITY + "}")
+            @Value("${loomspan-cloud.engine.management-client-uri:" + MANAGEMENT_CLIENT_IDENTITY + "}")
             String expectedIdentity, ApplicationAvailability availability,
-            @Value("${loomspan.cloud.engine.termination-message-path:}") String terminationMessagePath,
+            @Value("${loomspan-cloud.engine.termination-message-path:}") String terminationMessagePath,
             ObjectProvider<ObservabilityActivationCoordinator> activation, JsonMapper mapper) {
         if (expectedIdentity.isBlank() || expectedIdentity.equals(READINESS_CLIENT_IDENTITY)) {
-            throw new IllegalArgumentException("loomspan.cloud.engine.management-client-uri must identify the management backend");
+            throw new IllegalArgumentException("loomspan-cloud.engine.management-client-uri must identify the management backend");
         }
         Path terminationMessage = terminationMessagePath.isEmpty() ? null : Path.of(terminationMessagePath);
         Filter filter = (request, response, chain) -> {
@@ -119,7 +119,7 @@ class EngineClientIdentityConfiguration {
     @Bean
     FilterRegistrationBean<Filter> deletionWitnessFilter(NamespaceAdmissions admissions,
             ObjectProvider<ObservabilityActivationCoordinator> activation,
-            @Value("${loomspan.cloud.engine.management-client-uri:" + MANAGEMENT_CLIENT_IDENTITY + "}") String expectedIdentity) {
+            @Value("${loomspan-cloud.engine.management-client-uri:" + MANAGEMENT_CLIENT_IDENTITY + "}") String expectedIdentity) {
         Filter filter = (request, response, chain) -> {
             var http = (HttpServletRequest) request;
             var result = (HttpServletResponse) response;

@@ -86,7 +86,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 	tls := makeStageTLS(t)
 	peer, logDir, _ := launchStageJava(t, ctx, jar, tls, traceRoot,
 		"-agentlib:jdwp=transport=dt_socket,server=n,suspend=n,address="+debugAddress,
-		"-Dloomspan.cloud.engine.termination-message-path="+terminationFile)
+		"-Dloomspan-cloud.engine.termination-message-path="+terminationFile)
 	direct := tls.client(t, peer, version)
 	initial, err := direct.Probe(ctx, consoleKey(stageKey))
 	if err != nil {
@@ -338,7 +338,7 @@ func TestNamespaceDrainRealPinnedJava(t *testing.T) {
 
 	t.Run("invalid termination mount", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
-		peer, _, _ := launchStageJavaApplication(t, ctx, jar, tls, "", false, "-Dloomspan.cloud.engine.termination-message-path="+missing)
+		peer, _, _ := launchStageJavaApplication(t, ctx, jar, tls, "", false, "-Dloomspan-cloud.engine.termination-message-path="+missing)
 		transport := drainJavaTransport(tls)
 		defer transport.CloseIdleConnections()
 		authenticated := &http.Client{Transport: transport, Timeout: 5 * time.Second}

@@ -207,36 +207,28 @@ Keep the sessions file outside the repository's tracked files.
 
 ## First installation and ordinary updates
 
-Prepare the two namespaces so the operator can provision input Secrets before installing workloads.
+Follow the [bundled installation guide](../../../docs/runbook-k3s.md) for
+the packaged Linux installer. On Windows, unpack and run the Linux bundle
+inside WSL2 with its own kubectl context. For a source build, use
+[Prepare](#check-and-prepare-from-a-cloud-checkout),
+[Initialize](#initialize-from-a-cloud-checkout), and
+[Reconcile](#reconcile-from-a-cloud-checkout).
 
-```powershell
-pwsh -NoProfile -File ./deploy/k3s/install.ps1 -Context $cloudTestContext -Mode Prepare
-```
+Save the context, hostname, image digests and Secret selectors with the
+installation records. Save the Longhorn passphrase outside the cluster
+before entering it at the installer's hidden prompt. Keep it out of shell
+transcripts. Initialize writes the installer-managed passphrase Secret
+before provisioning the encrypted volumes. Run one installer operation
+at a time. A workload rollout uses a single Go replica and the Recreate
+strategy, so plan for a brief interruption. Longhorn reattaches the same
+history claim on a Pod replacement or node move.
 
-In `loomspan-management`, use the installation's Secret provisioning process to provide:
-
-- `$ingressTlsSecret`, a `kubernetes.io/tls` Secret with a current certificate and matching private key for `$cloudHostname`.
-- `$postgresSecret`, a separate Secret containing the exact password bytes as key `password` by default. Set `-PostgresPasswordKey` to project a different key at the same fixed path. Add `-PostgresCaKey` to project a private CA at `/etc/loomspan/postgres/ca.crt` if needed. The example uses system roots when `root-ca-file` is omitted.
-Create `$initialYaml` from [cloud.example.yaml](cloud.example.yaml), supplying environment-specific settings and leaving password bytes in the Secret. Generate a Longhorn passphrase and save it out of cluster before answering the installer's hidden prompt. The installer creates the immutable passphrase Secret before provisioning the claim. The input travels via kubectl stdin. Do not use shell transcription that could persist credential input. The bootstrap job seeds the file onto the volume once and the installer discards the temporary ConfigMap once the installation records storage identity.
-
-```powershell
-$install = @{
-    Context = $cloudTestContext; Hostname = $cloudHostname; Image = $cloudImage
-    EngineImage = $engineImage; ClusterIssuer = $clusterIssuer
-    IngressTlsSecret = $ingressTlsSecret; PostgresSecret = $postgresSecret
-}
-& ./deploy/k3s/install.ps1 @install -Mode Initialize -InitialConfig $initialYaml
-```
-
-Both claims default to `10Gi`. Set `-Capacity` for the shared data filesystem and `-HistoryCapacity` for the dedicated history filesystem when initializing. The history bootstrap job creates both SQLite tables on the encrypted history claim before workloads are applied. Store the context, hostname, image, resource names and Secret references in your operator records. For unattended changes, call the same entry point with closed stdin, as in a job without an input stream:
-
-```powershell
-& {} | pwsh -NonInteractive -NoProfile -File ./deploy/k3s/install.ps1 -Mode Reconcile -Context $cloudTestContext -Hostname $cloudHostname -Image $cloudImage -EngineImage $engineImage -ClusterIssuer $clusterIssuer -IngressTlsSecret $ingressTlsSecret -PostgresSecret $postgresSecret
-```
-
-Use the same optional CA/password-key arguments on subsequent runs if configured. The installer checks the immutable `loomspan-storage-state` ConfigMap against the actual Secret, both StorageClasses, PVCs, PVs and Longhorn volumes, and the share Service and trace projection before workload writes. Missing, replaced or incompatible storage stops reconciliation. Ordinary upgrades use one Go replica and `Recreate`, which can briefly interrupt service. On pod replacement or node movement, Longhorn reattaches the same history claim and Go opens the existing database. Reconcile can resume workload application after a confirmed storage bootstrap. Avoid concurrent operator runs.
-
-The installer issues three cert-manager Certificate resources and creates two immutable namespace-local copies of one random 256-bit Console key. On retry after a partial key creation, Reconcile copies the one valid existing value. A conflicting create stops the current invocation. Rerun after inspecting the Secret state and preserve the winner's key when both copies agree. A mismatch, invalid value, or both copies missing after provisioning requires operator recovery of the original key. Preserve the credential-free `loomspan-console-key-initialized` ConfigMap alongside the two Secrets during workload changes. Ordinary Pod replacements reuse the two Secrets.
+The installer requests three engine and two retention Certificates. It
+creates an immutable namespace-local copy of one random 256-bit Console
+key for each workload. Ordinary Pod replacements reuse both copies.
+Preserve the `loomspan-console-key-initialized` ConfigMap with the
+Secrets. Inspect and recover the original key if the two copies disagree
+or are lost after provisioning.
 
 ## Mounted settings and engine interface
 
@@ -274,13 +266,6 @@ To increase or decrease either setting, write the new durable `cloud.yaml`
 and run `./loomspan-installer reconcile --context "$context"` from the
 [unpacked bundle](../../../docs/runbook-k3s.md#3-initialize-update-and-recover).
 For a checkout build, use the [source Reconcile command](#reconcile-from-a-cloud-checkout).
-Use the following command for an installation made with the PowerShell entry
-point.
-
-```powershell
-& ./deploy/k3s/install.ps1 @install -Mode Reconcile
-```
-
 Plan for downtime while the workloads restart. The installer checks the
 mounted timeout policy with the Cloud image and validates the matching ingress
 before it stops the engine and then Go. The Go installer finishes waiting for
@@ -376,25 +361,18 @@ Retry with the original sources and options after correcting a prerequisite or d
 
 After both requested deployment revisions are Ready, the installer prints `Cluster recovery complete` and the Console URL. Open the Console and verify each application's **Serving status**, which may still show a pending restore. After each application is serving, check a retained pack, a previously uploaded trace and its existing invocation and operation records. In the explicit empty-history case verify both histories initially contain no records and the recovered shared data remains usable.
 
-### PowerShell recovery
+If history remains unavailable, inspect the restored history claim and
+the bootstrap and backend logs. Application histories are keyed by creation
+UUID. A new application reusing a namespace cannot see the original
+application's history. [Longhorn backup restore](https://longhorn.io/docs/1.13.0/snapshots-and-backups/backup-and-restore/restore-from-a-backup/)
 
-```powershell
-& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -RecoveredHistoryVolume $restoredHistoryVolume
-```
-
-Enter the original volume passphrase. Recover prebinds a static CSI PV to the restored handle and requires the existing durable `config/cloud.yaml` and protected key copy. Confirm the restored config points to the matching database before running Recover. The operator needs permission in `loomspan-management` to create, observe, exec into and remove a temporary recovery Pod, and to create the immutable Secret. Recover uses a short-lived Pod with the recovery subdirectory mounted read-only. It captures the key in memory, creates the Secret through kubectl stdin and removes the Pod before deploying Go. The projection is rebuilt from the volume's live share endpoint. Check readiness, a restored pack, a manual upload and a historical trace, then write a new trace before retiring the previous storage. [Longhorn backup restore](https://longhorn.io/docs/1.13.0/snapshots-and-backups/backup-and-restore/restore-from-a-backup/)
-
-Recover also binds the restored history volume and checks the SQLite database before applying workloads. Verify searchable invocation and operations records for the restored applications. An application created again under a reused namespace has a new creation UUID and cannot see the prior creation's records. If the history attachment fails or Go cannot open the database, inspect the history claim and the backend or bootstrap logs. Once the correct volume is available, restart Go. A failed history read reports unavailable.
-
-If the history backup is unusable, choose empty history explicitly. This provisions a new volume and starts both tables empty. Keep the rest of the shared data and Postgres recovery procedure.
-
-```powershell
-& ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -StartEmptyHistory
-```
-
-Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. Follow the [bundled Recover procedure](../../../docs/runbook-k3s.md#3-initialize-update-and-recover) to establish new resource identities with the original variable key. A [source checkout procedure](#recover-from-a-cloud-checkout) is also available.
-
-For an installation made with the PowerShell entry point, stop Go after losing the Secret and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run PowerShell Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
+If the immutable variable key Secret is lost or replaced, stop Go and
+preserve the original protected key file, both volumes and matching
+Postgres backup. Use the [bundled Recover procedure](../../../docs/runbook-k3s.md#3-initialize-update-and-recover)
+or the [checkout procedure](#recover-from-a-cloud-checkout) to establish
+new resource identities with the original key. Keep the key out of shell
+arguments and output. Record equality and readiness only. Key rotation
+is outside V1.
 
 ## Verification on the designated fixture
 
@@ -468,76 +446,212 @@ kubectl --context $cloudTestContext -n loomspan-engine get deployment execution-
 
 Inspect all Java workload volume and mount fields to confirm that its storage access is limited to the trace claim. Complete the storage and ingress checks below separately.
 
-### Encryption, repeatability and volume boundaries
+### Inspect Go installation storage
 
-```powershell
-$state = kubectl --context $cloudTestContext -n loomspan-management get configmap loomspan-storage-state -o json | ConvertFrom-Json
-kubectl --context $cloudTestContext get pv $state.data.pvName -o 'custom-columns=PV:.metadata.name,UID:.metadata.uid,RECLAIM:.spec.persistentVolumeReclaimPolicy,HANDLE:.spec.csi.volumeHandle,STAGESECRET:.spec.csi.nodeStageSecretRef.name'
-kubectl --context $cloudTestContext -n longhorn-system get volumes.longhorn.io $state.data.volumeHandle -o 'custom-columns=VOLUME:.metadata.name,ENCRYPTED:.spec.encrypted,MODE:.spec.accessMode'
-kubectl --context $cloudTestContext -n loomspan-management get pvc loomspan-data -o 'custom-columns=CLAIM:.metadata.name,UID:.metadata.uid,VOLUME:.spec.volumeName'
+From the Linux or WSL2 shell used for the bundled installer, retain the explicit
+`context` from the entry guide. Read the bound PVs and CSI handles from live
+objects. Compare names and UIDs before and after a closed-stdin Reconcile.
+
+```sh
+shared_pv=$(kubectl --context "$context" -n loomspan-management get pvc loomspan-data -o 'jsonpath={.spec.volumeName}')
+history_pv=$(kubectl --context "$context" -n loomspan-management get pvc loomspan-history -o 'jsonpath={.spec.volumeName}')
+shared_handle=$(kubectl --context "$context" get pv "$shared_pv" -o 'jsonpath={.spec.csi.volumeHandle}')
+history_handle=$(kubectl --context "$context" get pv "$history_pv" -o 'jsonpath={.spec.csi.volumeHandle}')
+kubectl --context "$context" -n loomspan-management get pvc loomspan-data loomspan-history \
+  -o 'custom-columns=CLAIM:.metadata.name,UID:.metadata.uid,VOLUME:.spec.volumeName'
+kubectl --context "$context" get pv "$shared_pv" "$history_pv" \
+  -o 'custom-columns=PV:.metadata.name,UID:.metadata.uid,RECLAIM:.spec.persistentVolumeReclaimPolicy,HANDLE:.spec.csi.volumeHandle,STAGESECRET:.spec.csi.nodeStageSecretRef.name'
+kubectl --context "$context" -n longhorn-system get volumes.longhorn.io "$shared_handle" "$history_handle" \
+  -o 'custom-columns=VOLUME:.metadata.name,UID:.metadata.uid,ENCRYPTED:.spec.encrypted,MODE:.spec.accessMode'
+kubectl --context "$context" -n longhorn-system get "service/$shared_handle" \
+  -o 'custom-columns=SERVICE:.metadata.name,UID:.metadata.uid,IP:.spec.clusterIP'
+kubectl --context "$context" -n loomspan-engine get pvc loomspan-engine-traces \
+  -o 'custom-columns=CLAIM:.metadata.name,UID:.metadata.uid,VOLUME:.spec.volumeName'
+trace_pv=$(kubectl --context "$context" -n loomspan-engine get pvc loomspan-engine-traces -o 'jsonpath={.spec.volumeName}')
+kubectl --context "$context" get pv "$trace_pv" \
+  -o 'custom-columns=PV:.metadata.name,UID:.metadata.uid,SERVER:.spec.nfs.server,PATH:.spec.nfs.path'
 ```
 
-Initialize interactively once and observe that the terminal does not echo the saved passphrase. Write a unique marker through a scoped probe below, record UIDs/handle, then run the closed-stdin Reconcile and recheck the marker and identities. For Secret preservation, capture the encoded `CRYPTO_KEY_VALUE` with `kubectl --context $cloudTestContext -n loomspan-management get secret loomspan-volume-passphrase -o 'jsonpath={.data.CRYPTO_KEY_VALUE}'` into a variable before and after. Print the equality result only, then clear both variables. Use a separate test operator with denied access to one storage prerequisite to verify the failure path without removing that prerequisite. Record that no PVC, PV or volume was created or replaced.
+Both Longhorn volumes must be encrypted. Expect RWX for `loomspan-data` and RWO
+for `loomspan-history`. The engine claim must project only `engine-traces` from
+the shared volume. If a recorded-identity comparison is needed, use `jq` to
+select the three relevant entries from `data["bootstrap.json"]`:
+
+```sh
+kubectl --context "$context" -n loomspan-management get configmap loomspan-storage-state \
+  -o 'jsonpath={.data.bootstrap\.json}' |
+  jq '.Entries[] | select(.Name == "shared binding" or .Name == "history binding" or .Name == "NFS share")'
+```
+
+Match claim, PV, and volume UIDs and handles to the binding entries. Match
+the Service UID and IPv4 address to the NFS share entry. Match the trace PV's
+NFS server and path to the same entry. Read only Secret
+metadata for identity comparisons. Follow the
+[volume recovery procedure](#failure-and-volume-recovery) if a recorded resource
+has been replaced.
+
+### Encryption, repeatability and volume boundaries
+
+Confirm Initialize reads the saved passphrase at a hidden prompt. Write
+a unique marker through a scoped probe, [record the storage identities](#inspect-go-installation-storage),
+run Reconcile with stdin closed, and recheck the marker and identities.
+Have an authorized fixture operator compare the passphrase Secret only in
+process and record the equality result. To exercise refusal without removing
+a prerequisite, use a separate test operator denied access to one required
+storage resource. Confirm that no PVC, PV, or volume was created or replaced.
 
 ### Shared trace visibility, rename and locking
 
-Pick `$managementNode` and `$engineNode` from the actual schedulable node inventory, using their `kubernetes.io/hostname` labels. Use two different nodes for the locking check. Create test pods with the same image and workload identity as the deployable mounts:
+Use a disposable installation that has passed the
+[Go storage identity checks](#inspect-go-installation-storage). Check reports
+API evidence only. This probe requires two distinct schedulable nodes and the
+actual encrypted Longhorn mounts. Use the backend digest in the unpacked bundle's
+`workload-images.json` or the same backend digest override used for deployment.
+Each selected node must be able to pull it. Access to a registry from the Linux
+or WSL2 administration host does not establish access from the nodes.
 
-```powershell
-function New-TraceProbe($namespace, $claim, $node, $subdir) {
-    $mount = @{ name = 'trace'; mountPath = '/var/lib/loomspan/engine-traces' }
-    if ($subdir) { $mount.subPath = $subdir }
-    $pod = @{
-        apiVersion = 'v1'; kind = 'Pod'; metadata = @{ name = 'loomspan-trace-probe'; namespace = $namespace }
-        spec = @{
-            nodeSelector = @{ 'kubernetes.io/hostname' = $node }
-            automountServiceAccountToken = $false; restartPolicy = 'Never'
-            securityContext = @{ runAsNonRoot = $true; runAsUser = 10001; runAsGroup = 10001; seccompProfile = @{ type = 'RuntimeDefault' } }
-            containers = @(@{
-                name = 'probe'; image = $cloudImage; command = @('/bin/sleep','infinity'); volumeMounts = @($mount)
-                securityContext = @{ allowPrivilegeEscalation = $false; readOnlyRootFilesystem = $true; capabilities = @{ drop = @('ALL') } }
-            })
-            volumes = @(@{ name = 'trace'; persistentVolumeClaim = @{ claimName = $claim } })
-        }
-    }
-    $pod | ConvertTo-Json -Depth 15 | kubectl --context $cloudTestContext create -f -
+Set `management_node` and `engine_node` to actual node names, `context` to the
+disposable context, and `backend_image` to that digest reference. Run the setup
+in a shell where a failing command stops the sequence, such as `sh -e`. The
+printed marker and probe name are needed for the separate terminal steps.
+
+```sh
+test -n "$context" && test -n "$backend_image" &&
+  test -n "$management_node" && test -n "$engine_node" &&
+  test "$management_node" != "$engine_node" || exit 1
+management_label=$(kubectl --context "$context" get node "$management_node" \
+  -o 'jsonpath={.metadata.labels.kubernetes\.io/hostname}')
+engine_label=$(kubectl --context "$context" get node "$engine_node" \
+  -o 'jsonpath={.metadata.labels.kubernetes\.io/hostname}')
+test -n "$management_label" && test -n "$engine_label" &&
+  test "$management_label" != "$engine_label" || exit 1
+marker_dir=$(mktemp -d)
+marker=$(basename "$marker_dir")
+rmdir "$marker_dir"
+probe="loomspan-trace-$(printf '%s' "$marker" | tr '[:upper:].' '[:lower:]-')"
+printf 'probe=%s marker=%s\n' "$probe" "$marker"
+
+create_trace_probe() {
+  kubectl --context "$context" -n "$1" create -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "$probe"
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: "$3"
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: "$backend_image"
+      command: ["/bin/sleep", "infinity"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: trace
+          mountPath: /var/lib/loomspan/engine-traces
+$4
+  volumes:
+    - name: trace
+      persistentVolumeClaim:
+        claimName: "$2"
+EOF
 }
-New-TraceProbe 'loomspan-management' 'loomspan-data' $managementNode 'engine-traces'
-New-TraceProbe 'loomspan-engine' 'loomspan-engine-traces' $engineNode ''
-kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=180s pod/loomspan-trace-probe
-kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=Ready --timeout=180s pod/loomspan-trace-probe
-kubectl --context $cloudTestContext -n loomspan-management get pod loomspan-trace-probe -o wide
-kubectl --context $cloudTestContext -n loomspan-engine get pod loomspan-trace-probe -o wide
-$marker = 'verification-' + [Guid]::NewGuid().ToString('n')
-kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; printf "%s" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' sh $marker
-kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; test "$(cat "$1")" = "$1"; test ! -e "$1.tmp"' sh $marker
-kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/2049"' sh $state.data.shareHost
-$sharePod = "share-manager-$($state.data.volumeHandle)"
-$sharePodIP = kubectl --context $cloudTestContext -n longhorn-system get pod $sharePod -o 'jsonpath={.status.podIP}'
-kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/2049"' sh $sharePodIP
+create_trace_probe loomspan-management loomspan-data "$management_label" '          subPath: engine-traces'
+create_trace_probe loomspan-engine loomspan-engine-traces "$engine_label" ''
+for namespace in loomspan-management loomspan-engine; do
+  kubectl --context "$context" -n "$namespace" wait --for=condition=Ready --timeout=180s "pod/$probe"
+  kubectl --context "$context" -n "$namespace" get pod "$probe" \
+    -o 'custom-columns=POD:.metadata.name,UID:.metadata.uid,NODE:.spec.nodeName'
+done
+test "$(kubectl --context "$context" -n loomspan-management get pod "$probe" -o 'jsonpath={.spec.nodeName}')" = "$management_node"
+test "$(kubectl --context "$context" -n loomspan-engine get pod "$probe" -o 'jsonpath={.spec.nodeName}')" = "$engine_node"
+kubectl --context "$context" -n loomspan-management exec "$probe" -- \
+  sh -ec 'cd /var/lib/loomspan/engine-traces; printf "%s" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' sh "$marker"
+kubectl --context "$context" -n loomspan-engine exec "$probe" -- \
+  sh -ec 'cd /var/lib/loomspan/engine-traces; test "$(cat "$1")" = "$1"; test ! -e "$1.tmp"' sh "$marker"
 ```
 
-Verify that both direct NFS connections fail, using the share manager Service IP and Pod IP. The mounted file must remain readable and writable through the scoped Kubernetes projection. For read-only configuration and writable data directories, use a management probe modeled on `backend.yaml` omitting its traffic selector and Secrets. Mount each declared subdirectory, use `findmnt -T` to inspect options, read the config path metadata, and create/read/remove a unique file in each writable directory. Confirm the engine probe has only its trace volume, with no operator recovery directory.
+In a separate terminal with the same `context`, `probe` and `marker`, start the
+holder below. It prints `held` after acquiring the lock and waits for release.
 
-Use a separate terminal to hold the exclusive lock below. Pass the same `$marker` and context to both terminals.
-
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- sh -ec 'cd /var/lib/loomspan/engine-traces; flock -x "$1.lock" sh -ec "echo held; while test ! -f \"\$1.release\"; do sleep 1; done" sh "$1"' sh $marker
+```sh
+kubectl --context "$context" -n loomspan-management exec "$probe" -- \
+  flock -x "/var/lib/loomspan/engine-traces/$marker.lock" \
+  sh -ec 'echo held; while test ! -f "$1.release"; do sleep 1; done' \
+  sh "/var/lib/loomspan/engine-traces/$marker"
 ```
 
-After `held` appears, attempt the lock on the engine node. Expect exactly exit 91 on contention, then exit 0 after explicit release. An I/O failure or matching node names leaves the cross-node check unverified.
+After `held`, run the contention check and release in the first terminal.
+An I/O failure or a different exit status leaves lock contention unverified.
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- flock -E 91 -n "/var/lib/loomspan/engine-traces/$marker.lock" true
-$LASTEXITCODE
-kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- touch "/var/lib/loomspan/engine-traces/$marker.release"
-# Wait for the holding command to finish.
-kubectl --context $cloudTestContext -n loomspan-engine exec loomspan-trace-probe -- flock -E 91 -n "/var/lib/loomspan/engine-traces/$marker.lock" true
-$LASTEXITCODE
-kubectl --context $cloudTestContext -n loomspan-management exec loomspan-trace-probe -- rm -- "/var/lib/loomspan/engine-traces/$marker" "/var/lib/loomspan/engine-traces/$marker.lock" "/var/lib/loomspan/engine-traces/$marker.release"
-kubectl --context $cloudTestContext -n loomspan-management delete pod loomspan-trace-probe
-kubectl --context $cloudTestContext -n loomspan-engine delete pod loomspan-trace-probe
+```sh
+trace_dir=/var/lib/loomspan/engine-traces
+lock_status=0
+kubectl --context "$context" -n loomspan-engine exec "$probe" -- \
+  flock -E 91 -n "$trace_dir/$marker.lock" true || lock_status=$?
+printf 'contending lock exit=%s\n' "$lock_status"
+kubectl --context "$context" -n loomspan-management exec "$probe" -- touch "$trace_dir/$marker.release"
+test "$lock_status" -eq 91
 ```
+
+Wait for the holder to exit. Retry the engine lock and require exit 0.
+
+```sh
+kubectl --context "$context" -n loomspan-engine exec "$probe" -- \
+  flock -E 91 -n "$trace_dir/$marker.lock" true
+```
+
+While the probes are running, verify the existing direct-NFS NetworkPolicy
+boundary separately from file access. Read only the Service IP and share manager
+Pod IP and require an actual TCP connection attempt from the engine probe to
+each to fail. Check for the completion line emitted by the remote shell.
+An exec error, missing tool, or missing address leaves the check unverified.
+
+```sh
+share_ip=$(kubectl --context "$context" -n longhorn-system get "service/$shared_handle" -o 'jsonpath={.spec.clusterIP}')
+share_pod_ip=$(kubectl --context "$context" -n longhorn-system get "pod/share-manager-$shared_handle" -o 'jsonpath={.status.podIP}')
+test -n "$share_ip" && test -n "$share_pod_ip" || exit 1
+for address in "$share_ip" "$share_pod_ip"; do
+  result=$(kubectl --context "$context" -n loomspan-engine exec "$probe" -- \
+    sh -c 'command -v timeout >/dev/null && command -v bash >/dev/null || exit 1
+      status=0
+      timeout 5 bash -c '"'"'exec 3<>"/dev/tcp/$1/2049"'"'"' sh "$1" || status=$?
+      printf "direct NFS exit=%s\n" "$status"' sh "$address")
+  printf '%s %s\n' "$address" "$result"
+  case "$result" in
+    'direct NFS exit=1'|'direct NFS exit=124') ;;
+    *) exit 1 ;;
+  esac
+done
+```
+
+Remove the probe files and both pods after recording the results. If
+interrupted, use the same names to clean up after releasing the holder.
+
+```sh
+kubectl --context "$context" -n loomspan-management exec "$probe" -- \
+  rm -f -- "$trace_dir/$marker" "$trace_dir/$marker.tmp" "$trace_dir/$marker.lock" "$trace_dir/$marker.release"
+kubectl --context "$context" -n loomspan-management delete pod "$probe"
+kubectl --context "$context" -n loomspan-engine delete pod "$probe"
+```
+
+For the other backend volume boundaries, model a management probe on
+`backend.yaml` and omit its traffic selector and Secrets. Mount each
+declared subdirectory, use `findmnt -T` to check mount options, read
+the config path metadata, and create, read and remove a unique file in
+each writable directory. The engine probe should have only the trace
+volume and no operator recovery directory.
 
 ### Kubernetes identity and backend readiness
 

@@ -449,6 +449,11 @@ func TestGoInstallerInitializeStateFault(t *testing.T) {
 		{"foreign seed", seedResource.name, func(f *fixture) {
 			f.Objects[fixtureResourceKey(seedResource)] = document{"metadata": document{"uid": "foreign", "name": seedResource.name, "namespace": managementNS}}
 		}},
+		{"existing retention", "workload exists before installation bootstrap completed", func(f *fixture) {
+			f.Objects["cronjob/"+managementNS+"/loomspan-retention"] = document{"metadata": document{
+				"uid": "foreign", "name": "loomspan-retention", "namespace": managementNS,
+			}}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			test.write(t, fresh)
