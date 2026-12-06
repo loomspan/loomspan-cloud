@@ -21,7 +21,7 @@ Starting with the first public beta, each published Cloud version identifies exa
 
 Defer Apple Developer ID signing and notarization until closer to v1. Verify the beta macOS archives and their checksums using the existing ad-hoc packaging path. Label both macOS downloads **unnotarized**.
 
-The original import used Framework commit `4046cbcf`. At inventory time the Cloud lock pointed to `35dadbf` (`1.0.0-beta.10-SNAPSHOT`). Of 542 tracked files under Framework's old module, 541 have corresponding paths under Cloud's `platform/`. The three tests from the remaining file, `web/src/app/App.test.tsx`, are in Cloud's `web/src/app/routes.test.tsx`. Framework has no later edits to the Console subtree since the import. Start from the evolved Cloud implementation. [Migration scope](../tickets/PR-2.1.1-console-home.md) · [Cloud input lock](../../../platform/framework-inputs.lock) · [Route tests](../../../platform/web/src/app/routes.test.tsx)
+The original import used Framework commit `4046cbcf`. At inventory time the Cloud lock pointed to `35dadbf` (`1.0.0-beta.10-SNAPSHOT`). Of 542 tracked files under Framework's old module, 541 have corresponding paths under Cloud's `platform/`. The three tests from the remaining file, `web/src/app/App.test.tsx`, are in Cloud's `web/src/app/routes.test.tsx`. After the import, PR 2.5.12 relocated the Framework validator project and adjusted the legacy Go workflow test. The maintained Console implementation is Cloud's `platform/`. [Migration scope](../tickets/PR-2.1.1-console-home.md) · [Framework verification cutover](../tickets/PR-2.5.12-preserve-framework-checks.md) · [Cloud input lock](../../../platform/framework-inputs.lock) · [Route tests](../../../platform/web/src/app/routes.test.tsx)
 
 ### loomspan-framework
 
