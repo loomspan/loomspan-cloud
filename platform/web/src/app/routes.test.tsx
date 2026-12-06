@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { consoleOnlyModules } from "./modules";
 import { memoryRouter } from "./routes";
 
-test("renders the console shell and runtime compatibility version", () => {
+test("renders the console shell and Cloud product version", () => {
   render(<RouterProvider router={memoryRouter("/")} />);
   expect(screen.getByRole("heading", { name: "loomspan Console" })).toBeVisible();
   expect(screen.getByRole("heading", { name: "Instance Overview" })).toBeVisible();
@@ -16,7 +16,7 @@ test("renders the console shell and runtime compatibility version", () => {
   expect(screen.getByRole("link", { name: "Trace Storage" })).toHaveAttribute("href", "/trace-storage");
   expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings/mcp");
   expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByTestId("console-version")).toHaveTextContent("1.0.0-beta.10-SNAPSHOT");
+  expect(screen.getByTestId("console-version")).toHaveTextContent("0.0.0-development");
 });
 
 test("does not retain the obsolete foundation deep route", () => {

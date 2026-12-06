@@ -150,7 +150,7 @@ func TestConsoleSavedUploadsOfflineAndAcrossTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(release.ProductVersion())), 1)
+		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(release.FrameworkCompatibilityVersion())), 1)
 	const traceID = "trace-single-attempt-success"
 	const ndjson = "application/x-ndjson"
 	const jsonMedia = "application/json"
@@ -247,7 +247,7 @@ func savedUploadTarget(t *testing.T, instance *atomic.Value, key string, namespa
 		w.Header().Set(applicationclient.InstanceIDHeader, id)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"instanceId":%q,"consoleCompatibilityVersion":%q,"observedAt":"2026-07-25T12:00:00Z","liveMonitoringAvailable":false,"namespaces":[%s]}`,
-			id, release.ProductVersion(), strings.Join(rows, ","))
+			id, release.FrameworkCompatibilityVersion(), strings.Join(rows, ","))
 	}))
 	t.Cleanup(server.Close)
 	return server, &probeCount
@@ -304,7 +304,7 @@ func consoleSavedFixture(t *testing.T) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.ProductVersion()), 1)
+	return bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.FrameworkCompatibilityVersion()), 1)
 }
 
 func consoleTraceSelection(namespace, traceID string) map[string]any {
@@ -460,7 +460,7 @@ func TestConsoleMCPSavedUploadWorkflow(t *testing.T) {
 	_, listing := local.call(t, "POST", path+"/list", nil, savedJSON, 200)
 	mcptest.ReadSavedOriginal(t, local.ctx, session, selection, larger)
 
-	incompatible := bytes.Replace(raw, []byte(release.ProductVersion()), []byte("future-local-reader"), 1)
+	incompatible := bytes.Replace(raw, []byte(release.FrameworkCompatibilityVersion()), []byte("future-local-reader"), 1)
 	for _, invalid := range []struct {
 		body   []byte
 		status int
@@ -541,7 +541,7 @@ func TestConsoleMCPSavedUploadWorkflow(t *testing.T) {
 	checkFailure(inspection, "INCOMPATIBLE_ARTIFACT")
 	_, incompatibleBrowser := local.call(t, "POST", path+"/"+savedupload.IDForTrace(futureID)+"/inspect", nil, savedJSON, 409)
 	compareFailures(inspection, incompatibleBrowser)
-	for _, version := range []string{release.ProductVersion(), "future-local-reader"} {
+	for _, version := range []string{release.FrameworkCompatibilityVersion(), "future-local-reader"} {
 		if !strings.Contains(string(inspection.Structured), version) {
 			t.Fatalf("offline inspection omitted compatibility version %q", version)
 		}

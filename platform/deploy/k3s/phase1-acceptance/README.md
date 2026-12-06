@@ -10,6 +10,10 @@ that a finalized ONERROR trace remains readable after the engine Pod changes.
 - PowerShell 7, Python 3.13, OpenSSL 3, the module's pinned Go toolchain and the
   verified Framework input tree. On Windows, select the native OpenSSL with
   `-OpenSsl C:/msys64/mingw64/bin/openssl.exe` when needed.
+- Browser assets for the current Cloud version. Run
+  `go run ./internal/buildtool build-cloud` from `platform/` before the runner
+  cross-compiles the Linux backend. It links the current Cloud product version
+  and the verified Framework compatibility version separately.
 - A local Linux Docker daemon that can run a privileged disposable K3s node
   with overlayfs, plus enough space for the imported image layers. The default
   Docker context is `desktop-linux`. For a different local daemon, pass

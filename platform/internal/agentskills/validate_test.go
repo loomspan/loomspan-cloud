@@ -10,7 +10,7 @@ import (
 
 func TestCanonicalRuntimeDebuggingSkillIsValidAndExact(t *testing.T) {
 	root := canonicalSkill(t)
-	if err := ValidateRuntimeDebugging(root); err != nil {
+	if err := ValidateRuntimeDebugging(root, canonicalCloudVersion(t)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,8 +79,10 @@ func TestRuntimeDebuggingSkillMatchesInstalledPR52Contract(t *testing.T) {
 }
 
 func TestRuntimeDebuggingSkillValidationRejectsUnsafeAndNonPortableVariants(t *testing.T) {
+	version := canonicalCloudVersion(t)
+	versionField := `loomspan-version: "` + version + `"`
 	t.Run("valid temporary copy", func(t *testing.T) {
-		if err := ValidateRuntimeDebugging(copyCanonical(t)); err != nil {
+		if err := ValidateRuntimeDebugging(copyCanonical(t), version); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -95,9 +97,10 @@ func TestRuntimeDebuggingSkillValidationRejectsUnsafeAndNonPortableVariants(t *t
 		{"old name", replaceSkill("name: loomspan-console", "name: loomspan"), "name"},
 		{"wrong component", replaceSkill("loomspan-component: console", "loomspan-component: framework"), "metadata"},
 		{"extra metadata", replaceSkill("loomspan-component: console", "loomspan-component: console\n  extra: value"), "metadata"},
-		{"unknown metadata", replaceSkill("loomspan-version: \"1.0.0-beta.10-SNAPSHOT\"", "another-version: \"1.0.0-beta.10-SNAPSHOT\""), "metadata"},
-		{"blank version metadata", replaceSkill("loomspan-version: \"1.0.0-beta.10-SNAPSHOT\"", "loomspan-version: \"\""), "metadata"},
-		{"unresolved version metadata", replaceSkill("loomspan-version: \"1.0.0-beta.10-SNAPSHOT\"", "loomspan-version: \"${project.version}\""), "metadata"},
+		{"unknown metadata", replaceSkill(versionField, `another-version: "`+version+`"`), "metadata"},
+		{"blank version metadata", replaceSkill(versionField, `loomspan-version: ""`), "metadata"},
+		{"unresolved version metadata", replaceSkill(versionField, `loomspan-version: "${project.version}"`), "metadata"},
+		{"wrong version metadata", replaceSkill(versionField, `loomspan-version: "`+version+`.different"`), "does not match Cloud version"},
 		{"broken reference", replaceSkill("references/runtime-model.md", "references/missing.md"), "reference"},
 		{"endpoint", func(t *testing.T, root string) { appendSkill(t, root, "\nUse https://example.invalid/mcp\n") }, "endpoint"},
 		{"access key", func(t *testing.T, root string) {
@@ -111,7 +114,7 @@ func TestRuntimeDebuggingSkillValidationRejectsUnsafeAndNonPortableVariants(t *t
 		t.Run(test.name, func(t *testing.T) {
 			root := copyCanonical(t)
 			test.mutate(t, root)
-			err := ValidateRuntimeDebugging(root)
+			err := ValidateRuntimeDebugging(root, version)
 			if err == nil || !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(test.want)) {
 				t.Fatalf("error = %v, want containing %q", err, test.want)
 			}
@@ -125,7 +128,7 @@ func TestRuntimeDebuggingSkillValidationRejectsUnsafeAndNonPortableVariants(t *t
 			if err := os.Symlink(filepath.Dir(root), link); err != nil {
 				t.Fatal(err)
 			}
-			if err := ValidateRuntimeDebugging(filepath.Join(link, RuntimeDebuggingSkillName)); err == nil {
+			if err := ValidateRuntimeDebugging(filepath.Join(link, RuntimeDebuggingSkillName), version); err == nil {
 				t.Fatal("symlink ancestor was accepted")
 			}
 		})
@@ -138,11 +141,20 @@ func TestRuntimeDebuggingSkillValidationRejectsUnsafeAndNonPortableVariants(t *t
 			if err := os.Symlink(filepath.Join(root, "SKILL.md"), name); err != nil {
 				t.Fatal(err)
 			}
-			if err := ValidateRuntimeDebugging(root); err == nil {
+			if err := ValidateRuntimeDebugging(root, version); err == nil {
 				t.Fatal("symlink was accepted")
 			}
 		})
 	}
+}
+
+func canonicalCloudVersion(t *testing.T) string {
+	t.Helper()
+	contents, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(contents))
 }
 
 func canonicalSkill(t *testing.T) string {

@@ -16,6 +16,7 @@ export type ConsoleProcess = {
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 const executable = process.platform === "win32" ? "loomspan-console.exe" : "loomspan-console";
 const binary = path.resolve(currentDirectory, "../../../build", executable);
+export const consoleProductVersion = fs.readFileSync(path.resolve(currentDirectory, "../../../VERSION"), "utf8").trim();
 
 async function waitForPairing(child: ChildProcessWithoutNullStreams): Promise<string> {
   return new Promise((resolve, reject) => {

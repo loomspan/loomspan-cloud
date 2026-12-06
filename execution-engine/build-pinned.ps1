@@ -38,7 +38,7 @@ try {
     try {
         Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'materialize', '--source', $source)
         $platformVersion = Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'version')
-        if ($platformVersion -cne $version) { throw 'Console and the pinned Framework POM disagree on the release version.' }
+        if ($platformVersion -cne $version) { throw 'The verified Framework compatibility version differs from the pinned starter POM.' }
     } finally { Pop-Location }
 
     Invoke-Checked pwsh @('-NoProfile', '-File', (Join-Path $framework 'ai/scripts/install-jslt.ps1'),

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpadapter/mcptest"
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 )
 
 const fixtureCloudOrigin = "https://cloud.example.test"
@@ -127,6 +128,9 @@ func TestCloudMCPAuthentication(t *testing.T) {
 	httpServer := httptest.NewServer(backend.servingHandler())
 	t.Cleanup(httpServer.Close)
 	session := cloudMCPSession(t, httpServer.URL, good)
+	if info := session.ServerInfo(); info.Name != "loomspan-cloud" || info.Version != release.ProductVersion() {
+		t.Fatalf("server metadata = %+v", info)
+	}
 	tools, err := session.Tools(t.Context())
 	if err != nil {
 		t.Fatal("Full Cloud MCP discovery tools unavailable")

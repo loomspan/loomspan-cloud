@@ -122,7 +122,7 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 		networkPolicy.CABundlePEM = ownedProfile.Resolved.Target.CABundlePEM
 	}
 	targetContext, err := target.New(func(address applicationclient.Address) (target.ProbeClient, error) {
-		return applicationclient.New(address, networkPolicy, release.ProductVersion())
+		return applicationclient.New(address, networkPolicy, release.FrameworkCompatibilityVersion())
 	}, nil, nil)
 	if err != nil {
 		return err

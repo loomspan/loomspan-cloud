@@ -50,7 +50,7 @@ type manifest struct {
 
 // ValidateRuntimeDebugging validates the one reviewed Agent Skill package.
 // It intentionally does not provide a generic plugin or client extension API.
-func ValidateRuntimeDebugging(directory string) error {
+func ValidateRuntimeDebugging(directory, expectedVersion string) error {
 	abs, err := filepath.Abs(directory)
 	if err != nil {
 		return fmt.Errorf("resolve skill directory: %w", err)
@@ -69,7 +69,7 @@ func ValidateRuntimeDebugging(directory string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateManifest(frontmatter); err != nil {
+	if err := validateManifest(frontmatter, expectedVersion); err != nil {
 		return err
 	}
 	if len(body) == 0 || len(body) > maxInstructionBytes || estimatedTokens(body) > maxRecommendedTokens {
@@ -184,7 +184,7 @@ func splitFrontmatter(content []byte) ([]byte, []byte, error) {
 	return normalized[4:end], bytes.TrimSpace(normalized[end+5:]), nil
 }
 
-func validateManifest(raw []byte) error {
+func validateManifest(raw []byte, expectedVersion string) error {
 	var fields map[string]any
 	if err := yaml.Unmarshal(raw, &fields); err != nil {
 		return fmt.Errorf("parse SKILL.md frontmatter: %w", err)
@@ -210,6 +210,9 @@ func validateManifest(raw []byte) error {
 	}
 	if len(value.Metadata) != 2 || value.Metadata["loomspan-component"] != "console" || strings.TrimSpace(value.Metadata["loomspan-version"]) == "" || strings.Contains(value.Metadata["loomspan-version"], "${") {
 		return fmt.Errorf("skill metadata must declare console component and one resolved loomspan-version")
+	}
+	if version := value.Metadata["loomspan-version"]; version != expectedVersion {
+		return fmt.Errorf("skill loomspan-version %q does not match Cloud version %q", version, expectedVersion)
 	}
 	return nil
 }

@@ -1,12 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, test } from "./fixtures/consoleProcess";
+import { consoleProductVersion, expect, test } from "./fixtures/consoleProcess";
 import { expectNoSeriousAccessibilityViolations } from "./accessibility";
-
-const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
-const pom = fs.readFileSync(path.resolve(currentDirectory, "../../..", ".framework-inputs", "pom.xml"), "utf8");
-const expectedVersion = pom.match(/<project[\s\S]*?<version>([^<]+)<\/version>/)?.[1];
 
 test("embedded shell serves root, deep link, runtime version, and assets", async ({ page, request, consoleProcess }) => {
   const forbidden: string[] = [];
@@ -18,7 +11,7 @@ test("embedded shell serves root, deep link, runtime version, and assets", async
   await expect(page.getByRole("heading", { name: "loomspan Console" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Instance Overview", exact: true })).toBeVisible();
   await expectNoSeriousAccessibilityViolations(page);
-  await expect(page.getByTestId("console-version")).toHaveText(expectedVersion ?? "");
+  await expect(page.getByTestId("console-version")).toHaveText(consoleProductVersion);
   expect(entryResponse?.headers()["cache-control"]).toBe("no-store");
 
   const scriptSource = await page.locator('script[type="module"]').getAttribute("src");

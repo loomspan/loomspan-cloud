@@ -14,6 +14,18 @@ func main() {
 }
 
 func run(arguments []string) error {
+	if len(arguments) > 0 && arguments[0] == "cloud-version" {
+		paths, err := resolveProjectPaths()
+		if err != nil {
+			return err
+		}
+		version, err := cloudVersionQuery(paths.cloudVersion, arguments[1:])
+		if err != nil {
+			return err
+		}
+		fmt.Println(version)
+		return nil
+	}
 	if len(arguments) > 0 && arguments[0] == "framework-inputs" {
 		return runFrameworkInputs(arguments[1:])
 	}
@@ -31,11 +43,11 @@ func run(arguments []string) error {
 		return runMCPConformance(paths)
 	}
 	if len(arguments) == 0 || (arguments[0] != string(modeVerify) && arguments[0] != string(modeBuild) && arguments[0] != string(modePackage) && arguments[0] != string(modeSmoke) && arguments[0] != string(modeBuildCloud)) {
-		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|framework-inputs|mcp-conformance|agent-eval> [options]")
+		return fmt.Errorf("usage: go run ./internal/buildtool <verify|build|build-cloud|package|smoke|cloud-version|framework-inputs|mcp-conformance|agent-eval> [options]")
 	}
 	mode := buildMode(arguments[0])
 	flags := flag.NewFlagSet("buildtool", flag.ContinueOnError)
-	expected := flags.String("expected-version", "", "require the root POM version to equal this value")
+	expected := flags.String("expected-version", "", "require Cloud VERSION to equal this value")
 	archive := flags.String("archive", "", "release archive to verify in smoke mode")
 	if err := flags.Parse(arguments[1:]); err != nil {
 		return err
@@ -50,24 +62,28 @@ func run(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	version, err := verifiedFrameworkVersion(paths)
+	version, err := readCloudVersion(paths.cloudVersion)
 	if err != nil {
 		return err
 	}
 	if *expected != "" && *expected != version {
-		return fmt.Errorf("expected version %q does not match root POM version %q", *expected, version)
+		return fmt.Errorf("expected version %q does not match Cloud VERSION %q", *expected, version)
 	}
 	if (mode == modePackage || mode == modeSmoke) && *expected == "" {
 		return fmt.Errorf("%s requires --expected-version", mode)
+	}
+	frameworkVersion, err := verifiedFrameworkVersion(paths)
+	if err != nil {
+		return err
 	}
 	if mode == modeSmoke {
 		if *archive == "" {
 			return fmt.Errorf("smoke requires --archive")
 		}
-		return smokeReleaseArchive(*archive, version)
+		return smokeReleaseArchive(*archive, version, frameworkVersion)
 	}
-	fmt.Printf("loomspan Console %s: %s\n", mode, version)
-	context := pipelineContext{paths: paths, productVersion: version}
+	fmt.Printf("loomspan Console %s: %s (Framework compatibility %s)\n", mode, version, frameworkVersion)
+	context := pipelineContext{paths: paths, productVersion: version, frameworkCompatibilityVersion: frameworkVersion}
 	if err := runPipeline(mode, context, pipelineDependencies{run: realRunner{}.run}); err != nil {
 		return err
 	}
@@ -82,4 +98,32 @@ func run(arguments []string) error {
 		}
 	}
 	return nil
+}
+
+func cloudVersionQuery(filename string, arguments []string) (string, error) {
+	flags := flag.NewFlagSet("cloud-version", flag.ContinueOnError)
+	var tag *string
+	flags.Func("expected-tag", "require the exact Cloud release tag", func(value string) error {
+		if tag != nil {
+			return fmt.Errorf("--expected-tag may be supplied only once")
+		}
+		tag = &value
+		return nil
+	})
+	if err := flags.Parse(arguments); err != nil {
+		return "", err
+	}
+	if flags.NArg() != 0 {
+		return "", fmt.Errorf("unexpected cloud-version arguments: %v", flags.Args())
+	}
+	version, err := readCloudVersion(filename)
+	if err != nil {
+		return "", err
+	}
+	if tag != nil {
+		if err := requireCloudTag(version, *tag); err != nil {
+			return "", err
+		}
+	}
+	return version, nil
 }

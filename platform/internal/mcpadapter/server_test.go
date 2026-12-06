@@ -20,6 +20,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/live"
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpcredential"
 	"github.com/loomspan/loomspan-cloud/platform/internal/profile"
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -176,8 +177,8 @@ func TestStatelessStreamableHTTPInitializesListsAndCallsRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	if got := session.InitializeResult().ServerInfo.Name; got != "loomspan-console" {
-		t.Fatalf("server name = %q", got)
+	if got := session.InitializeResult().ServerInfo; got.Name != "loomspan-console" || got.Version != release.ProductVersion() {
+		t.Fatalf("server metadata = %+v", got)
 	}
 	tools, err := session.ListTools(context.Background(), nil)
 	if err != nil {

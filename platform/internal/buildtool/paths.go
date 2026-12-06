@@ -10,6 +10,7 @@ type projectPaths struct {
 	repository      string
 	frameworkInputs string
 	frameworkLock   string
+	cloudVersion    string
 	module          string
 	web             string
 	generated       string
@@ -33,6 +34,7 @@ func resolveProjectPaths() (projectPaths, error) {
 		repository:      filepath.Dir(module),
 		frameworkInputs: filepath.Join(filepath.Dir(module), ".framework-inputs"),
 		frameworkLock:   filepath.Join(module, "framework-inputs.lock"),
+		cloudVersion:    filepath.Join(module, "VERSION"),
 		module:          module,
 		web:             filepath.Join(module, "web"),
 		generated:       filepath.Join(module, "internal", "webassets", "generated"),

@@ -232,7 +232,7 @@ func TestApplicationDeletionManualSaveAndRestart(t *testing.T) {
 
 func savedUploadFixtureBytes(t *testing.T) []byte {
 	t.Helper()
-	return savedUploadFixtureBytesForVersion(t, release.ProductVersion())
+	return savedUploadFixtureBytesForVersion(t, release.FrameworkCompatibilityVersion())
 }
 
 func savedUploadFixtureBytesForVersion(t *testing.T, version string) []byte {
@@ -396,7 +396,7 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 		defer fixture.backend.runtime.Store(originalState)
 		call(t, "GET", fixture.namespace, "", fixture.owner, nil).want(t, 200, traceID)
 		call(t, "POST", fixture.namespace, item+"/analysis/records", fixture.owner, []byte(`{}`)).want(t, 503, "LOCAL_STORAGE_UNAVAILABLE")
-		call(t, "GET", fixture.namespace, item, fixture.owner, nil).want(t, 409, "INCOMPATIBLE_ARTIFACT", "future-reader", release.ProductVersion())
+		call(t, "GET", fixture.namespace, item, fixture.owner, nil).want(t, 409, "INCOMPATIBLE_ARTIFACT", "future-reader", release.FrameworkCompatibilityVersion())
 		if got := call(t, "GET", fixture.namespace, item+"/raw", fixture.owner, nil); !bytes.Equal(got.body, replacement) {
 			t.Fatal("incompatible original raw download differs")
 		}

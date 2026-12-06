@@ -9,13 +9,17 @@ On Linux, materialize the [locked Framework inputs](../../README.md) and build w
 ```powershell
 go run ./internal/buildtool framework-inputs materialize --source ../../loomspan-framework
 go run ./internal/buildtool build-cloud
-go run ./internal/buildtool framework-inputs version
+go run ./internal/buildtool cloud-version
 ./build/loomspan-cloud --version
 docker build --file deploy/k3s/Dockerfile --tag $cloudImage .
 docker run --rm --network none $cloudImage --version
 ```
 
-Make that image available to every eligible node. The examples assume an operator-controlled image reference in `$cloudImage`.
+The Cloud version query and both executable checks report the checked-in Cloud
+product version. `go run ./internal/buildtool framework-inputs version` reports
+the independently pinned Framework starter and compatibility version. Make the
+backend image available to every eligible node. The examples assume an
+operator-controlled image reference in `$cloudImage`.
 
 Build the Java engine from the same Framework lock with Java 21 and Maven. From `execution-engine/`:
 

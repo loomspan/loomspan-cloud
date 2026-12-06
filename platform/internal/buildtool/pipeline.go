@@ -31,8 +31,9 @@ const (
 )
 
 type pipelineContext struct {
-	paths          projectPaths
-	productVersion string
+	paths                         projectPaths
+	productVersion                string
+	frameworkCompatibilityVersion string
 }
 
 type pipelineDependencies struct {

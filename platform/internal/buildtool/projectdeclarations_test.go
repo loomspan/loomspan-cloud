@@ -135,7 +135,7 @@ func TestReleaseDocumentationReferencesCanonicalSkillContract(t *testing.T) {
 		"release README": readTestFile(t, filepath.Join(paths.release, "README.md")),
 	}
 	for name, contents := range documents {
-		for _, required := range []string{"skills/loomspan-console/", "copy", "link", "component version", "MCP"} {
+		for _, required := range []string{"skills/loomspan-console/", "copy", "link", "Cloud product version", "MCP"} {
 			if !strings.Contains(contents, required) {
 				t.Errorf("%s does not contain %q", name, required)
 			}
@@ -199,6 +199,19 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 			t.Errorf("release workflow does not contain %q", required)
 		}
 	}
+	for _, required := range []string{`cloud-version --expected-tag "$GITHUB_REF_NAME"`,
+		`[[ "$GITHUB_REF_TYPE" == tag ]]`, `cloud_version=$(go run ./internal/buildtool cloud-version)`,
+		`framework_version=$(go run ./internal/buildtool framework-inputs version)`,
+		"cloud_version: ${{ steps.version.outputs.cloud_version }}",
+		"framework_version: ${{ steps.version.outputs.framework_version }}",
+		`package --expected-version "$VERSION"`, `smoke --expected-version "$VERSION"`} {
+		if !strings.Contains(releaseWorkflow, required) {
+			t.Errorf("release workflow does not contain %q", required)
+		}
+	}
+	if strings.Count(releaseWorkflow, "VERSION: ${{ needs.validate.outputs.cloud_version }}") != 4 {
+		t.Error("native archive and aggregate steps must consume only the Cloud version output")
+	}
 	for _, forbidden := range []string{"tags:", "push:", "gh release", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_KEY_ID", "dist/*.zip", "dist/*.tar.gz", "dist/*.dmg"} {
 		if strings.Contains(releaseWorkflow, forbidden) {
 			t.Errorf("migration package workflow contains %q", forbidden)
@@ -208,6 +221,30 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 	for _, required := range []string{"framework-inputs commit", "--depth=1 --no-tags", "loomspan-framework.git", "framework-inputs materialize --source", "unset FRAMEWORK_READ_TOKEN"} {
 		if !strings.Contains(script, required) {
 			t.Errorf("Framework acquisition script lacks %q", required)
+		}
+	}
+}
+
+func TestIndependentVersionDocumentationAndK3sBuild(t *testing.T) {
+	paths, err := resolveProjectPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	moduleDocs := readTestFile(t, filepath.Join(paths.module, "README.md"))
+	const handoff = "ai/thoughts/tickets/PR-2.1.1-console-home.md"
+	if !strings.Contains(moduleDocs, "../"+handoff+"#handoff-and-deferred-work") ||
+		strings.Contains(moduleDocs, "ai/thoughts/implementation/PR-2.1.1-console-home.md") {
+		t.Fatal("platform README must link the tracked Console migration handoff")
+	}
+	if !strings.Contains(readTestFile(t, filepath.Join(paths.repository, handoff)), "## Handoff and deferred work") {
+		t.Fatal("the Console migration handoff section is missing")
+	}
+	script := readTestFile(t, filepath.Join(paths.module, "deploy", "k3s", "phase1-acceptance", "verify.py"))
+	for _, required := range []string{`"framework-inputs", "version"`, `"cloud-version"`,
+		`productVersion={cloud_version}`, `frameworkCompatibilityVersion={framework_version}`,
+		`starter-{framework_version}.jar`, `"frameworkVersion": framework_version`, `linux_version == cloud_version`} {
+		if !strings.Contains(script, required) {
+			t.Errorf("K3s fixture build lacks %q", required)
 		}
 	}
 }

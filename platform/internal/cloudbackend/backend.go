@@ -24,7 +24,7 @@ type Backend struct {
 }
 
 func New() *Backend {
-	proxy := &consoleProxy{expectedVersion: release.ProductVersion()}
+	proxy := &consoleProxy{expectedVersion: release.FrameworkCompatibilityVersion()}
 	placement := &placementController{proxy: proxy}
 	router := &invocationRouter{proxy: proxy}
 	backend := &Backend{

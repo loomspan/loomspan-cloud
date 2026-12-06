@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestFrameworkInputsMaterializePinnedCommit(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, []byte("pinned\r\ncontent\n")) {
 		t.Fatalf("did not preserve raw bytes from unpublished pin: %q, %v", raw, err)
 	}
-	version, err := readProductVersion(filepath.Join(destination, "pom.xml"))
+	version, err := readFrameworkPOMVersion(filepath.Join(destination, "pom.xml"))
 	if err != nil || version != "1.2.3" {
 		t.Fatalf("version = %q, %v", version, err)
 	}
@@ -46,6 +47,12 @@ func TestFrameworkInputsMaterializePinnedCommit(t *testing.T) {
 
 func TestFrameworkInputsRejectMixedSet(t *testing.T) {
 	source, lock := frameworkFixtureRepository(t)
+	root := t.TempDir()
+	lockBytes, err := json.Marshal(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockFile := writePackageInput(t, root, "framework-inputs.lock", string(lockBytes))
 	for _, test := range []struct {
 		name   string
 		change func(t *testing.T, root string)
@@ -71,6 +78,9 @@ func TestFrameworkInputsRejectMixedSet(t *testing.T) {
 		{"changed newline bytes", func(t *testing.T, root string) {
 			writeFrameworkTestFile(t, root, "loomspan-console-fixtures/traces/run.ndjson", "pinned\ncontent\n")
 		}},
+		{"modified variable corpus", func(t *testing.T, root string) {
+			writeFrameworkTestFile(t, root, "loomspan-variable-fixtures/marker.json", "{\"changed\":true}\n")
+		}},
 		{"POM from another revision", func(t *testing.T, root string) {
 			writeFrameworkTestFile(t, root, "pom.xml", "<project><version>9.9.9</version></project>\n")
 		}},
@@ -90,9 +100,13 @@ func TestFrameworkInputsRejectMixedSet(t *testing.T) {
 			if err := materializeFrameworkInputs(root, source, lock); err != nil {
 				t.Fatal(err)
 			}
+			paths := projectPaths{frameworkInputs: root, frameworkLock: lockFile}
+			if version, err := verifiedFrameworkVersion(paths); err != nil || version != "1.2.3" {
+				t.Fatalf("original Framework version = %q, %v", version, err)
+			}
 			test.change(t, root)
-			if err := verifyFrameworkInputs(root, lock); err == nil {
-				t.Fatal("verified a changed Framework input set")
+			if _, err := verifiedFrameworkVersion(paths); err == nil {
+				t.Fatal("resolved a Framework version from changed inputs")
 			}
 		})
 	}

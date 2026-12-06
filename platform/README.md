@@ -37,16 +37,17 @@ three paths from the exact Git object recorded in `framework-inputs.lock`.
 The workspace root `.framework-inputs/` contains `pom.xml`,
 `loomspan-console-fixtures/`, and `loomspan-variable-fixtures/`. Verification
 checks exact membership and SHA-256 bytes. Framework owns the POM and both
-corpora. The standalone executable embeds the verified version and UI and
-can run from a directory without the source inputs.
+corpora. The standalone executable embeds the verified Framework compatibility
+version and the UI and can run from a directory without the source inputs.
 
 Review all three inputs together when refreshing the pin. From this directory,
 generate a candidate lock with
 `go run ./internal/buildtool framework-inputs lock --source ../../loomspan-framework --commit FULL_COMMIT`.
 Save its UTF-8 output as `framework-inputs.lock` after reviewing the commit
 and digest changes. Materialize and verify against the candidate lock, then
-run the canonical build. Coordinate Console skill metadata and corpus-based
-evaluations if the version or the fixtures they reference changes.
+run the canonical build. If the producer fixture bytes changed, refresh the
+affected Cloud-owned evaluation input hashes and verify the current evaluations
+against the materialized corpus. The historical replay retains its recorded inputs.
 
 Hosted workflows fetch the same commit into a temporary Git object store.
 For a private Framework repository, configure `FRAMEWORK_READ_TOKEN` with
@@ -61,24 +62,33 @@ From `platform/`:
 go run ./internal/buildtool verify
 go run ./internal/buildtool build
 go run ./internal/buildtool build-cloud
+go run ./internal/buildtool cloud-version
 go run ./internal/buildtool package --expected-version VERSION
 
 # Development hot reload
 ./build/loomspan-console --target-address http://127.0.0.1:8081
 ```
 
-`verify` and `build` check exact toolchain patches, read the direct version from
-`.framework-inputs/pom.xml`, install the locked frontend graph, type-check and test the
+`verify` and `build` check exact toolchain patches, verify the complete locked
+Framework inputs, install the locked frontend graph, type-check and test the
 browser, clean and rebuild assets, generate and verify their integrity
 manifest, and run all Go tests. `build` then writes the current-platform
-executable beneath `build/` with the same complete version injected.
+executable beneath `build/` with two independent version values.
 `build-cloud` runs the same verification and links the Full Cloud executable.
 Both executables embed the verified browser bundle and serve a profile endpoint
 that selects their matching browser routes and credential flow.
 
-The product version cannot be overridden. A release caller may add
-`--expected-version VERSION` to assert that its expected tag/version equals
-the root POM value.
+[`VERSION`](VERSION) supplies Cloud product identity for both Go profiles,
+their browser assets and MCP metadata, and the native packages. Change the
+canonical Console skill's `loomspan-version` with every Cloud version bump.
+Use the exact Cloud commit to identify a snapshot. For a release, run
+`go run ./internal/buildtool cloud-version --expected-tag vVERSION` to assert
+the tag against the checked-in value. `--expected-version VERSION` asserts
+that value for build, package and smoke. It does not set a version.
+
+The verified root POM independently supplies the Framework starter version
+and the exact `consoleCompatibilityVersion` required for targets and traces.
+A Cloud-only bump can keep the same Framework commit and compatibility value.
 
 `package` performs the same clean native build, accepts only the current
 supported release target, and writes one archive plus its `.sha256` sidecar
@@ -91,6 +101,9 @@ reproducible. Validate an extracted archive on its native host with:
 go run ./internal/buildtool smoke --expected-version VERSION --archive dist/ARCHIVE
 ```
 
+Smoke checks the extracted Console's Cloud version and asserts its exact
+Framework compatibility against the verified lock.
+
 The release names are
 `loomspan-console-VERSION-windows-x86_64.zip`,
 `loomspan-console-VERSION-linux-x86_64.tar.gz`, and
@@ -98,7 +111,7 @@ The release names are
 `loomspan-console-VERSION-macos-arm64.dmg`. Each archive has one top-level
 directory containing the executable—or `Loomspan Console.app` on macOS—plus
 `LICENSE`, the runtime `README.md`, and the exact six-file portable Agent Skill at `skills/loomspan-console/`
-(`SKILL.md` plus five files in `references/`). The canonical skill declares its exact component version, including snapshots;
+(`SKILL.md` plus five files in `references/`). The canonical skill declares its exact Cloud product version, including snapshots;
 its contents are packaged and tested
 atomically with the Console and are not target negotiation.
 Check `SHA256SUMS` with `sha256sum -c SHA256SUMS` on POSIX systems; in
@@ -112,7 +125,7 @@ binaries stay on the native runners. Framework owns the Java producer tests.
 
 The macOS package is an ARM64 application bundle with an ICNS icon generated
 from `release/icon.png`. The migration workflow uses the build tool's ad-hoc
-signing path. The [migration handoff](../ai/thoughts/implementation/PR-2.1.1-console-home.md)
+signing path. The [migration handoff](../ai/thoughts/tickets/PR-2.1.1-console-home.md#handoff-and-deferred-work)
 records the legacy Apple credential and publication paths for cutover.
 
 From `platform/`, use the locked Playwright CLI to install Chromium

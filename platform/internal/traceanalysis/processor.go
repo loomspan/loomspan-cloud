@@ -37,7 +37,7 @@ type Processor struct {
 
 // New creates the trace-analysis processor.
 func New() *Processor {
-	return newProcessorForVersion(release.ProductVersion())
+	return newProcessorForVersion(release.FrameworkCompatibilityVersion())
 }
 
 func newProcessorForVersion(version string) *Processor {

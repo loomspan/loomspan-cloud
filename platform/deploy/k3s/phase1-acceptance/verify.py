@@ -141,17 +141,17 @@ class Fixture:
         assert {"MilestoneInvocationEvidence.class", "MilestoneExecutorConfiguration.class"}.issubset(names)
         if getattr(self.args, "publication_recovery", False) or getattr(self.args, "phase_two_lifecycle", False):
             assert "MilestonePublicationEvidence.class" in names, "rebuild the pinned recovery test classes"
-        version = run("go", "run", "./internal/buildtool", "framework-inputs", "version").strip()
-        run("go", "run", "./internal/buildtool", "framework-inputs", "verify")
-        assert re.fullmatch(r"[\w.\-]+", version), f"unexpected pinned version {version!r}"
+        framework_version = run("go", "run", "./internal/buildtool", "framework-inputs", "version").strip()
+        cloud_version = run("go", "run", "./internal/buildtool", "cloud-version").strip()
+        assert re.fullmatch(r"[\w.\-]+", framework_version), f"unexpected pinned version {framework_version!r}"
         framework_commit = json.loads((MODULE / "framework-inputs.lock").read_text(encoding="utf-8"))["commit"]
         jar = self.args.engine_jar.read_bytes()
         with ZipFile(io.BytesIO(jar)) as archive:
-            starter = archive.read(f"BOOT-INF/lib/loomspan-spring-boot-starter-{version}.jar")
+            starter = archive.read(f"BOOT-INF/lib/loomspan-spring-boot-starter-{framework_version}.jar")
             jslt_file = next(name for name in archive.namelist() if name.startswith("BOOT-INF/lib/jslt-"))
             jslt = archive.read(jslt_file)
         provenance = json.loads((self.args.engine_jar.parent / "pinned-framework.json").read_text(encoding="utf-8-sig"))
-        assert provenance == {"frameworkCommit": framework_commit, "frameworkVersion": version,
+        assert provenance == {"frameworkCommit": framework_commit, "frameworkVersion": framework_version,
                               "starterSha256": digest(starter), "wrapperSha256": digest(jar)}, "wrapper pin provenance differs"
         engine_context = self.dir / "engine-image"
         cloud_context = self.dir / "cloud-image"
@@ -166,14 +166,16 @@ class Fixture:
         for path in classes:
             shutil.copyfile(path, destination / path.name)
         env = os.environ | {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
-        linker = "-X github.com/loomspan/loomspan-cloud/platform/internal/release.productVersion=" + version
+        release = "github.com/loomspan/loomspan-cloud/platform/internal/release."
+        linker = f"-X={release}productVersion={cloud_version} -X={release}frameworkCompatibilityVersion={framework_version}"
         run("go", "build", "-trimpath", "-ldflags", linker, "-o", cloud_context / "loomspan-cloud", "./cmd/loomspan-cloud", env=env)
         run("go", "build", "-trimpath", "-o", cloud_context / "loomspan-testissuer", "./deploy/k3s/testissuer", env=env)
-        emit("inputs", scope=self.scope, frameworkCommit=framework_commit, version=version, images=IMAGES,
+        emit("inputs", scope=self.scope, frameworkCommit=framework_commit, frameworkVersion=framework_version,
+             cloudVersion=cloud_version, images=IMAGES,
              wrapperSha256=digest(jar), starterSha256=digest(starter), jsltSha256=digest(jslt),
              fixtureClasses={path.name: digest(path.read_bytes()) for path in classes},
              cloudSha256=digest((cloud_context / "loomspan-cloud").read_bytes()))
-        return version, engine_context, cloud_context
+        return cloud_version, engine_context, cloud_context
 
     def build_images(self, engine_context, cloud_context):
         self.stage = "fixture image assembly"
@@ -264,7 +266,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
                     "-CAkey", path / "fixture-ca.key", "-CAcreateserial", "-out", path / f"{leaf}.pem",
                     "-days", "1", "-extfile", extension)
 
-    def deploy(self, version):
+    def deploy(self, cloud_version):
         self.stage = "fixture TLS, ingress and workloads"
         self.make_certs()
         for manifest in (MANIFESTS / "namespaces.yaml", MANIFESTS / "identity.yaml", self.args.crds, self.args.rbac):
@@ -288,7 +290,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         self.kube("-n", "default", "rollout", "status", "deploy/phase1-traefik", "--timeout=120s")
         linux_version = self.kube("-n", MANAGEMENT, "exec", "deploy/loomspan-cloud", "--",
                                   "/usr/local/bin/loomspan-cloud", "--version").strip()
-        assert linux_version == version, linux_version
+        assert linux_version == cloud_version, linux_version
         backend = self.pod(MANAGEMENT, "loomspan-cloud")
         engine = self.pod(ENGINE, "execution-engine")
         emit("workloads", cloudVersion=linux_version, backendPod=backend["metadata"]["name"],
@@ -1562,10 +1564,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="phase1-acceptance-", dir=build) as directory:
         fixture = Fixture(args, Path(directory))
         try:
-            version, engine_context, cloud_context = fixture.preflight()
+            cloud_version, engine_context, cloud_context = fixture.preflight()
             fixture.build_images(engine_context, cloud_context)
             fixture.start_node()
-            fixture.deploy(version)
+            fixture.deploy(cloud_version)
             if args.mission_timeout_rollout:
                 mission_timeout_rollout(fixture)
             elif args.publication_recovery:

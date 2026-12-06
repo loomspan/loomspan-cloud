@@ -7,12 +7,14 @@ import (
 	"errors"
 	"io"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
+	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 )
 
 // fakeSink is a test ComponentSink that records created components in memory.
@@ -72,7 +74,7 @@ func TestProcessorValidTraceWritesBundle(t *testing.T) {
 	result, domain := processor.Process(artifact.ProcessRequest{
 		Context:  context.Background(),
 		Metadata: artifact.TraceMetadata{TraceID: "trace-t", SessionID: "session-t", Outcome: "SUCCEEDED"},
-		Raw:      strings.NewReader(minimalValidTrace),
+		Raw:      strings.NewReader(strings.Replace(minimalValidTrace, `"development"`, strconv.Quote(release.FrameworkCompatibilityVersion()), 1)),
 		Sink:     sink,
 	})
 	if domain != nil {

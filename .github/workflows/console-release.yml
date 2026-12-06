@@ -15,7 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      cloud_version: ${{ steps.version.outputs.cloud_version }}
+      framework_version: ${{ steps.version.outputs.framework_version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -44,8 +45,14 @@ jobs:
         working-directory: platform
         run: |
           set -euo pipefail
-          VERSION=$(go run ./internal/buildtool framework-inputs version)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            cloud_version=$(go run ./internal/buildtool cloud-version --expected-tag "$GITHUB_REF_NAME")
+          else
+            cloud_version=$(go run ./internal/buildtool cloud-version)
+          fi
+          framework_version=$(go run ./internal/buildtool framework-inputs version)
+          echo "cloud_version=$cloud_version" >> "$GITHUB_OUTPUT"
+          echo "framework_version=$framework_version" >> "$GITHUB_OUTPUT"
 
   package:
     needs: validate
@@ -86,13 +93,13 @@ jobs:
         working-directory: platform
         shell: bash
         env:
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.cloud_version }}
         run: go run ./internal/buildtool package --expected-version "$VERSION"
       - name: Extract and smoke native package
         working-directory: platform
         shell: bash
         env:
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.cloud_version }}
           TARGET: ${{ matrix.target }}
           SUFFIX: ${{ matrix.target == 'windows-x86_64' && '.zip' || '.tar.gz' }}
         run: go run ./internal/buildtool smoke --expected-version "$VERSION" --archive "dist/loomspan-console-$VERSION-$TARGET$SUFFIX"
@@ -111,7 +118,7 @@ jobs:
         working-directory: platform
         shell: bash
         env:
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.cloud_version }}
         run: hdiutil verify "dist/loomspan-console-$VERSION-macos-arm64.dmg"
       - name: Upload checksum evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -133,7 +140,7 @@ jobs:
       - name: Verify exact checksum names and produce SHA256SUMS
         shell: bash
         env:
-          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION: ${{ needs.validate.outputs.cloud_version }}
         run: |
           set -euo pipefail
           mkdir release-output

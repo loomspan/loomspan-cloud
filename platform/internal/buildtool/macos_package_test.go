@@ -11,19 +11,26 @@ import (
 )
 
 func TestMacOSInfoPlistDeclaresNativeApplication(t *testing.T) {
-	contents := macOSInfoPlist("1.2.3-rc.1")
-	if err := validateMacOSInfoPlist(contents, "1.2.3-rc.1"); err != nil {
+	const version = "1.2.3-rc.1+build.2"
+	contents := macOSInfoPlist(version)
+	if err := validateMacOSInfoPlist(contents, version); err != nil {
 		t.Fatal(err)
 	}
 	for _, required := range []string{
 		"<key>CFBundleShortVersionString</key>\n  <string>1.2.3</string>",
 		"<key>CFBundleVersion</key>\n  <string>1.2.3</string>",
-		"<key>LoomspanProductVersion</key>\n  <string>1.2.3-rc.1</string>",
+		"<key>LoomspanProductVersion</key>\n  <string>" + version + "</string>",
 		"<key>CFBundlePackageType</key>\n  <string>APPL</string>",
 	} {
 		if !strings.Contains(string(contents), required) {
 			t.Errorf("Info.plist does not contain %q", required)
 		}
+	}
+	if err := validateMacOSInfoPlist(macOSInfoPlist("1.2.3+build.2"), "1.2.3+build.2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateMacOSInfoPlist(macOSInfoPlist(version+".different"), version); err == nil {
+		t.Fatal("accepted a prefix-only product version")
 	}
 }
 
@@ -102,7 +109,11 @@ func TestMacOSNativeApplicationAndDiskImage(t *testing.T) {
 	if err := copyRegularFile(testExecutable, filepath.Join(paths.build, "loomspan-console"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	context := pipelineContext{paths: paths, productVersion: "1.2.3"}
+	version, err := readCloudVersion(paths.cloudVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	context := pipelineContext{paths: paths, productVersion: version}
 	application, err := assembleMacOSApplication(context, macOSSigningConfiguration{})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +127,7 @@ func TestMacOSNativeApplicationAndDiskImage(t *testing.T) {
 	}
 	target, _ := supportedReleaseTarget("darwin", "arm64")
 	request := packageRequest{
-		version: "1.2.3", target: target, executable: filepath.Join(paths.build, "loomspan-console"), macOSApp: application,
+		version: version, target: target, executable: filepath.Join(paths.build, "loomspan-console"), macOSApp: application,
 		license: filepath.Join(paths.repository, "LICENSE"), readme: filepath.Join(paths.release, "README.md"),
 		skill: filepath.Join(paths.agentSkills, agentskills.RuntimeDebuggingSkillName), outputDirectory: paths.dist,
 	}

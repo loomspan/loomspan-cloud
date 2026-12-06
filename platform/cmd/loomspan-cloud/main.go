@@ -79,6 +79,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Set LOOMSPAN_PUBLIC_ORIGIN to the installation's HTTPS public origin.")
 		os.Exit(2)
 	}
+	if err := release.ValidateFrameworkCompatibilityVersion(release.FrameworkCompatibilityVersion()); err != nil {
+		slog.Error("Full Cloud Framework compatibility version failed verification", "error", err)
+		os.Exit(1)
+	}
 	files, err := webassets.Embedded()
 	if err == nil {
 		_, err = webassets.Verify(files, release.ProductVersion())

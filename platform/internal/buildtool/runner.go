@@ -32,7 +32,7 @@ func (realRunner) run(current phase, context pipelineContext) error {
 	case phaseNPMCI:
 		return runCommand(context.paths.web, nil, "npm", "ci", "--allow-remote=all")
 	case phaseAgentSkill:
-		return agentskills.ValidateRuntimeDebugging(filepath.Join(context.paths.agentSkills, agentskills.RuntimeDebuggingSkillName))
+		return agentskills.ValidateRuntimeDebugging(filepath.Join(context.paths.agentSkills, agentskills.RuntimeDebuggingSkillName), context.productVersion)
 	case phaseAgentEval:
 		return runAgentEval([]string{"verify-replay", "--results", filepath.Join(context.paths.agentEvals, "results", "2026-09-05")})
 	case phaseFrontendTypecheck:
@@ -49,7 +49,7 @@ func (realRunner) run(current phase, context pipelineContext) error {
 		_, err := webassets.Verify(os.DirFS(context.paths.generated), context.productVersion)
 		return err
 	case phaseGoTests:
-		return runCommand(context.paths.module, nil, "go", "test", "./...")
+		return runCommand(context.paths.module, nil, "go", "test", "-timeout=20m", "./...")
 	case phaseGoBuild:
 		return buildExecutable(context, "loomspan-console")
 	case phaseCloudBuild:
@@ -68,8 +68,10 @@ func buildExecutable(context pipelineContext, target string) error {
 		name += ".exe"
 	}
 	output := filepath.Join(context.paths.build, name)
-	ldflag := "-X=github.com/loomspan/loomspan-cloud/platform/internal/release.productVersion=" + context.productVersion
-	return runCommand(context.paths.module, nil, "go", "build", "-trimpath", "-ldflags", ldflag, "-o", output, "./cmd/"+target)
+	const releasePackage = "github.com/loomspan/loomspan-cloud/platform/internal/release."
+	ldflags := "-X=" + releasePackage + "productVersion=" + context.productVersion +
+		" -X=" + releasePackage + "frameworkCompatibilityVersion=" + context.frameworkCompatibilityVersion
+	return runCommand(context.paths.module, nil, "go", "build", "-trimpath", "-ldflags", ldflags, "-o", output, "./cmd/"+target)
 }
 
 func executableName() string {

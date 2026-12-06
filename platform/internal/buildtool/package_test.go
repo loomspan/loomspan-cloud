@@ -45,6 +45,10 @@ func TestReleasePackagesAreDeterministicAndContainRuntimeDebuggingSkill(t *testi
 		t.Fatal(err)
 	}
 	skill := filepath.Join(paths.agentSkills, agentskills.RuntimeDebuggingSkillName)
+	version, err := readCloudVersion(paths.cloudVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, coordinates := range [][2]string{{"windows", "amd64"}, {"linux", "amd64"}, {"darwin", "arm64"}} {
 		t.Run(coordinates[0]+"-"+coordinates[1], func(t *testing.T) {
 			target, _ := supportedReleaseTarget(coordinates[0], coordinates[1])
@@ -52,10 +56,10 @@ func TestReleasePackagesAreDeterministicAndContainRuntimeDebuggingSkill(t *testi
 			executable := writePackageInput(t, root, "binary", "executable")
 			license := writePackageInput(t, root, "license", "license text")
 			readme := writePackageInput(t, root, "readme", "runtime instructions")
-			request := packageRequest{version: "1.2.3-rc.1", target: target, executable: executable,
+			request := packageRequest{version: version, target: target, executable: executable,
 				license: license, readme: readme, skill: skill, outputDirectory: filepath.Join(root, "dist")}
 			if target.goos == "darwin" {
-				request.macOSApp = writeTestMacOSApplication(t, root)
+				request.macOSApp = writeTestMacOSApplication(t, root, version)
 			}
 			first, err := writeReleasePackage(request)
 			if err != nil {
@@ -70,7 +74,7 @@ func TestReleasePackagesAreDeterministicAndContainRuntimeDebuggingSkill(t *testi
 			if !bytes.Equal(firstBytes, secondBytes) {
 				t.Fatal("identical package inputs produced different archive bytes")
 			}
-			expectedName := "loomspan-console-1.2.3-rc.1-" + target.label + target.extension
+			expectedName := "loomspan-console-" + version + "-" + target.label + target.extension
 			if filepath.Base(first.archive) != expectedName || filepath.Base(first.sidecar) != expectedName+".sha256" {
 				t.Fatalf("unexpected output names: %s, %s", first.archive, first.sidecar)
 			}
@@ -132,10 +136,29 @@ func TestReleasePackageRejectsUnsafeVersionsAndNonRegularInputs(t *testing.T) {
 	if _, err := writeReleasePackage(request); err == nil {
 		t.Fatal("unsafe version was accepted")
 	}
-	request.version = "1.2.3"
+	request.version, _ = readCloudVersion(paths.cloudVersion)
 	request.executable = root
 	if _, err := writeReleasePackage(request); err == nil || !strings.Contains(err.Error(), "regular non-symlink") {
 		t.Fatalf("directory input error = %v", err)
+	}
+}
+
+func TestReleasePackageRejectsMismatchedSkillVersion(t *testing.T) {
+	paths, err := resolveProjectPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _ := supportedReleaseTarget("linux", "amd64")
+	root := t.TempDir()
+	regular := writePackageInput(t, root, "regular", "x")
+	request := packageRequest{version: "9.8.7-beta.1", target: target, executable: regular,
+		license: regular, readme: regular, skill: filepath.Join(paths.agentSkills, agentskills.RuntimeDebuggingSkillName),
+		outputDirectory: filepath.Join(root, "dist")}
+	if _, err := writeReleasePackage(request); err == nil || !strings.Contains(err.Error(), "loomspan-version") {
+		t.Fatalf("package error = %v, want mismatched loomspan-version", err)
+	}
+	if _, err := os.Stat(request.outputDirectory); !os.IsNotExist(err) {
+		t.Fatalf("package output should not be created: %v", err)
 	}
 }
 
@@ -150,14 +173,14 @@ func writePackageInput(t *testing.T, root, name, contents string) string {
 	return filename
 }
 
-func writeTestMacOSApplication(t *testing.T, root string) string {
+func writeTestMacOSApplication(t *testing.T, root, version string) string {
 	t.Helper()
 	application := filepath.Join(root, macOSApplicationName)
 	for _, file := range []struct {
 		name, contents string
 		mode           os.FileMode
 	}{
-		{filepath.Join("Contents", "Info.plist"), string(macOSInfoPlist("1.2.3-rc.1")), 0o644},
+		{filepath.Join("Contents", "Info.plist"), string(macOSInfoPlist(version)), 0o644},
 		{filepath.Join("Contents", "MacOS", "loomspan-console"), "executable", 0o755},
 		{filepath.Join("Contents", "Resources", macOSIconFilename), "icns", 0o644},
 		{filepath.Join("Contents", "_CodeSignature", "CodeResources"), "signature", 0o644},

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +116,7 @@ func assembleMacOSApplication(context pipelineContext, signing macOSSigningConfi
 }
 
 func macOSInfoPlist(version string) []byte {
-	bundleVersion := strings.SplitN(version, "-", 2)[0]
+	bundleVersion := macOSBundleVersion(version)
 	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -148,6 +148,13 @@ func macOSInfoPlist(version string) []byte {
 </dict>
 </plist>
 `, macOSIconFilename, macOSBundleID, bundleVersion, bundleVersion, version))
+}
+
+func macOSBundleVersion(version string) string {
+	if index := strings.IndexAny(version, "-+"); index >= 0 {
+		return version[:index]
+	}
+	return version
 }
 
 func macOSApplicationPackageFiles(application string) []packageFile {
@@ -289,10 +296,41 @@ func removeBuildOutput(buildDirectory, target string) error {
 }
 
 func validateMacOSInfoPlist(contents []byte, version string) error {
-	for _, required := range [][]byte{[]byte(macOSBundleID), []byte(macOSIconFilename), []byte("loomspan-console"), []byte(version)} {
-		if !bytes.Contains(contents, required) {
-			return fmt.Errorf("macOS Info.plist does not contain %q", required)
+	var plist struct {
+		XMLName xml.Name `xml:"plist"`
+		Dict    struct {
+			Entries []struct {
+				XMLName xml.Name
+				Value   string `xml:",chardata"`
+			} `xml:",any"`
+		} `xml:"dict"`
+	}
+	if err := xml.Unmarshal(contents, &plist); err != nil {
+		return fmt.Errorf("parse macOS Info.plist: %w", err)
+	}
+	required := map[string]string{
+		"CFBundleIdentifier": macOSBundleID, "CFBundleIconFile": macOSIconFilename,
+		"CFBundleExecutable": "loomspan-console", "CFBundlePackageType": "APPL",
+		"CFBundleShortVersionString": macOSBundleVersion(version), "CFBundleVersion": macOSBundleVersion(version),
+		"LoomspanProductVersion": version,
+	}
+	seen := make(map[string]bool)
+	entries := plist.Dict.Entries
+	for index := 0; index+1 < len(entries); index += 2 {
+		key, value := entries[index], entries[index+1]
+		if key.XMLName.Local != "key" || seen[key.Value] {
+			return fmt.Errorf("macOS Info.plist contains an invalid or duplicate key")
 		}
+		seen[key.Value] = true
+		if expected, ok := required[key.Value]; ok {
+			if value.XMLName.Local != "string" || value.Value != expected {
+				return fmt.Errorf("macOS Info.plist %s must equal %q", key.Value, expected)
+			}
+			delete(required, key.Value)
+		}
+	}
+	if len(required) != 0 || len(entries)%2 != 0 {
+		return fmt.Errorf("macOS Info.plist is missing required entries or has an unpaired key")
 	}
 	return nil
 }

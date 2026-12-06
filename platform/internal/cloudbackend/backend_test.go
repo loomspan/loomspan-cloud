@@ -3,6 +3,7 @@ package cloudbackend
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -25,7 +26,7 @@ func TestFullCloudWiresSharedProxyWithoutStandaloneRoutes(t *testing.T) {
 	if backend.api.placement != backend.placement || backend.api.router != backend.router {
 		t.Fatal("Cloud API must share the composed placement controller and router")
 	}
-	if backend.proxy.expectedVersion != release.ProductVersion() {
+	if backend.proxy.expectedVersion != release.FrameworkCompatibilityVersion() {
 		t.Fatal("Console proxy must use the linked compatibility version")
 	}
 	address, err := applicationclient.NormalizeAddress("https://127.0.0.1:1")
@@ -57,6 +58,61 @@ func TestFullCloudWiresSharedProxyWithoutStandaloneRoutes(t *testing.T) {
 		if recorder.Code != http.StatusNotFound {
 			t.Errorf("%s %s: got %d, want 404", route.method, route.path, recorder.Code)
 		}
+	}
+}
+
+func TestFullCloudProxyRequiresFrameworkCompatibility(t *testing.T) {
+	const instanceID = "11111111-1111-4111-8111-111111111111"
+	frameworkVersion := release.FrameworkCompatibilityVersion()
+	wrongVersion := release.ProductVersion()
+	if wrongVersion == frameworkVersion {
+		wrongVersion += "-different"
+	}
+	for _, tc := range []struct {
+		name, version string
+		compatible    bool
+	}{
+		{"pinned Framework", frameworkVersion, true},
+		{"Cloud product or differing version", wrongVersion, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != "/_loomspan/observability/v1/instance" || request.Header.Get(applicationclient.APIKeyHeader) != "local-probe-credential" {
+					http.Error(response, "unexpected probe", http.StatusBadRequest)
+					return
+				}
+				response.Header().Set(applicationclient.InstanceIDHeader, instanceID)
+				response.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(response).Encode(map[string]any{
+					"instanceId": instanceID, "consoleCompatibilityVersion": tc.version, "observedAt": "2026-01-01T00:00:00Z",
+					"liveMonitoringAvailable": true, "namespaces": []any{},
+				})
+			}))
+			t.Cleanup(server.Close)
+			address, err := applicationclient.NormalizeAddress(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := New().proxy.newClient(address, applicationclient.NetworkPolicy{
+				ConnectTimeout: time.Second, ResponseHeaderTimeout: time.Second, RequestTimeout: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			instance, err := client.Probe(t.Context(), consoleKey("local-probe-credential"))
+			if tc.compatible {
+				if err != nil || instance.ConsoleCompatibilityVersion != frameworkVersion {
+					t.Fatalf("pinned instance = %+v, %v", instance, err)
+				}
+				return
+			}
+			var failure *applicationclient.Failure
+			if !errors.As(err, &failure) || failure.Kind != applicationclient.FailureIncompatible ||
+				failure.Expected != frameworkVersion || failure.Observed != wrongVersion {
+				t.Fatalf("unexpected compatibility result: %v", err)
+			}
+		})
 	}
 }
 

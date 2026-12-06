@@ -22,7 +22,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/agentskills"
 )
 
-func smokeReleaseArchive(archive, version string) error {
+func smokeReleaseArchive(archive, version, frameworkCompatibilityVersion string) error {
 	target, err := supportedReleaseTarget(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
@@ -71,7 +71,7 @@ func smokeReleaseArchive(archive, version string) error {
 		return err
 	}
 	extractedSkill := filepath.Join(root, top, "skills", agentskills.RuntimeDebuggingSkillName)
-	if err := agentskills.ValidateRuntimeDebugging(extractedSkill); err != nil {
+	if err := agentskills.ValidateRuntimeDebugging(extractedSkill, version); err != nil {
 		return fmt.Errorf("validate extracted runtime debugging skill: %w", err)
 	}
 	paths, err := resolveProjectPaths()
@@ -114,14 +114,22 @@ func smokeReleaseArchive(archive, version string) error {
 		}
 	}
 	executable := filepath.Join(root, top, filepath.FromSlash(executableRelative))
-	versionOutput, err := commandOutput(filepath.Dir(executable), nil, executable, "--version")
+	versionOutput, err := commandOutput(filepath.Dir(executable), nil, executable,
+		"--version", "--expected-framework-compatibility-version", frameworkCompatibilityVersion)
 	if err != nil {
+		return fmt.Errorf("verify packaged product version and linked Framework compatibility version: %w", err)
+	}
+	if err := verifyExecutableVersion(versionOutput, version); err != nil {
 		return err
 	}
-	if !strings.Contains(versionOutput, version) {
-		return fmt.Errorf("packaged --version output %q does not contain %q", strings.TrimSpace(versionOutput), version)
-	}
 	return smokeStartup(executable, root)
+}
+
+func verifyExecutableVersion(output, expected string) error {
+	if actual := strings.TrimSpace(output); actual != expected {
+		return fmt.Errorf("packaged --version output %q does not equal %q", actual, expected)
+	}
+	return nil
 }
 
 func verifyArchiveSidecar(archive string) error {

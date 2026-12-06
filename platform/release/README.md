@@ -2,7 +2,7 @@
 
 This archive is self-contained for its named operating system and architecture. It needs no JVM, Node.js, npm, database, separate web server, or shared Loomspan application filesystem.
 
-Run `loomspan-console --version` (`.\\loomspan-console.exe --version` on Windows, or `"./Loomspan Console.app/Contents/MacOS/loomspan-console" --version` on macOS) to verify the executable. Start with `loomspan-console --no-open-browser`; open the printed loopback pairing URL in a browser and connect to a supported Loomspan Spring Boot target with its application key. The Console supports only the target/API version coordinated with this package version.
+Run `loomspan-console --version` (`.\\loomspan-console.exe --version` on Windows, or `"./Loomspan Console.app/Contents/MacOS/loomspan-console" --version` on macOS) to verify the Cloud product version. Start with `loomspan-console --no-open-browser`, open the printed loopback pairing URL, and connect to a supported Loomspan Spring Boot target with its application key. The target must advertise exactly the Framework compatibility version recorded for this build. Use the tested Framework version in the Cloud release metadata or, for a snapshot, inspect the verified Framework POM associated with its Cloud commit.
 
 Configuration defaults to the operating-system profile location and the disposable analysis workspace defaults to the operating-system application state/cache location. Use `--config FILE` and `--work-dir DIRECTORY` for isolated locations. Target keys and custom trust roots are process-local inputs: protect the key, use a verified `ca-bundle` when required, and never place credentials in URLs or workspace files.
 
@@ -14,7 +14,7 @@ Release archives are named `loomspan-console-VERSION-windows-x86_64.zip`, `looms
 
 Each archive also contains `skills/loomspan-console/`, with one
 `SKILL.md` and five focused `references/*.md` files. The canonical skill is
-marked with its exact component version, including development snapshots,
+marked with the exact Cloud product version, including development snapshots,
 and is packaged atomically with this
 Console build. To opt in, use the host's supported manager to copy or link that complete directory
 in project scope by default, or an explicitly selected supported scope.

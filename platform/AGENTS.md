@@ -28,8 +28,9 @@ over compatibility shims**. When a contract needs to change:
   behavior. The roadmap's cross-cutting invariants already forbid these absent
   an identified protected contract.
 - Java, Go, TypeScript, fixtures, and semantic tests move together. The console
-  rejects any application whose `consoleCompatibilityVersion` differs from its
-  exact release string, so the layers are always in lockstep.
+  rejects any application whose `consoleCompatibilityVersion` differs from the
+  exact version in the verified Framework pin. Cloud product releases can
+  advance independently of that pin.
 - The trace catalog is in-memory and begins empty after restart, so cataloged
   trace metadata never needs backfilling or migration.
 

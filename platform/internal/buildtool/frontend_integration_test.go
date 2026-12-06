@@ -13,11 +13,10 @@ func TestCleanFrontendBuildIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version, err := verifiedFrameworkVersion(paths)
+	context, err := frontendBuildContext(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	context := pipelineContext{paths: paths, productVersion: version}
 	runner := realRunner{}
 	buildAssets := func() []byte {
 		t.Helper()
@@ -44,11 +43,10 @@ func TestTamperedFrontendAssetFailsVerificationBeforeCompilation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	version, err := verifiedFrameworkVersion(paths)
+	context, err := frontendBuildContext(paths)
 	if err != nil {
 		t.Fatal(err)
 	}
-	context := pipelineContext{paths: paths, productVersion: version}
 	runner := realRunner{}
 	buildAssets := func() {
 		t.Helper()
@@ -82,4 +80,16 @@ func TestTamperedFrontendAssetFailsVerificationBeforeCompilation(t *testing.T) {
 	if err := runner.run(phaseVerifyManifest, context); err == nil {
 		t.Fatal("asset verification accepted tampered Vite output")
 	}
+}
+
+func frontendBuildContext(paths projectPaths) (pipelineContext, error) {
+	frameworkVersion, err := verifiedFrameworkVersion(paths)
+	if err != nil {
+		return pipelineContext{}, err
+	}
+	version, err := readCloudVersion(paths.cloudVersion)
+	if err != nil {
+		return pipelineContext{}, err
+	}
+	return pipelineContext{paths: paths, productVersion: version, frameworkCompatibilityVersion: frameworkVersion}, nil
 }

@@ -108,7 +108,7 @@ func writeReleasePackage(request packageRequest) (packageResult, error) {
 	if path.Base(top) != top || strings.ContainsAny(top, `/\\`) {
 		return packageResult{}, fmt.Errorf("unsafe archive directory %q", top)
 	}
-	if err := agentskills.ValidateRuntimeDebugging(request.skill); err != nil {
+	if err := agentskills.ValidateRuntimeDebugging(request.skill, request.version); err != nil {
 		return packageResult{}, fmt.Errorf("validate runtime debugging skill: %w", err)
 	}
 	files := []packageFile{

@@ -22,10 +22,11 @@ import (
 )
 
 type runtimeDependencies struct {
-	version   string
-	verify    func() error
-	serve     func(context.Context, console.Options) error
-	lookupEnv func(string) string
+	version              string
+	compatibilityVersion string
+	verify               func() error
+	serve                func(context.Context, console.Options) error
+	lookupEnv            func(string) string
 }
 
 func main() {
@@ -37,7 +38,8 @@ func main() {
 		os.Exit(1)
 	}
 	dependencies := runtimeDependencies{
-		version: release.ProductVersion(),
+		version:              release.ProductVersion(),
+		compatibilityVersion: release.FrameworkCompatibilityVersion(),
 		verify: func() error {
 			_, err := webassets.Verify(files, release.ProductVersion())
 			return err
@@ -72,6 +74,14 @@ func run(context context.Context, arguments []string, output io.Writer, dependen
 	flags := flag.NewFlagSet("loomspan-console", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	versionOnly := flags.Bool("version", false, "print the Loomspan product version")
+	var expectedCompatibilityVersion string
+	flags.Func("expected-framework-compatibility-version", "assert the linked Framework compatibility version with --version", func(version string) error {
+		if err := release.ValidateFrameworkCompatibilityVersion(version); err != nil {
+			return err
+		}
+		expectedCompatibilityVersion = version
+		return nil
+	})
 	configPath := flags.String("config", "", "exact Console configuration file")
 	workDirectory := flags.String("work-dir", "", "exact managed Console work directory")
 	address := flags.String("listen", "", "process-only explicit loopback listener override")
@@ -85,6 +95,9 @@ func run(context context.Context, arguments []string, output io.Writer, dependen
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
+	if expectedCompatibilityVersion != "" && !*versionOnly {
+		return fmt.Errorf("--expected-framework-compatibility-version requires --version")
+	}
 	if err := release.ValidateProductVersion(dependencies.version); err != nil {
 		return err
 	}
@@ -97,7 +110,14 @@ func run(context context.Context, arguments []string, output io.Writer, dependen
 	}
 	stage = "configuration"
 	if *versionOnly {
+		if expectedCompatibilityVersion != "" && dependencies.compatibilityVersion != expectedCompatibilityVersion {
+			stage = "incompatible"
+			return fmt.Errorf("linked Framework compatibility version %q does not match expected %q", dependencies.compatibilityVersion, expectedCompatibilityVersion)
+		}
 		_, err := fmt.Fprintln(output, dependencies.version)
+		return err
+	}
+	if err := release.ValidateFrameworkCompatibilityVersion(dependencies.compatibilityVersion); err != nil {
 		return err
 	}
 	if *address != "" {

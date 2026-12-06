@@ -2,16 +2,18 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { test as consoleTest, expect } from "./fixtures/consoleProcess";
+import { consoleProductVersion, test as consoleTest, expect } from "./fixtures/consoleProcess";
 
 type TargetState = {
   instanceId: string;
   artifactBody: string;
+  compatibilityVersion: string;
 };
 
 const test = consoleTest.extend<{
   targetApplication: {
     origin: string;
+    frameworkVersion: string;
     close(): Promise<void>;
     setState(s: Partial<TargetState>): void;
   };
@@ -26,6 +28,7 @@ const test = consoleTest.extend<{
     let state: TargetState = {
       instanceId: "11111111-1111-4111-8111-111111111111",
       artifactBody,
+      compatibilityVersion,
     };
     const server = http.createServer((request, response) => {
       const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -47,7 +50,7 @@ const test = consoleTest.extend<{
         response.end(
           JSON.stringify({
             instanceId: state.instanceId,
-            consoleCompatibilityVersion: compatibilityVersion,
+            consoleCompatibilityVersion: state.compatibilityVersion,
             observedAt: "2026-07-27T00:00:00Z",
             liveMonitoringAvailable: true,
             registeredSkillCount: 2,
@@ -114,6 +117,7 @@ const test = consoleTest.extend<{
     try {
       await use({
         origin: `http://127.0.0.1:${address.port}`,
+        frameworkVersion: compatibilityVersion,
         close,
         setState: (s) => { state = { ...state, ...s }; },
       });
@@ -124,6 +128,25 @@ const test = consoleTest.extend<{
 });
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
+
+test("reports the Cloud product version and requires the Framework compatibility version", async ({ page, consoleProcess, targetApplication }) => {
+  await page.goto(consoleProcess.pairingUrl);
+  await expect(page.getByTestId("console-version")).toHaveText(consoleProductVersion);
+  await page.goto(`${consoleProcess.origin}/target`);
+  await page.getByLabel("Target address").fill(targetApplication.origin);
+  await page.getByLabel("Application key").fill("E2E_APPLICATION_KEY_12345678901234567890");
+  await page.getByRole("button", { name: "Connect" }).click();
+  const targetContext = page.getByRole("complementary", { name: "Current target and live context" });
+  await expect(targetContext).toContainText("CompatibilityCOMPATIBLE");
+
+  const wrongVersion = consoleProductVersion === targetApplication.frameworkVersion ? "0.0.0-wrong-target" : consoleProductVersion;
+  targetApplication.setState({ compatibilityVersion: wrongVersion });
+  await page.goto(`${consoleProcess.origin}/target`);
+  await page.getByRole("button", { name: "Recheck target", exact: true }).click();
+  await expect(targetContext).toContainText("CompatibilityINCOMPATIBLE");
+  await expect(page.getByRole("alert")).toContainText(`Expected ${targetApplication.frameworkVersion}; observed ${wrongVersion}.`);
+  await expect(page.getByTestId("console-version")).toHaveText(consoleProductVersion);
+});
 
 test("catalog navigation selects each owner of the same local name", async ({ page, consoleProcess, targetApplication }) => {
   await page.goto(consoleProcess.pairingUrl);

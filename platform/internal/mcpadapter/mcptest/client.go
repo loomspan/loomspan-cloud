@@ -38,6 +38,10 @@ func (bearer bearerTransport) RoundTrip(request *http.Request) (*http.Response, 
 
 func (session *Session) Close() error { return session.client.Close() }
 
+func (session *Session) ServerInfo() *mcp.Implementation {
+	return session.client.InitializeResult().ServerInfo
+}
+
 type Tool struct {
 	Name        string
 	Description string

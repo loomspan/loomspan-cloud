@@ -32,6 +32,10 @@ func TestStrictSmokeRequiresExactRuntimeDebuggingSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonical := filepath.Join(paths.agentSkills, agentskills.RuntimeDebuggingSkillName)
+	version, err := readCloudVersion(paths.cloudVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
 	expected := map[string]os.FileMode{"LICENSE": 0o644, "README.md": 0o644, "loomspan-console.exe": 0o755}
 	entries := map[string]smokeEntry{
 		"LICENSE": {0o644, []byte("license")}, "README.md": {0o644, []byte("readme")},
@@ -53,7 +57,7 @@ func TestStrictSmokeRequiresExactRuntimeDebuggingSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	extracted := filepath.Join(out, "package", "skills", agentskills.RuntimeDebuggingSkillName)
-	if err := agentskills.ValidateRuntimeDebugging(extracted); err != nil {
+	if err := agentskills.ValidateRuntimeDebugging(extracted, version); err != nil {
 		t.Fatal(err)
 	}
 	for _, relative := range agentskills.RuntimeDebuggingFiles {
@@ -216,8 +220,22 @@ func TestStrictExtractionAllowsOnlyDeclaredOptionalFiles(t *testing.T) {
 }
 
 func TestPackageModeRejectsVersionMismatchBeforeBuilding(t *testing.T) {
-	err := run([]string{"package", "--expected-version", "not-the-product-version"})
-	if err == nil || !strings.Contains(err.Error(), "does not match root POM version") {
-		t.Fatalf("version mismatch error = %v", err)
+	for _, mode := range []string{"package", "smoke"} {
+		err := run([]string{mode, "--expected-version", "not-the-product-version"})
+		if err == nil || !strings.Contains(err.Error(), "does not match Cloud VERSION") {
+			t.Fatalf("%s version mismatch error = %v", mode, err)
+		}
+	}
+}
+
+func TestSmokeRequiresExactExecutableVersion(t *testing.T) {
+	const version = "1.0.0-beta.11"
+	if err := verifyExecutableVersion(version+"\r\n", version); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{"1.0.0-beta.110\n", version + "-SNAPSHOT\n", "Console " + version + "\n"} {
+		if err := verifyExecutableVersion(output, version); err == nil {
+			t.Fatalf("accepted inexact executable version %q", output)
+		}
 	}
 }

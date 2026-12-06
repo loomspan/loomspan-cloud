@@ -39,7 +39,7 @@ func TestSavedUploadAnalysisWorkspaceRecoversAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state, err := openSavedAnalysis(path, release.ProductVersion())
+	state, err := openSavedAnalysis(path, release.FrameworkCompatibilityVersion())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encodedVersion := `"consoleCompatibilityVersion":` + strconv.Quote(release.ProductVersion())
+	encodedVersion := `"consoleCompatibilityVersion":` + strconv.Quote(release.FrameworkCompatibilityVersion())
 	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(encodedVersion), 1)
 	saved, domain := old.SavedUploads.Save(ctx, savedupload.SaveRequest{
 		Namespace: "u1-sales", Raw: bytes.NewReader(raw), DeclaredLength: int64(len(raw)),

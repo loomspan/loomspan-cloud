@@ -154,7 +154,7 @@ func TestCloudMCPSavedUploadWorkflow(t *testing.T) {
 	mcptest.ReadSavedOriginal(t, fixture.ctx, session, selection, larger)
 
 	future := "next-reader-for-mcp"
-	incompatible := bytes.Replace(raw, []byte(release.ProductVersion()), []byte(future), 1)
+	incompatible := bytes.Replace(raw, []byte(release.FrameworkCompatibilityVersion()), []byte(future), 1)
 	for _, invalid := range [][]byte{[]byte("malformed NDJSON"), incompatible} {
 		for _, namespace := range []string{ns, other} {
 			overwrite := namespace == ns
@@ -200,7 +200,7 @@ func TestCloudMCPSavedUploadWorkflow(t *testing.T) {
 		t.Fatal("incompatible copy disappeared from the list")
 	}
 	incompatibleREST := rest("GET", ns, "/"+savedupload.IDForTrace(incompatibleID), nil)
-	incompatibleREST.want(t, 409, release.ProductVersion(), future)
+	incompatibleREST.want(t, 409, release.FrameworkCompatibilityVersion(), future)
 	verifyCloudTraceFailure(t, call("LOOMSPAN_get_trace", incompatibleSelection), incompatibleREST)
 	mcptest.ReadSavedOriginal(t, fixture.ctx, session, incompatibleSelection, incompatible)
 	if removed := call("delete_saved_upload", incompatibleSelection); removed.IsError || len(readList(ns)) != 0 {
@@ -339,7 +339,7 @@ func TestCloudMCPSavedUploadTransportLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := bytes.ReplaceAll(data, []byte("canonical-concurrent-contract"), []byte("cloud-transport-size"))
-	raw = bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.ProductVersion()), 1)
+	raw = bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.FrameworkCompatibilityVersion()), 1)
 	raw = mcptest.PadNDJSON(t, raw, (24<<20)+1024)
 	next := *fixture.backend.runtime.Load()
 	next.Reloadable = savedUploadQuotas(t, 32<<20, "")
