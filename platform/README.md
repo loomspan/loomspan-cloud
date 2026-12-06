@@ -137,24 +137,31 @@ The release names are
 `loomspan-console-VERSION-windows-x86_64.zip`,
 `loomspan-console-VERSION-linux-x86_64.tar.gz`, and
 `loomspan-console-VERSION-macos-arm64.tar.gz`, with an additional
-`loomspan-console-VERSION-macos-arm64.dmg`. Each archive has one top-level
-directory containing the executable—or `Loomspan Console.app` on macOS—plus
-`LICENSE`, the runtime `README.md`, and the exact six-file portable Agent Skill at `skills/loomspan-console/`
-(`SKILL.md` plus five files in `references/`). The canonical skill declares its exact Cloud product version, including snapshots;
-its contents are packaged and tested
-atomically with the Console and are not target negotiation.
-Check `SHA256SUMS` with `sha256sum -c SHA256SUMS` on POSIX systems; in
-PowerShell compare `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash` with the
-matching entry. Cloud `.github/workflows/console-ci.yml` runs the Console
+`loomspan-console-VERSION-macos-arm64.dmg`. The archive directory or mounted
+disk image contains the executable or macOS app, `LICENSE`, the runtime
+`README.md`, and the exact six-file Agent Skill at `skills/loomspan-console/`.
+The skill declares its Cloud product version, including snapshots. Find its
+source at `platform/agent-skills/loomspan-console/` in the matching Cloud tag
+and use the tested Framework version and commit in the release metadata for
+target compatibility.
+
+Compare the SHA-256 of the archive you downloaded with its named entry in
+`SHA256SUMS`. Use `sha256sum ARCHIVE` on Linux, `shasum -a 256 ARCHIVE` on macOS,
+or `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash` in PowerShell.
+Cloud `.github/workflows/console-ci.yml` runs the Console
 race, native MCP, official Agent Skill, protocol conformance, verified builds
 and Playwright checks. The manually dispatched, read-only
-`.github/workflows/console-release.yml` builds and smokes the three native
-packages, verifies the ad-hoc macOS DMG, and uploads checksum evidence. Package
-binaries stay on the native runners. Framework owns the Java producer tests.
+`.github/workflows/console-release.yml` builds and smokes all four native
+downloads. It retains the verified archives, individual checksums, and
+combined `SHA256SUMS` as workflow artifacts. Framework owns the Java producer
+tests.
 
-The macOS package is an ARM64 application bundle with an ICNS icon generated
-from `release/icon.png`. The migration workflow uses the build tool's ad-hoc
-signing path. The [migration handoff](../ai/thoughts/tickets/PR-2.1.1-console-home.md#handoff-and-deferred-work)
+Both macOS arm64 beta downloads are unnotarized and contain the ad-hoc signed
+`Loomspan Console.app`. On native macOS arm64, run
+`go run ./internal/buildtool smoke --expected-version VERSION --archive ARCHIVE`
+on the tarball and the DMG from `platform/` with verified Framework inputs.
+The DMG check verifies the image and starts the mounted app from a private
+read-only mount. The [migration handoff](../ai/thoughts/tickets/PR-2.1.1-console-home.md#handoff-and-deferred-work)
 records the legacy Apple credential and publication paths for cutover.
 
 From `platform/`, use the locked Playwright CLI to install Chromium

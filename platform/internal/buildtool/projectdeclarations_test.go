@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -194,7 +198,7 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 			t.Errorf("CI workflow does not contain %q", required)
 		}
 	}
-	for _, required := range []string{"windows-latest", "ubuntu-latest", "macos-15", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-arm64.dmg", "hdiutil verify", "workflow_dispatch:", "SHA256SUMS", "framework-inputs version", "command -v sha256sum", "sha256sum -c -- *.sha256", "shasum -a 256 -c -- *.sha256", "dist/*.sha256"} {
+	for _, required := range []string{"windows-latest", "ubuntu-latest", "macos-15", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-arm64.dmg", "workflow_dispatch:", "SHA256SUMS", "framework-inputs version", "framework-inputs commit"} {
 		if !strings.Contains(releaseWorkflow, required) {
 			t.Errorf("release workflow does not contain %q", required)
 		}
@@ -209,10 +213,10 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 			t.Errorf("release workflow does not contain %q", required)
 		}
 	}
-	if strings.Count(releaseWorkflow, "VERSION: ${{ needs.validate.outputs.cloud_version }}") != 4 {
+	if strings.Count(releaseWorkflow, "VERSION: ${{ needs.validate.outputs.cloud_version }}") != 2 {
 		t.Error("native archive and aggregate steps must consume only the Cloud version output")
 	}
-	for _, forbidden := range []string{"tags:", "push:", "gh release", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_KEY_ID", "dist/*.zip", "dist/*.tar.gz", "dist/*.dmg"} {
+	for _, forbidden := range []string{"tags:", "push:", "gh release", "MACOS_SIGNING_IDENTITY", "MACOS_NOTARY_KEY_ID", "dist/*.sha256", "dist/*.zip", "dist/*.tar.gz", "dist/*.dmg"} {
 		if strings.Contains(releaseWorkflow, forbidden) {
 			t.Errorf("migration package workflow contains %q", forbidden)
 		}
@@ -222,6 +226,139 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 		if !strings.Contains(script, required) {
 			t.Errorf("Framework acquisition script lacks %q", required)
 		}
+	}
+}
+
+func TestConsoleWorkflowsRequireCompleteNativeVerification(t *testing.T) {
+	paths, err := resolveProjectPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := readTestFile(t, filepath.Join(paths.repository, ".github", "workflows", "console-release.yml"))
+	var workflow struct {
+		Jobs map[string]struct {
+			Strategy struct {
+				Matrix struct {
+					Include []struct{ Runner, Target string }
+				}
+			}
+			Steps []struct {
+				ID   string
+				Name string
+				Run  string
+				With map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(raw), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	matrix := workflow.Jobs["package"].Strategy.Matrix.Include
+	expectedMatrix := []struct{ Runner, Target string }{
+		{"windows-latest", "windows-x86_64"}, {"ubuntu-latest", "linux-x86_64"}, {"macos-15", "macos-arm64"},
+	}
+	if !slices.Equal(matrix, expectedMatrix) {
+		t.Fatalf("native matrix = %v, want %v", matrix, expectedMatrix)
+	}
+	var packageVerification, nativeArtifactPaths, aggregation string
+	for _, step := range workflow.Jobs["package"].Steps {
+		if step.ID == "assets" {
+			packageVerification = step.Run
+		}
+		if strings.HasPrefix(step.With["name"], "console-native-") {
+			nativeArtifactPaths = step.With["path"]
+		}
+	}
+	for _, step := range workflow.Jobs["aggregate"].Steps {
+		if step.Name == "Verify native downloads and produce SHA256SUMS" {
+			aggregation = step.Run
+		}
+	}
+	for _, required := range []string{"internal/buildtool smoke", "macos-arm64.dmg", ".sha256", "$GITHUB_OUTPUT"} {
+		if !strings.Contains(packageVerification, required) {
+			t.Errorf("native package verification lacks %q", required)
+		}
+	}
+	if nativeArtifactPaths != "${{ steps.assets.outputs.paths }}" || aggregation == "" {
+		t.Fatal("the workflow must retain the exact verified archives and rehash them during aggregation")
+	}
+	if runtime.GOOS != "linux" {
+		// This portion exercises the Ubuntu aggregate job's Bash and GNU utils.
+		return
+	}
+	const version = "1.0.0-beta.10-SNAPSHOT"
+	base := "loomspan-console-" + version
+	assets := []struct{ target, extension string }{
+		{"windows-x86_64", ".zip"}, {"linux-x86_64", ".tar.gz"},
+		{"macos-arm64", ".tar.gz"}, {"macos-arm64", ".dmg"},
+	}
+	for _, mutation := range []string{"exact", "missing", "duplicate", "changed", "wrong filename"} {
+		t.Run(mutation, func(t *testing.T) {
+			root := t.TempDir()
+			var sidecars []string
+			for _, asset := range assets {
+				dir := filepath.Join(root, "release-input", "console-native-"+asset.target)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				name := base + "-" + asset.target + asset.extension
+				raw := []byte("fixture content for " + name)
+				archive := filepath.Join(dir, name)
+				sidecar := fmt.Sprintf("%x  %s\n", sha256.Sum256(raw), name)
+				sidecars = append(sidecars, sidecar)
+				if asset.extension == ".dmg" {
+					switch mutation {
+					case "missing":
+						archive = ""
+					case "duplicate":
+						other := filepath.Join(root, "release-input", name)
+						if err := os.WriteFile(other, raw, 0o644); err != nil {
+							t.Fatal(err)
+						}
+					case "changed":
+						raw = []byte("replacement bytes")
+					case "wrong filename":
+						sidecar = strings.Replace(sidecar, ".dmg", ".tar.gz", 1)
+					}
+				}
+				if archive != "" {
+					if err := os.WriteFile(archive, raw, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, name+".sha256"), []byte(sidecar), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			summary := filepath.Join(root, "step-summary")
+			command := exec.Command("bash", "-c", aggregation)
+			command.Dir = root
+			command.Env = append(os.Environ(), "VERSION="+version, "GITHUB_STEP_SUMMARY="+summary,
+				"CLOUD_REVISION=source123", "FRAMEWORK_VERSION=1.0.0-beta.9", "FRAMEWORK_COMMIT=framework321")
+			output, err := command.CombinedOutput()
+			manifest := filepath.Join(root, "release-output", "SHA256SUMS")
+			if mutation != "exact" {
+				_, manifestErr := os.Stat(manifest)
+				if err == nil || !os.IsNotExist(manifestErr) {
+					t.Fatalf("aggregate accepted %s or left a manifest: %v\n%s", mutation, err, output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("aggregate rejected exact inputs: %v\n%s", err, output)
+			}
+			sort.Strings(sidecars)
+			if got := readTestFile(t, manifest); got != strings.Join(sidecars, "") {
+				t.Errorf("SHA256SUMS = %q, want %q", got, strings.Join(sidecars, ""))
+			}
+			report := readTestFile(t, summary)
+			for _, required := range []string{"source123", "1.0.0-beta.9", "framework321",
+				"macos-arm64.tar.gz", "macos-arm64.dmg", "unnotarized"} {
+				if !strings.Contains(report, required) {
+					t.Errorf("aggregate summary lacks %q", required)
+				}
+			}
+		})
 	}
 }
 

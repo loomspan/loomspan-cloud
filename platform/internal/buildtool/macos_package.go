@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -157,13 +158,17 @@ func macOSBundleVersion(version string) string {
 	return version
 }
 
-func macOSApplicationPackageFiles(application string) []packageFile {
-	files := []packageFile{
+func macOSRequiredApplicationFiles(application string) []packageFile {
+	return []packageFile{
 		{name: filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "Info.plist")), source: filepath.Join(application, "Contents", "Info.plist"), mode: 0o644},
 		{name: filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "MacOS", "loomspan-console")), source: filepath.Join(application, "Contents", "MacOS", "loomspan-console"), mode: 0o755},
 		{name: filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "Resources", macOSIconFilename)), source: filepath.Join(application, "Contents", "Resources", macOSIconFilename), mode: 0o644},
 		{name: filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "_CodeSignature", "CodeResources")), source: filepath.Join(application, "Contents", "_CodeSignature", "CodeResources"), mode: 0o644},
 	}
+}
+
+func macOSApplicationPackageFiles(application string) []packageFile {
+	files := macOSRequiredApplicationFiles(application)
 	ticket := filepath.Join(application, "Contents", "CodeResources")
 	if info, err := os.Lstat(ticket); err == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 		files = append(files, packageFile{name: filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "CodeResources")), source: ticket, mode: 0o644})
@@ -221,6 +226,114 @@ func createMacOSDiskImage(context pipelineContext, request packageRequest, signi
 		return packageArtifact{}, err
 	}
 	return writeChecksumSidecar(filename, contents)
+}
+
+func withMountedMacOSDiskImage(archive string, verify func(string) error) (result error) {
+	image, err := filepath.Abs(archive)
+	if err != nil {
+		return err
+	}
+	if err := runCommand(filepath.Dir(image), nil, "hdiutil", "verify", image); err != nil {
+		return fmt.Errorf("verify macOS disk image: %w", err)
+	}
+	temp, err := os.MkdirTemp("", "loomspan-console-dmg-")
+	if err != nil {
+		return err
+	}
+	// A still-mounted volume must never be cleaned recursively.
+	defer func() {
+		if err := os.Remove(temp); err != nil && !os.IsNotExist(err) {
+			result = errors.Join(result, fmt.Errorf("remove disk image mountpoint %s: %w", temp, err))
+		}
+	}()
+	mount, err := filepath.EvalSymlinks(temp)
+	if err != nil {
+		return fmt.Errorf("resolve disk image mountpoint: %w", err)
+	}
+	unmounted, err := os.Lstat(mount)
+	if err != nil {
+		return err
+	}
+	detach := func() {
+		if err := runCommand(filepath.Dir(mount), nil, "hdiutil", "detach", mount); err != nil {
+			result = errors.Join(result, fmt.Errorf("detach macOS disk image at %s: %w", mount, err))
+		}
+	}
+	if err := runCommand(filepath.Dir(image), nil, "hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image); err != nil {
+		result = fmt.Errorf("attach macOS disk image: %w", err)
+		// A command can fail after the file system was attached.
+		if attached, statErr := os.Lstat(mount); statErr != nil {
+			result = errors.Join(result, fmt.Errorf("inspect disk image mountpoint %s: %w", mount, statErr))
+		} else if !os.SameFile(unmounted, attached) {
+			detach()
+		}
+		return result
+	}
+	defer detach()
+	return verify(mount)
+}
+
+func validateMountedMacOSPackage(root, canonicalSkill, version string) error {
+	for _, name := range []string{"LICENSE", "README.md"} {
+		if err := requireMountedPackageFile(root, name, false); err != nil {
+			return err
+		}
+	}
+	for _, file := range macOSRequiredApplicationFiles(filepath.Join(root, macOSApplicationName)) {
+		if err := requireMountedPackageFile(root, file.name, file.mode&0o111 != 0); err != nil {
+			return err
+		}
+	}
+	return validatePackagedSkill(root, canonicalSkill, version)
+}
+
+func requireMountedPackageFile(root, relative string, executable bool) error {
+	components := strings.Split(relative, "/")
+	for index, component := range components {
+		root = filepath.Join(root, component)
+		info, err := os.Lstat(root)
+		if err != nil {
+			return fmt.Errorf("inspect mounted package file %s: %w", relative, err)
+		}
+		if index < len(components)-1 {
+			if !info.IsDir() {
+				return fmt.Errorf("mounted package path %s has a non-directory parent", relative)
+			}
+		} else if !info.Mode().IsRegular() || executable && info.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("mounted package file %s has invalid mode %v", relative, info.Mode())
+		}
+	}
+	return nil
+}
+
+func validatePackagedMacOSApplication(application, version string) error {
+	plist, err := os.ReadFile(filepath.Join(application, "Contents", "Info.plist"))
+	if err != nil {
+		return err
+	}
+	if err := validateMacOSInfoPlist(plist, version); err != nil {
+		return err
+	}
+	icon, err := os.ReadFile(filepath.Join(application, "Contents", "Resources", macOSIconFilename))
+	if err != nil || len(icon) < 4 || string(icon[:4]) != "icns" {
+		return fmt.Errorf("packaged macOS icon is not an ICNS resource")
+	}
+	ticket, err := os.Lstat(filepath.Join(application, "Contents", "CodeResources"))
+	if err == nil && !ticket.Mode().IsRegular() {
+		return fmt.Errorf("packaged macOS notarization ticket must be a regular file")
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := runCommand(filepath.Dir(application), nil, "codesign", "--verify", "--deep", "--strict", application); err != nil {
+		return fmt.Errorf("verify packaged macOS application signature: %w", err)
+	}
+	if ticket != nil {
+		if err := runCommand(filepath.Dir(application), nil, "xcrun", "stapler", "validate", application); err != nil {
+			return fmt.Errorf("validate packaged macOS notarization ticket: %w", err)
+		}
+	}
+	return nil
 }
 
 func submitAndStaple(filename string, signing macOSSigningConfiguration) error {

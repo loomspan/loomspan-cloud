@@ -17,6 +17,7 @@ jobs:
     outputs:
       cloud_version: ${{ steps.version.outputs.cloud_version }}
       framework_version: ${{ steps.version.outputs.framework_version }}
+      framework_commit: ${{ steps.version.outputs.framework_commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -51,8 +52,10 @@ jobs:
             cloud_version=$(go run ./internal/buildtool cloud-version)
           fi
           framework_version=$(go run ./internal/buildtool framework-inputs version)
+          framework_commit=$(go run ./internal/buildtool framework-inputs commit)
           echo "cloud_version=$cloud_version" >> "$GITHUB_OUTPUT"
           echo "framework_version=$framework_version" >> "$GITHUB_OUTPUT"
+          echo "framework_commit=$framework_commit" >> "$GITHUB_OUTPUT"
 
   package:
     needs: validate
@@ -68,6 +71,10 @@ jobs:
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.validate.outputs.cloud_version }}
+      TARGET: ${{ matrix.target }}
+      SUFFIX: ${{ matrix.target == 'windows-x86_64' && '.zip' || '.tar.gz' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -92,39 +99,32 @@ jobs:
       - name: Build deterministic native package
         working-directory: platform
         shell: bash
-        env:
-          VERSION: ${{ needs.validate.outputs.cloud_version }}
         run: go run ./internal/buildtool package --expected-version "$VERSION"
-      - name: Extract and smoke native package
+      - name: Smoke exact native downloads
+        id: assets
         working-directory: platform
         shell: bash
-        env:
-          VERSION: ${{ needs.validate.outputs.cloud_version }}
-          TARGET: ${{ matrix.target }}
-          SUFFIX: ${{ matrix.target == 'windows-x86_64' && '.zip' || '.tar.gz' }}
-        run: go run ./internal/buildtool smoke --expected-version "$VERSION" --archive "dist/loomspan-console-$VERSION-$TARGET$SUFFIX"
-      - name: Verify native checksums
-        shell: bash
-        working-directory: platform/dist
         run: |
           set -euo pipefail
-          if command -v sha256sum >/dev/null; then
-            sha256sum -c -- *.sha256
-          else
-            shasum -a 256 -c -- *.sha256
+          archives=("dist/loomspan-console-$VERSION-$TARGET$SUFFIX")
+          if [[ "$TARGET" == macos-arm64 ]]; then
+            archives+=("dist/loomspan-console-$VERSION-macos-arm64.dmg")
           fi
-      - name: Verify macOS disk image
-        if: matrix.target == 'macos-arm64'
-        working-directory: platform
-        shell: bash
-        env:
-          VERSION: ${{ needs.validate.outputs.cloud_version }}
-        run: hdiutil verify "dist/loomspan-console-$VERSION-macos-arm64.dmg"
-      - name: Upload checksum evidence
+          for archive in "${archives[@]}"; do
+            go run ./internal/buildtool smoke --expected-version "$VERSION" --archive "$archive"
+          done
+          {
+            echo "paths<<EOF"
+            for archive in "${archives[@]}"; do
+              printf 'platform/%s\nplatform/%s.sha256\n' "$archive" "$archive"
+            done
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - name: Retain verified native downloads and checksums
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: console-checksums-${{ matrix.target }}
-          path: platform/dist/*.sha256
+          name: console-native-${{ matrix.target }}
+          path: ${{ steps.assets.outputs.paths }}
           if-no-files-found: error
           retention-days: 7
 
@@ -135,25 +135,45 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: console-checksums-*
+          pattern: console-native-*
           path: release-input
-      - name: Verify exact checksum names and produce SHA256SUMS
+      - name: Verify native downloads and produce SHA256SUMS
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.cloud_version }}
+          CLOUD_REVISION: ${{ github.sha }}
+          FRAMEWORK_VERSION: ${{ needs.validate.outputs.framework_version }}
+          FRAMEWORK_COMMIT: ${{ needs.validate.outputs.framework_commit }}
         run: |
           set -euo pipefail
-          mkdir release-output
-          mapfile -t SIDECARS < <(find release-input -type f | sort)
-          test "${#SIDECARS[@]}" -eq 4
-          for expected in "loomspan-console-$VERSION-windows-x86_64.zip" "loomspan-console-$VERSION-linux-x86_64.tar.gz" "loomspan-console-$VERSION-macos-arm64.tar.gz" "loomspan-console-$VERSION-macos-arm64.dmg"; do
-            sidecar=$(find release-input -type f -name "$expected.sha256")
-            test -f "$sidecar"
-            read -r digest filename < "$sidecar"
-            [[ "$digest" =~ ^[0-9a-f]{64}$ && "$filename" == "$expected" ]]
-            test "$(wc -l < "$sidecar")" -eq 1
+          prefix=loomspan-console-$VERSION
+          mapfile -d '' -t files < <(find release-input -mindepth 1 ! -type d -print0)
+          test "${#files[@]}" -eq 8
+          checksums=()
+          for asset in \
+            "windows-x86_64/$prefix-windows-x86_64.zip" \
+            "linux-x86_64/$prefix-linux-x86_64.tar.gz" \
+            "macos-arm64/$prefix-macos-arm64.tar.gz" \
+            "macos-arm64/$prefix-macos-arm64.dmg"; do
+            archive="release-input/console-native-$asset"
+            sidecar="$archive.sha256"
+            [[ -f "$archive" && ! -L "$archive" ]]
+            [[ -f "$sidecar" && ! -L "$sidecar" ]]
+            digest=$(sha256sum -- "$archive")
+            digest=${digest%% *}
+            filename=${archive##*/}
+            cmp -- "$sidecar" <(printf '%s  %s\n' "$digest" "$filename")
+            checksums+=("$digest  $filename")
           done
-          cat "${SIDECARS[@]}" | LC_ALL=C sort > release-output/SHA256SUMS
+          mkdir release-output
+          printf '%s\n' "${checksums[@]}" | LC_ALL=C sort > release-output/SHA256SUMS
+          {
+            printf '## Verified Console downloads\n\n'
+            printf -- '- Cloud version %s at %s\n' "$VERSION" "$CLOUD_REVISION"
+            printf -- '- Tested Framework version %s at %s\n' "$FRAMEWORK_VERSION" "$FRAMEWORK_COMMIT"
+            printf -- '- %s-macos-arm64.tar.gz (unnotarized)\n' "$prefix"
+            printf -- '- %s-macos-arm64.dmg (unnotarized)\n' "$prefix"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload combined checksum evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

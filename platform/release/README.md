@@ -10,13 +10,21 @@ MCP is disabled by default and is managed from the paired browser under Settings
 
 On shutdown the current transient workspace is removed best-effort, but an enabled MCP key remains in the profile. To remove remaining state, first disable MCP in Settings when possible, stop the Console, then delete only the profile and marked workspace directories you deliberately selected. See the repository `platform/README.md` for exact locations, configuration, security boundaries, and troubleshooting.
 
-Release archives are named `loomspan-console-VERSION-windows-x86_64.zip`, `loomspan-console-VERSION-linux-x86_64.tar.gz`, and `loomspan-console-VERSION-macos-arm64.tar.gz`. macOS releases also provide `loomspan-console-VERSION-macos-arm64.dmg`, containing the native `Loomspan Console.app`. Verify a downloaded artifact against `SHA256SUMS` with `sha256sum -c SHA256SUMS` on POSIX systems, or on PowerShell compare `(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash.ToLowerInvariant()` with its entry in `SHA256SUMS`.
+Release archives are named `loomspan-console-VERSION-windows-x86_64.zip`,
+`loomspan-console-VERSION-linux-x86_64.tar.gz`, and
+`loomspan-console-VERSION-macos-arm64.tar.gz`. The macOS tarball and
+`loomspan-console-VERSION-macos-arm64.dmg` both contain the ad-hoc signed
+`Loomspan Console.app` and are unnotarized for the beta. The native smoke
+checks the tarball after extraction and the DMG after a read-only mount.
+Compare your download with its named entry in `SHA256SUMS` using
+`sha256sum ARCHIVE` on Linux, `shasum -a 256 ARCHIVE` on macOS, or
+`(Get-FileHash -Algorithm SHA256 .\\ARCHIVE).Hash` in PowerShell.
 
-Each Console archive also contains `skills/loomspan-console/`, with one
-`SKILL.md` and five focused `references/*.md` files. The canonical skill is
-marked with the exact Cloud product version, including development snapshots,
-and is packaged atomically with this
-Console build. To opt in, use the host's supported manager to copy or link that complete directory
+Each Console download also contains `skills/loomspan-console/`, with one
+`SKILL.md` and five focused `references/*.md` files. Find the canonical
+source at `platform/agent-skills/loomspan-console/` in the exact Cloud tag of
+the installed Console. The skill is packaged atomically with that Cloud
+version, including development snapshots. To opt in, use the host's supported manager to copy or link that complete directory
 in project scope by default, or an explicitly selected supported scope.
 There is no automatic installer or client-specific package. Configure the
 loopback MCP endpoint and bearer header separately through the client's

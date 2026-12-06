@@ -33,3 +33,7 @@ Depends on [PR 2.5.6](PR-2.5.6-version-cloud-independently.md). [Phase 5 scope a
 ## Pipeline notes
 
 Target model: Sol 6.2. The developer commits locally after each completed ticket. Work from the current local checkouts and Git objects. Do not push, open a remote PR, create a public tag or publish during the unsynced ticket sequence. Make the breaking change directly without compatibility shims. An intermediate build may be broken at a dependency boundary. Run the checks available now and record the specific failure, cause and receiving ticket for each deferred check. PR 2.5.19 owns final public-path verification.
+
+## Post-phase verification
+
+The developer approved committing the reviewed local implementation with native macOS verification deferred. Windows x86-64 and Linux x86-64 artifact checks ran locally. After sync, run **Console Native Package Verification** on the candidate branch before publishing. The manually dispatched workflow uses a macOS arm64 runner and produces workflow artifacts. Record the actual tarball and DMG checksums, exact packaged skill and linked versions, successful startup from both formats, and ad-hoc signing and unnotarized status. Carry the native artifacts and evidence into the publisher rehearsal and final candidate verification. [Testing evidence](../plans/PR-2.5.9-package-native-console-testing.md#native-artifact-handoff)

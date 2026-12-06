@@ -28,7 +28,8 @@ func smokeReleaseArchive(archive, version, frameworkCompatibilityVersion string)
 		return err
 	}
 	expectedName := "loomspan-console-" + version + "-" + target.label + target.extension
-	if filepath.Base(archive) != expectedName {
+	diskImage := target.goos == "darwin" && filepath.Base(archive) == "loomspan-console-"+version+"-macos-arm64.dmg"
+	if filepath.Base(archive) != expectedName && !diskImage {
 		return fmt.Errorf("archive name %q does not match current target %q", filepath.Base(archive), expectedName)
 	}
 	if err := verifyArchiveSidecar(archive); err != nil {
@@ -46,74 +47,70 @@ func smokeReleaseArchive(archive, version, frameworkCompatibilityVersion string)
 	if err != nil {
 		return fmt.Errorf("resolve smoke staging directory: %w", err)
 	}
-	top := strings.TrimSuffix(expectedName, target.extension)
-	expected := map[string]os.FileMode{"LICENSE": 0o644, "README.md": 0o644}
-	executableRelative := "loomspan-console"
-	if target.goos == "windows" {
-		executableRelative += ".exe"
-	} else if target.goos == "darwin" {
-		executableRelative = filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "MacOS", "loomspan-console"))
-		for _, file := range macOSApplicationPackageFiles(filepath.Join(root, top, macOSApplicationName)) {
-			expected[file.name] = file.mode
-		}
-	}
-	if target.goos != "darwin" {
-		expected[executableRelative] = 0o755
-	}
-	for _, relative := range agentskills.RuntimeDebuggingFiles {
-		expected[filepath.ToSlash(filepath.Join("skills", agentskills.RuntimeDebuggingSkillName, relative))] = 0o644
-	}
-	optional := map[string]os.FileMode{}
-	if target.goos == "darwin" {
-		optional[filepath.ToSlash(filepath.Join(macOSApplicationName, "Contents", "CodeResources"))] = 0o644
-	}
-	if err := extractStrictArchiveWithOptional(archive, target.extension, root, top, expected, optional); err != nil {
-		return err
-	}
-	extractedSkill := filepath.Join(root, top, "skills", agentskills.RuntimeDebuggingSkillName)
-	if err := agentskills.ValidateRuntimeDebugging(extractedSkill, version); err != nil {
-		return fmt.Errorf("validate extracted runtime debugging skill: %w", err)
-	}
 	paths, err := resolveProjectPaths()
 	if err != nil {
 		return err
 	}
 	canonicalSkill := filepath.Join(paths.agentSkills, agentskills.RuntimeDebuggingSkillName)
+	if diskImage {
+		return withMountedMacOSDiskImage(archive, func(mount string) error {
+			if err := validateMountedMacOSPackage(mount, canonicalSkill, version); err != nil {
+				return err
+			}
+			return smokePackagedExecutable(mount, root, target, version, frameworkCompatibilityVersion)
+		})
+	}
+	top := strings.TrimSuffix(expectedName, target.extension)
+	expected := map[string]os.FileMode{"LICENSE": 0o644, "README.md": 0o644}
+	optional := map[string]os.FileMode{}
+	if target.goos == "darwin" {
+		for _, file := range macOSApplicationPackageFiles(filepath.Join(root, top, macOSApplicationName)) {
+			expected[file.name] = file.mode
+		}
+		optional[macOSApplicationName+"/Contents/CodeResources"] = 0o644
+	} else {
+		expected[executableName()] = 0o755
+	}
+	for _, relative := range agentskills.RuntimeDebuggingFiles {
+		expected[filepath.ToSlash(filepath.Join("skills", agentskills.RuntimeDebuggingSkillName, relative))] = 0o644
+	}
+	if err := extractStrictArchiveWithOptional(archive, target.extension, root, top, expected, optional); err != nil {
+		return err
+	}
+	packageRoot := filepath.Join(root, top)
+	if err := validatePackagedSkill(packageRoot, canonicalSkill, version); err != nil {
+		return err
+	}
+	return smokePackagedExecutable(packageRoot, root, target, version, frameworkCompatibilityVersion)
+}
+
+func validatePackagedSkill(packageRoot, canonicalSkill, version string) error {
+	packagedSkill := filepath.Join(packageRoot, "skills", agentskills.RuntimeDebuggingSkillName)
+	if err := agentskills.ValidateRuntimeDebugging(packagedSkill, version); err != nil {
+		return fmt.Errorf("validate packaged runtime debugging skill: %w", err)
+	}
 	for _, relative := range agentskills.RuntimeDebuggingFiles {
 		canonical, err := os.ReadFile(filepath.Join(canonicalSkill, filepath.FromSlash(relative)))
 		if err != nil {
 			return fmt.Errorf("read canonical skill %s: %w", relative, err)
 		}
-		extracted, err := os.ReadFile(filepath.Join(extractedSkill, filepath.FromSlash(relative)))
-		if err != nil || !bytes.Equal(canonical, extracted) {
+		packaged, err := os.ReadFile(filepath.Join(packagedSkill, filepath.FromSlash(relative)))
+		if err != nil || !bytes.Equal(canonical, packaged) {
 			return fmt.Errorf("packaged skill %s differs from canonical source", relative)
 		}
 	}
+	return nil
+}
+
+func smokePackagedExecutable(packageRoot, stateRoot string, target releaseTarget, version, frameworkCompatibilityVersion string) error {
+	executable := filepath.Join(packageRoot, executableName())
 	if target.goos == "darwin" {
-		application := filepath.Join(root, top, macOSApplicationName)
-		plist, err := os.ReadFile(filepath.Join(application, "Contents", "Info.plist"))
-		if err != nil {
+		application := filepath.Join(packageRoot, macOSApplicationName)
+		if err := validatePackagedMacOSApplication(application, version); err != nil {
 			return err
 		}
-		if err := validateMacOSInfoPlist(plist, version); err != nil {
-			return err
-		}
-		icon, err := os.ReadFile(filepath.Join(application, "Contents", "Resources", macOSIconFilename))
-		if err != nil || len(icon) < 4 || string(icon[:4]) != "icns" {
-			return fmt.Errorf("packaged macOS icon is not an ICNS resource")
-		}
-		if err := runCommand(filepath.Dir(application), nil, "codesign", "--verify", "--deep", "--strict", application); err != nil {
-			return fmt.Errorf("verify packaged macOS application signature: %w", err)
-		}
-		if _, err := os.Stat(filepath.Join(application, "Contents", "CodeResources")); err == nil {
-			if err := runCommand(filepath.Dir(application), nil, "xcrun", "stapler", "validate", application); err != nil {
-				return fmt.Errorf("validate packaged macOS notarization ticket: %w", err)
-			}
-		} else if !os.IsNotExist(err) {
-			return err
-		}
+		executable = filepath.Join(application, "Contents", "MacOS", "loomspan-console")
 	}
-	executable := filepath.Join(root, top, filepath.FromSlash(executableRelative))
 	versionOutput, err := commandOutput(filepath.Dir(executable), nil, executable,
 		"--version", "--expected-framework-compatibility-version", frameworkCompatibilityVersion)
 	if err != nil {
@@ -122,7 +119,7 @@ func smokeReleaseArchive(archive, version, frameworkCompatibilityVersion string)
 	if err := verifyExecutableVersion(versionOutput, version); err != nil {
 		return err
 	}
-	return smokeStartup(executable, root)
+	return smokeStartup(executable, stateRoot)
 }
 
 func verifyExecutableVersion(output, expected string) error {
