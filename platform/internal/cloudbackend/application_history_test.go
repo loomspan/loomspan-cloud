@@ -403,6 +403,19 @@ func TestApplicationHistoryStoreAvailabilityAndRecovery(t *testing.T) {
 			t.Fatalf("restored scope %q found %d invocations and %d operations: %v, %v", scope, len(inv.Entries), len(ops.Entries), invErr, opsErr)
 		}
 	}
+	emptyPath := filepath.Join(t.TempDir(), "empty-history.sqlite")
+	if err := InitializeApplicationHistory(ctx, emptyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckApplicationHistory(ctx, emptyPath); err != nil {
+		t.Fatal(err)
+	}
+	empty := historyFixture(t, emptyPath, nil)
+	inv, invErr := empty.invocationPage(ctx, id, invocationSearch{})
+	ops, opsErr := empty.operationsPage(ctx, id, operationsSearch{})
+	if invErr != nil || opsErr != nil || inv.Entries == nil || ops.Entries == nil || len(inv.Entries) != 0 || len(ops.Entries) != 0 {
+		t.Fatalf("explicit empty history must provide both tables with zero rows: %v, %v", invErr, opsErr)
+	}
 }
 
 func holdHistoryWriter(t *testing.T, db *sql.DB) func() {

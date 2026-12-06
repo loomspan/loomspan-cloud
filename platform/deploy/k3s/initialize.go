@@ -39,7 +39,7 @@ func initialize(ctx context.Context, kube kubectl, options initializeOptions, pr
 	if err != nil {
 		return result, err
 	}
-	stages := bootstrapStages(certificates, egress)
+	stages := bootstrapStages(certificates, egress, nil)
 	state, err := readBootstrapState(ctx, kube, stages)
 	if err != nil {
 		return result, err
@@ -48,7 +48,7 @@ func initialize(ctx context.Context, kube kubectl, options initializeOptions, pr
 	if state != nil && !reflect.DeepEqual(state.record.Inputs, inputs) {
 		return result, recoveryFault(stateResource.String(), "namespace identities or bootstrap inputs changed")
 	}
-	if err := inspectBootstrapResidue(ctx, kube, stages, state); err != nil {
+	if err := inspectBootstrapResidue(ctx, kube, stages, state, nil); err != nil {
 		return result, err
 	}
 	var passphrase []byte
@@ -64,13 +64,18 @@ func initialize(ctx context.Context, kube kubectl, options initializeOptions, pr
 		}
 	}
 	run := bootstrapRun{kube: kube, stages: stages, state: state}
-	return run.finish(ctx, options, seed, passphrase, egress, certificates, prompt)
+	result, err = run.finish(ctx, options, seed, passphrase, egress, certificates, prompt)
+	if err != nil {
+		return result, err
+	}
+	return result, run.complete(ctx)
 }
 
 func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, seed, passphrase []byte, egress kubeObject,
 	certificates []kubeObject, prompt func() ([]byte, error)) (initializedStorage, error) {
 	var result initializedStorage
 	var err error
+	source := b.state.record.Inputs.Recovery
 	// Protect the full NFS export before the share becomes reachable.
 	if _, err := b.ensureManifest(ctx, egress, func(got, want kubeObject) bool {
 		return reflect.DeepEqual(got.value("spec"), want.value("spec"))
@@ -80,20 +85,29 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 	if err := b.ensurePassphrase(ctx, passphrase, prompt); err != nil {
 		return result, err
 	}
-	if err := b.ensureVariableKey(ctx); err != nil {
-		return result, err
+	historyOperation := "--initialize-history"
+	var history, shared restoredVolume
+	if source == nil {
+		if err := b.ensureVariableKey(ctx); err != nil {
+			return result, err
+		}
+		if err := b.ensureSeed(ctx, seed); err != nil {
+			return result, err
+		}
+	} else {
+		history, shared = source.History, source.Shared
+		if !source.EmptyHistory {
+			historyOperation = "--check-history"
+		}
 	}
-	if err := b.ensureSeed(ctx, seed); err != nil {
-		return result, err
-	}
-	result.History, err = b.ensureStorage(ctx, historyStorage, "history-storage", options.HistoryCapacity, "history binding")
+	result.History, err = b.ensureStorage(ctx, historyStorage, "history-storage", options.HistoryCapacity, "history binding", history)
 	if err != nil {
 		return result, err
 	}
-	if err := b.ensureJob(ctx, "history-bootstrap", "__IMAGE__", "'"+options.Image+"'", "__HISTORY_OPERATION__", "--initialize-history"); err != nil {
+	if err := b.ensureJob(ctx, "history-bootstrap", "__IMAGE__", "'"+options.Image+"'", "__HISTORY_OPERATION__", historyOperation); err != nil {
 		return result, err
 	}
-	result.Shared, err = b.ensureStorage(ctx, sharedStorage, "storage", options.Capacity, "shared binding")
+	result.Shared, err = b.ensureStorage(ctx, sharedStorage, "storage", options.Capacity, "shared binding", shared)
 	if err != nil {
 		return result, err
 	}
@@ -102,7 +116,7 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 		result.Shared.VolumeUID == result.History.VolumeUID {
 		return result, recoveryFault("installation storage", "history and shared volumes must have distinct identities")
 	}
-	if err := b.ensureJob(ctx, "storage-bootstrap", "__IMAGE__", "'"+options.Image+"'", "__RECOVERY__", "false"); err != nil {
+	if err := b.ensureJob(ctx, "storage-bootstrap", "__IMAGE__", "'"+options.Image+"'", "__RECOVERY__", fmt.Sprint(source != nil)); err != nil {
 		return result, err
 	}
 	result.Share, err = b.ensureShare(ctx, options.Image, result.Shared.Handle)
@@ -111,6 +125,11 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 	}
 	if err := b.ensureProjection(ctx, result.Share, result.Shared.Capacity); err != nil {
 		return result, err
+	}
+	if source != nil {
+		if err := b.ensureRestoredVariableKey(ctx, options.Image); err != nil {
+			return result, err
+		}
 	}
 	repair, err := b.ensureConsoleKeys(ctx)
 	if err != nil {
@@ -122,8 +141,7 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 		}
 	}
 	if repair != nil {
-		// A replacement seed indicates foreign state even on a completed retry.
-		if b.state.record.Complete {
+		if source == nil && b.state.record.Complete {
 			if _, err := b.recordedSeed(ctx); err != nil {
 				return result, err
 			}
@@ -132,13 +150,20 @@ func (b bootstrapRun) finish(ctx context.Context, options initializeOptions, see
 			return result, err
 		}
 	}
+	return result, nil
+}
+
+func (b bootstrapRun) complete(ctx context.Context) error {
 	if !b.state.record.Complete {
 		b.state.record.Complete = true
 		if err := b.state.persist(ctx, b.kube, b.stages); err != nil {
-			return result, err
+			return err
 		}
 	}
-	return result, b.cleanupSeed(ctx)
+	if b.state.record.Inputs.Recovery == nil {
+		return b.cleanupSeed(ctx)
+	}
+	return nil
 }
 
 func engineEgressManifest() (kubeObject, error) {
@@ -204,14 +229,18 @@ type initializeOptions struct {
 }
 
 func (o *initializeOptions) flags(flags *flag.FlagSet) {
-	flags.StringVar(&o.Hostname, "hostname", "", "public Cloud hostname (required)")
+	o.installationFlags(flags)
 	flags.StringVar(&o.InitialConfig, "initial-config", "", "initial cloud.yaml file (required)")
+	flags.StringVar(&o.Capacity, "capacity", "10Gi", "shared filesystem capacity")
+	flags.StringVar(&o.HistoryCapacity, "history-capacity", "10Gi", "history filesystem capacity")
+}
+
+func (o *initializeOptions) installationFlags(flags *flag.FlagSet) {
+	flags.StringVar(&o.Hostname, "hostname", "", "public Cloud hostname (required)")
 	flags.StringVar(&o.IngressSecret, "ingress-tls-secret", "", "management namespace ingress TLS Secret (required)")
 	flags.StringVar(&o.PostgresSecret, "postgres-secret", "", "management namespace PostgreSQL Secret (required)")
 	flags.StringVar(&o.PasswordKey, "postgres-password-key", "password", "PostgreSQL password Secret key")
 	flags.StringVar(&o.CAKey, "postgres-ca-key", "", "optional PostgreSQL CA Secret key")
-	flags.StringVar(&o.Capacity, "capacity", "10Gi", "shared filesystem capacity")
-	flags.StringVar(&o.HistoryCapacity, "history-capacity", "10Gi", "history filesystem capacity")
 }
 
 func (o *initializeOptions) runtimeFlags(flags *flag.FlagSet) {
@@ -238,6 +267,16 @@ func (o *initializeOptions) validate() error {
 }
 
 func (o initializeOptions) validateInstallation() error {
+	if err := o.validateInstallationNames(); err != nil {
+		return err
+	}
+	if !validCapacityArgument(o.Capacity) || !validCapacityArgument(o.HistoryCapacity) {
+		return errors.New("capacities must be positive Ki, Mi, Gi or Ti quantities")
+	}
+	return nil
+}
+
+func (o initializeOptions) validateInstallationNames() error {
 	for _, argument := range []struct{ name, value string }{
 		{"hostname", o.Hostname}, {"ingress-tls-secret", o.IngressSecret}, {"postgres-secret", o.PostgresSecret},
 	} {
@@ -251,11 +290,11 @@ func (o initializeOptions) validateInstallation() error {
 	if !secretKeyArgument.MatchString(o.PasswordKey) || (o.CAKey != "" && !secretKeyArgument.MatchString(o.CAKey)) {
 		return errors.New("provide valid Secret key names for PostgreSQL inputs")
 	}
-	if !capacityArgument.MatchString(o.Capacity) || !capacityArgument.MatchString(o.HistoryCapacity) ||
-		quantityBytes(o.Capacity) == 0 || quantityBytes(o.HistoryCapacity) == 0 {
-		return errors.New("capacities must be positive Ki, Mi, Gi or Ti quantities")
-	}
 	return nil
+}
+
+func validCapacityArgument(capacity string) bool {
+	return capacityArgument.MatchString(capacity) && quantityBytes(capacity) > 0
 }
 
 var digestImage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[a-f0-9]{64}$`)

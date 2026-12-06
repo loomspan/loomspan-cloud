@@ -45,14 +45,36 @@ func (b storageBinding) facts() map[string]string {
 	}
 }
 
-func (b bootstrapRun) ensureStorage(ctx context.Context, layout storageLayout, manifest, capacity, stage string) (storageBinding, error) {
+func (b bootstrapRun) ensureStorage(ctx context.Context, layout storageLayout, manifest, capacity, stage string, restored restoredVolume) (storageBinding, error) {
 	var binding storageBinding
-	objects, err := renderManifest(manifest, "__CAPACITY__", "'"+capacity+"'", "__RECOVERY_BINDING__", "")
+	var pv kubeObject
+	prebind := ""
+	var err error
+	if restored.Handle != "" {
+		pv, err = recoveryPVManifest(layout, restored)
+		if err != nil {
+			return binding, err
+		}
+		prebind = "volumeName: " + pv.resource().name
+	}
+	objects, err := renderManifest(manifest, "__CAPACITY__", "'"+capacity+"'", "__RECOVERY_BINDING__", prebind)
 	if err != nil {
 		return binding, err
 	}
 	if _, err := b.ensureManifest(ctx, objects[0], matchesStorageClass); err != nil {
 		return binding, err
+	}
+	if pv != nil {
+		currentClaim, err := getObject(ctx, b.kube, layout.claimResource())
+		if err != nil {
+			return binding, err
+		}
+		pv, err = b.ensureManifest(ctx, pv, func(got, want kubeObject) bool {
+			return matchesRecoveryPV(got, want) && matchesRecoveryClaimRef(got, currentClaim, b.state.uid)
+		})
+		if err != nil {
+			return binding, err
+		}
 	}
 	claim, err := b.ensureManifest(ctx, objects[1], matchesClaim)
 	if err != nil {
@@ -66,7 +88,58 @@ func (b bootstrapRun) ensureStorage(ctx context.Context, layout storageLayout, m
 	if err != nil {
 		return binding, err
 	}
+	if pv != nil && (binding.PVUID != pv.uid() || binding.Handle != restored.Handle ||
+		binding.VolumeUID != restored.UID || quantityBytes(binding.Capacity) != quantityBytes(restored.Capacity)) {
+		return binding, recoveryFault(pv.resource().String(), "binding does not use the recorded restored volume")
+	}
 	return binding, b.pin(ctx, stage, binding.facts())
+}
+
+func recoveryPVManifest(layout storageLayout, restored restoredVolume) (kubeObject, error) {
+	manifest := "recovered-volume"
+	if layout == historyStorage {
+		manifest = "history-recovered-volume"
+	}
+	objects, err := renderManifest(manifest, "__CAPACITY__", "'"+restored.Capacity+"'", "__RECOVERED_VOLUME__", "'"+restored.Handle+"'")
+	if err != nil {
+		return nil, err
+	}
+	return objects[0], nil
+}
+
+func matchesRecoveryPV(got, want kubeObject) bool {
+	spec, expected := got.object("spec"), want.object("spec")
+	if quantityBytes(spec.string("capacity", "storage")) != quantityBytes(expected.string("capacity", "storage")) ||
+		spec.string("claimRef", "name") != expected.string("claimRef", "name") ||
+		spec.string("claimRef", "namespace") != expected.string("claimRef", "namespace") ||
+		spec.value("nodeAffinity") != nil || lenList(spec.value("mountOptions")) != 0 {
+		return false
+	}
+	for _, field := range []string{"accessModes", "volumeMode", "persistentVolumeReclaimPolicy", "storageClassName"} {
+		if !reflect.DeepEqual(spec.value(field), expected.value(field)) {
+			return false
+		}
+	}
+	csi, expectedCSI := spec.object("csi"), expected.object("csi")
+	if csi.value("readOnly") == false {
+		for key, value := range expectedCSI {
+			if !reflect.DeepEqual(csi[key], value) {
+				return false
+			}
+		}
+		return len(csi) == len(expectedCSI)+1
+	}
+	return reflect.DeepEqual(csi, expectedCSI)
+}
+
+func matchesRecoveryClaimRef(pv, claim kubeObject, owner string) bool {
+	claimUID := pv.string("spec", "claimRef", "uid")
+	if claim == nil {
+		return claimUID == "" && pv.string("status", "phase") != "Bound"
+	}
+	return claim.uid() != "" && claim.string("metadata", "annotations", bootstrapAnnotation) == owner &&
+		claim.string("spec", "volumeName") == pv.resource().name &&
+		(claimUID == claim.uid() || claimUID == "" && claim.string("status", "phase") != "Bound")
 }
 
 func matchesStorageClass(got, want kubeObject) bool {
@@ -81,19 +154,26 @@ func lenList(value any) int {
 }
 
 func quantityBytes(quantity string) int64 {
-	shift := 0
-	for index, suffix := range []string{"Ki", "Mi", "Gi", "Ti", "Pi", "Ei"} {
-		if strings.HasSuffix(quantity, suffix) {
-			shift = 10 * (index + 1)
-			quantity = strings.TrimSuffix(quantity, suffix)
+	multiplier := int64(1)
+	// Kubernetes can serialize a whole-byte DecimalSI request with a suffix,
+	// even when the installer submitted a plain byte count from Longhorn.
+	for _, unit := range []struct {
+		suffix     string
+		multiplier int64
+	}{
+		{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40}, {"Pi", 1 << 50}, {"Ei", 1 << 60},
+		{"k", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12}, {"P", 1e15}, {"E", 1e18},
+	} {
+		if base, ok := strings.CutSuffix(quantity, unit.suffix); ok {
+			quantity, multiplier = base, unit.multiplier
 			break
 		}
 	}
 	value, err := strconv.ParseInt(quantity, 10, 64)
-	if err != nil || value <= 0 || value > math.MaxInt64>>shift {
+	if err != nil || value <= 0 || value > math.MaxInt64/multiplier {
 		return 0
 	}
-	return value << shift
+	return value * multiplier
 }
 
 func matchesClaim(got, want kubeObject) bool {

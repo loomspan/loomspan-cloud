@@ -18,11 +18,13 @@ const usage = `Usage:
   loomspan-installer prepare --context CONTEXT
   loomspan-installer initialize --context CONTEXT --help
   loomspan-installer reconcile --context CONTEXT
+  loomspan-installer recover --context CONTEXT --help
 
 check inspects cluster prerequisites.
 prepare applies the Loomspan namespaces.
 initialize bootstraps and deploys Full Cloud, then waits for both workloads.
 reconcile updates an existing Full Cloud installation and waits for both workloads.
+recover attaches restored Full Cloud storage and waits for both workloads.
 `
 
 var objectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
@@ -49,7 +51,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 	case "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "check", "prepare", "initialize", "reconcile":
+	case "check", "prepare", "initialize", "reconcile", "recover":
 	default:
 		fmt.Fprintf(stderr, "Unknown command %q.\n%s", name, usage)
 		return 2
@@ -63,14 +65,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 	}
 	clusterContext := flags.String("context", "", "kubectl context (required)")
 	var issuer string
-	if name == "check" || name == "initialize" {
+	requiresIssuer := name == "check" || name == "initialize" || name == "recover"
+	if requiresIssuer {
 		flags.StringVar(&issuer, "cluster-issuer", "", "cert-manager ClusterIssuer name (required)")
 	}
 	var options initializeOptions
+	var recovery recoverOptions
 	if name == "initialize" {
 		options.flags(flags)
 	}
-	if name == "initialize" || name == "reconcile" {
+	if name == "recover" {
+		recovery.flags(flags, &options)
+	}
+	needsImages := name == "initialize" || name == "reconcile" || name == "recover"
+	if needsImages {
 		options.runtimeFlags(flags)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
@@ -87,7 +95,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 		fmt.Fprintln(stderr, "--context is required.")
 		return 2
 	}
-	if name == "check" || name == "initialize" {
+	if requiresIssuer {
 		if issuer == "" {
 			fmt.Fprintln(stderr, "--cluster-issuer is required.")
 			return 2
@@ -104,7 +112,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 			return 2
 		}
 	}
-	if name == "initialize" || name == "reconcile" {
+	if name == "recover" {
+		options.Issuer = issuer
+		if err := recovery.validate(flags, &options); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
+	if needsImages {
 		if err := options.selectRuntime(flags, defaults); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
@@ -135,6 +150,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 			return 1
 		}
 		fmt.Fprintf(stdout, "Full Cloud is ready. Console URL: https://%s\n", hostname)
+		return 0
+	}
+	if name == "recover" {
+		if err := recoverCluster(ctx, kube, options, recovery, prompt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Cluster recovery complete\nConsole URL: https://%s\nOpen the Console and verify each application's Serving status.\n", options.Hostname)
 		return 0
 	}
 	if err := prepare(ctx, kube); err != nil {

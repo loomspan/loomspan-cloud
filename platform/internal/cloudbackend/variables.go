@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/publicationpack"
 )
 
@@ -38,6 +39,17 @@ type postgresVariableStore struct {
 }
 
 func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher.AEAD, error) {
+	aead, err := readVariableKey(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyVariableKey(ctx, db, aead); err != nil {
+		return nil, err
+	}
+	return aead, nil
+}
+
+func readVariableKey(path string) (cipher.AEAD, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("cannot read the mounted application variable key")
@@ -45,10 +57,12 @@ func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher
 	defer file.Close()
 	keyLength := base64.StdEncoding.EncodedLen(32)
 	encoded, err := io.ReadAll(io.LimitReader(file, int64(keyLength+1)))
+	defer clear(encoded)
 	if err != nil || len(encoded) != keyLength {
 		return nil, errors.New("mounted application variable key must contain a canonical base64-encoded 32-byte key")
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(string(encoded))
+	defer clear(key)
 	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != string(encoded) {
 		return nil, errors.New("mounted application variable key must contain a canonical base64-encoded 32-byte key")
 	}
@@ -59,9 +73,6 @@ func initializeVariableKey(ctx context.Context, db *sql.DB, path string) (cipher
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, errors.New("cannot initialize application variable encryption")
-	}
-	if err := verifyVariableKey(ctx, db, aead); err != nil {
-		return nil, err
 	}
 	return aead, nil
 }
@@ -76,6 +87,14 @@ func verifyVariableKey(ctx context.Context, db *sql.DB, aead cipher.AEAD) error 
 		ON CONFLICT (singleton) DO NOTHING`, sealed); err != nil {
 		return errors.New("cannot initialize the application variable key check: " + databaseReason(err))
 	}
+	return authenticateVariableKey(ctx, db, aead)
+}
+
+type keyCheckQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func authenticateVariableKey(ctx context.Context, db keyCheckQuery, aead cipher.AEAD) error {
 	var existing []byte
 	err := db.QueryRowContext(ctx, "SELECT ciphertext FROM cloud_variable_key_check WHERE singleton").Scan(&existing)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -84,11 +103,44 @@ func verifyVariableKey(ctx context.Context, db *sql.DB, aead cipher.AEAD) error 
 	if err != nil {
 		return errors.New("cannot read the application variable key check: " + databaseReason(err))
 	}
-	plain, err := aead.Open(nil, nil, existing, authentication)
+	plain, err := aead.Open(nil, nil, existing, []byte(variableKeyCheckContext))
+	defer clear(plain)
 	if err != nil || string(plain) != variableKeyCheckText {
 		return errors.New("mounted application variable key does not match PostgreSQL; restore the original key")
 	}
 	return nil
+}
+
+// CheckRestoredVariableKey authenticates a database restored with an existing
+// check value, without allowing the normal startup initialization path.
+func CheckRestoredVariableKey(ctx context.Context, configPath string) error {
+	settings, _, err := cloudconfig.ReadStartup(configPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	db, err := connectPostgres(ctx, settings.Postgres)
+	if err != nil {
+		return errors.New("cannot connect to restored PostgreSQL: " + databaseReason(err))
+	}
+	defer db.Close()
+	return checkExistingVariableKey(ctx, db, variableKeyPath)
+}
+
+func checkExistingVariableKey(ctx context.Context, db *sql.DB, path string) error {
+	aead, err := readVariableKey(path)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, reportSQLTimeout)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return errors.New("cannot start restored application variable key check: " + databaseReason(err))
+	}
+	defer tx.Rollback()
+	return authenticateVariableKey(ctx, tx, aead)
 }
 
 func variableContext(namespace, name string) []byte {

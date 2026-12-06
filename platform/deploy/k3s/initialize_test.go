@@ -265,7 +265,7 @@ func TestGoInstallerInitializeStorage(t *testing.T) {
 	if err != nil || key(egress.resource()) == nil {
 		t.Fatal("engine egress protection was not established")
 	}
-	record, err := decodeBootstrapState(state, bootstrapStages(certificates, egress))
+	record, err := decodeBootstrapState(state, bootstrapStages(certificates, egress, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

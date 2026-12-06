@@ -309,6 +309,27 @@ Keep protected off-cluster encrypted Longhorn backups of both filesystems and th
 
 Use Longhorn's recovery procedure to reattach the surviving encrypted volumes or restore their backups as detached encrypted Longhorn volumes. The shared data volume uses RWX and the history volume uses RWO. Keep the saved passphrase available and inspect the names, sizes and encryption. Restore the matching Postgres database, prepare the namespaces, provision fresh ingress and database Secrets, and select the replacement cluster's issuer. Recover provisions new engine and retention TLS credentials and a new environment Console key. The application variable Secret uses the original key from the restored shared data volume.
 
+### Recover from a Cloud checkout
+
+Run from `platform` on Linux or inside WSL2 after Prepare. Use the matching Postgres backup with its original variable-key check value, the restored Longhorn handles, the original volume passphrase, and fresh operator Secrets for the replacement cluster.
+
+```sh
+go run ./cmd/loomspan-installer recover --context CONTEXT --cluster-issuer ISSUER \
+  --hostname CLOUD_HOSTNAME --backend-image BACKEND_IMAGE --engine-image ENGINE_IMAGE \
+  --ingress-tls-secret INGRESS_TLS_SECRET --postgres-secret POSTGRES_SECRET \
+  --recovered-volume SHARED_VOLUME --recovered-history-volume HISTORY_VOLUME
+```
+
+When starting both histories empty, use `--empty-history` in place of `--recovered-history-volume HISTORY_VOLUME`. A new encrypted history claim defaults to `10Gi`; set `--history-capacity` for that case if needed. Restore the shared filesystem and matching Postgres database in either case. Use `--postgres-password-key` for a selected password key and `--postgres-ca-key` for an optional CA. A packaged installer supplies the image digests for either omitted image flag.
+
+Recover checks that the selected volumes are detached and unused on first binding. It reuses the exact recorded bindings after interruption. Enter the original passphrase at the hidden prompt when requested. The installer validates the restored SQLite database or the explicitly selected empty history, rebuilds the trace-only projection and reads the original application-variable key from a temporary read-only mount. A short-lived backend Pod authenticates the key against the existing Postgres check record in a read-only transaction. Recover removes its temporary Pods before applying the runtime workloads. The selected context needs permission to create, inspect and delete those Pods and read the protected copy by exec. Certificate admission is checked on each invocation.
+
+Retry with the original sources and options after correcting a prerequisite or database fault. Preserve the retained volumes and credentials. An unusable history backup requires choosing the empty-history path before starting that recovery. Inspect a terminal initializer Job or conflicting recorded identity before trying to resume. A workload timeout leaves the completed storage state for Recover retry or ordinary Reconcile.
+
+After both requested deployment revisions are Ready, the installer prints `Cluster recovery complete` and the Console URL. Open the Console and verify each application's **Serving status**, which may still show a pending restore. After each application is serving, check a retained pack, a previously uploaded trace and its existing invocation and operation records. In the explicit empty-history case verify both histories initially contain no records and the recovered shared data remains usable.
+
+### PowerShell recovery
+
 ```powershell
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -RecoveredHistoryVolume $restoredHistoryVolume
 ```
@@ -323,7 +344,7 @@ If the history backup is unusable, choose empty history explicitly. This provisi
 & ./deploy/k3s/install.ps1 @install -Mode Recover -RecoveredVolume $restoredVolume -StartEmptyHistory
 ```
 
-Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. The [Go Recover ticket](../../../ai/thoughts/tickets/PR-2.5.5-recover-cluster.md) owns the replacement-cluster procedure that establishes new resource identities with the original variable key.
+Initialize creates the variable key once. Go Reconcile verifies the immutable Secret against the identity in the completed bootstrap record. If that Secret is lost or replaced, stop Go and preserve the original key file, both volumes, and the corresponding Postgres backup for explicit recovery. Follow the [Go replacement-cluster procedure](#recover-from-a-cloud-checkout) to establish new resource identities with the original variable key.
 
 For an installation made with the PowerShell entry point, stop Go after losing the Secret and have the authorized storage operator restore the original file from the protected volume or matching backup. Read it from a temporary Pod scoped to the read-only `operator-recovery` subdirectory. Recreate an immutable Opaque Secret named `loomspan-variable-encryption-key` in `loomspan-management` with the exact file bytes in `stringData.key`, submitting the object through kubectl stdin. Remove the temporary Pod, run PowerShell Reconcile and restart Go. The key file holds a canonical base64 string for 32 random bytes. Go requires the original key to authenticate the check value in Postgres before it becomes ready. Keep the key out of shell arguments and output, store no exported Secret manifests, and record only equality and readiness results. Key rotation is outside V1.
 

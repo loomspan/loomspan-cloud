@@ -31,6 +31,44 @@ func writeFixtureVariableKey(t *testing.T, path string, fill byte) {
 	}
 }
 
+func TestRestoredVariableKeyVerificationIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "restored_key")
+	db := openFixture(t, ctx, fixture)
+	defer db.Close()
+	keyPath := filepath.Join(t.TempDir(), "key")
+	writeFixtureVariableKey(t, keyPath, 17)
+	if err := checkExistingVariableKey(ctx, db, keyPath); err == nil {
+		t.Fatal("recovery accepted a database without the key-check schema")
+	}
+	sqlExec(t, db, "CREATE TABLE cloud_variable_key_check (singleton boolean PRIMARY KEY CHECK (singleton), ciphertext bytea NOT NULL)")
+	sqlExec(t, db, "CREATE TABLE cloud_application_variables (name text)")
+	if err := checkExistingVariableKey(ctx, db, keyPath); err == nil || !strings.Contains(err.Error(), "key check is missing") {
+		t.Fatal("recovery accepted a database without the original singleton")
+	}
+	assertCount(t, db, "SELECT count(*) FROM cloud_variable_key_check", 0)
+	if _, err := initializeVariableKey(ctx, db, keyPath); err != nil {
+		t.Fatal("ordinary startup could not create fixture check:", err)
+	}
+	var original []byte
+	if err := db.QueryRowContext(ctx, "SELECT ciphertext FROM cloud_variable_key_check WHERE singleton").Scan(&original); err != nil {
+		t.Fatal("could not read the original fixture check")
+	}
+	if err := checkExistingVariableKey(ctx, db, keyPath); err != nil {
+		t.Fatal("recovery rejected the original key:", err)
+	}
+	writeFixtureVariableKey(t, keyPath, 18)
+	if err := checkExistingVariableKey(ctx, db, keyPath); err == nil || !strings.Contains(err.Error(), "does not match PostgreSQL") {
+		t.Fatal("recovery accepted a different canonical key")
+	}
+	var actual []byte
+	if err := db.QueryRowContext(ctx, "SELECT ciphertext FROM cloud_variable_key_check WHERE singleton").Scan(&actual); err != nil ||
+		!bytes.Equal(actual, original) {
+		t.Fatal("recovery changed the original fixture check")
+	}
+}
+
 func TestPostgresApplicationVariablesIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()

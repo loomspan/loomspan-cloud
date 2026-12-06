@@ -54,6 +54,9 @@ func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, e
 		return initializeOptions{}, err
 	}
 	if !state.record.Complete {
+		if state.record.Inputs.Recovery != nil {
+			return initializeOptions{}, fmt.Errorf("%s: recovery is incomplete; finish Recover with the original inputs", stateResource)
+		}
 		return initializeOptions{}, fmt.Errorf("%s: bootstrap is incomplete; finish Initialize with the original inputs", stateResource)
 	}
 	inputs := state.record.Inputs
@@ -62,9 +65,17 @@ func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, e
 		PostgresSecret: inputs.PostgresSecret, PasswordKey: inputs.PasswordKey, CAKey: inputs.CAKey,
 		Capacity: inputs.Capacity, HistoryCapacity: inputs.HistoryCapacity,
 	}
-	digest, digestErr := hex.DecodeString(inputs.ConfigDigest)
-	if err := options.validateInstallation(); err != nil || !validResourceName(options.Issuer) ||
-		!imageArgument.MatchString(options.Image) || digestErr != nil || len(digest) != 32 {
+	source := inputs.Recovery
+	validStorage := false
+	if source == nil {
+		digest, err := hex.DecodeString(inputs.ConfigDigest)
+		validStorage = err == nil && len(digest) == 32 &&
+			validCapacityArgument(options.Capacity) && validCapacityArgument(options.HistoryCapacity)
+	} else {
+		validStorage = source.valid(inputs)
+	}
+	if err := options.validateInstallationNames(); err != nil || !validResourceName(options.Issuer) ||
+		!imageArgument.MatchString(options.Image) || !validStorage {
 		return initializeOptions{}, recoveryFault(stateResource.String(), "invalid recorded installation inputs")
 	}
 	namespaces, certificates, err := initializePreflight(ctx, kube, options)
@@ -83,18 +94,30 @@ func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, e
 	if err != nil {
 		return initializeOptions{}, err
 	}
-	stages := bootstrapStages(certificates, egress)
+	stages := bootstrapStages(certificates, egress, source)
 	if err := state.validateStages(stages); err != nil {
 		return initializeOptions{}, err
 	}
-	if err := inspectBootstrapResidue(ctx, kube, stages, state); err != nil {
+	if source != nil {
+		observed, err := readRecoverySource(ctx, kube, state, recoverOptions{source.Shared.Handle, source.History.Handle, source.EmptyHistory})
+		if err != nil {
+			return initializeOptions{}, err
+		}
+		if observed != *source {
+			return initializeOptions{}, recoveryFault(stateResource.String(), "recorded restored volume identities changed")
+		}
+	}
+	if err := inspectBootstrapResidue(ctx, kube, stages, state, source); err != nil {
 		return initializeOptions{}, err
 	}
 	// The complete checkpoint list permits verification, seed cleanup and
 	// marker-bound Console copy repair, but prevents provisioning new storage.
 	run := bootstrapRun{kube: kube, stages: stages, state: state}
 	_, err = run.finish(ctx, options, nil, nil, egress, certificates, nil)
-	return options, err
+	if err != nil {
+		return initializeOptions{}, err
+	}
+	return options, run.complete(ctx)
 }
 
 func drainForPolicy(ctx context.Context, kube kubectl, budgets invokeBudgets) (map[kubeResource]kubeObject, error) {

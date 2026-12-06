@@ -23,6 +23,7 @@ type bootstrapInputs struct {
 	ConfigDigest                                                               string
 	Issuer, Hostname, Image, IngressSecret, PostgresSecret, PasswordKey, CAKey string
 	Capacity, HistoryCapacity                                                  string
+	Recovery                                                                   *recoverySource `json:",omitempty"`
 }
 
 type checkpoint struct {
@@ -51,18 +52,30 @@ type bootstrapStage struct {
 
 // Each stage is recorded before a dependent stage starts. A missing UID on a
 // virtual stage indicates it records controller-owned relationships instead.
-func bootstrapStages(certificates []kubeObject, egress kubeObject) []bootstrapStage {
+func bootstrapStages(certificates []kubeObject, egress kubeObject, source *recoverySource) []bootstrapStage {
 	historyClass, historyPVC := historyStorage.classResource(), historyStorage.claimResource()
 	sharedClass, sharedPVC := sharedStorage.classResource(), sharedStorage.claimResource()
 	managed := func(r kubeResource) bootstrapStage { return bootstrapStage{name: r.String(), resource: r} }
-	stages := []bootstrapStage{
-		managed(egress.resource()), managed(passphraseResource), managed(variableKeyResource), managed(seedResource),
-		managed(historyClass), managed(historyPVC), {name: "history binding"}, managed(historyJobResource),
-		managed(sharedClass), managed(sharedPVC), {name: "shared binding"}, managed(sharedJobResource),
-		managed(keepaliveResource), {name: "NFS share"}, managed(tracePVResource), managed(traceClaimResource),
-		{name: "trace binding"}, managed(consoleResource(managementNamespace)), managed(consoleResource(engineNamespace)),
-		managed(consoleMarkerResource),
+	stages := []bootstrapStage{managed(egress.resource()), managed(passphraseResource)}
+	if source == nil {
+		stages = append(stages, managed(variableKeyResource), managed(seedResource))
 	}
+	stages = append(stages, managed(historyClass))
+	if source != nil && !source.EmptyHistory {
+		stages = append(stages, managed(historyRecoveryPV))
+	}
+	stages = append(stages, managed(historyPVC), bootstrapStage{name: "history binding"}, managed(historyJobResource), managed(sharedClass))
+	if source != nil {
+		stages = append(stages, managed(sharedRecoveryPV))
+	}
+	stages = append(stages,
+		managed(sharedPVC), bootstrapStage{name: "shared binding"}, managed(sharedJobResource),
+		managed(keepaliveResource), bootstrapStage{name: "NFS share"}, managed(tracePVResource), managed(traceClaimResource),
+		bootstrapStage{name: "trace binding"})
+	if source != nil {
+		stages = append(stages, managed(variableKeyResource))
+	}
+	stages = append(stages, managed(consoleResource(managementNamespace)), managed(consoleResource(engineNamespace)), managed(consoleMarkerResource))
 	for _, cert := range certificates {
 		stages = append(stages, managed(cert.resource()))
 	}
@@ -246,7 +259,14 @@ func ownedObjectExists(ctx context.Context, kube kubectl, r kubeResource) (bool,
 	return obj != nil, err
 }
 
-func inspectBootstrapResidue(ctx context.Context, kube kubectl, stages []bootstrapStage, state *bootstrapState) error {
+func inspectBootstrapResidue(ctx context.Context, kube kubectl, stages []bootstrapStage, state *bootstrapState, source *recoverySource) error {
+	if source != nil {
+		if exists, err := ownedObjectExists(ctx, kube, seedResource); err != nil {
+			return err
+		} else if exists {
+			return recoveryFault(seedResource.String(), "recovery requires the original mounted config and no initialization seed")
+		}
+	}
 	entries := 0
 	ownership := ""
 	if state != nil {
@@ -306,12 +326,15 @@ func inspectBootstrapResidue(ctx context.Context, kube kubectl, stages []bootstr
 	}
 	for _, pv := range pvs {
 		name := pv.string("metadata", "name")
+		if err := inspectRecoveryReference(pv, state, stages, associatedClaims, source); err != nil {
+			return err
+		}
 		if name == tracePVResource.name {
 			// The explicit trace PV stage checks its ownership above and its geometry below.
 			continue
 		}
-		if name == "loomspan-recovered-data" || name == "loomspan-recovered-history" {
-			return recoveryFault("pv/"+name, "retained recovery volume already exists")
+		if name == sharedRecoveryPV.name || name == historyRecoveryPV.name {
+			continue
 		}
 		for _, layout := range []storageLayout{historyStorage, sharedStorage} {
 			claimResource := layout.claimResource()

@@ -95,16 +95,21 @@ func (b bootstrapRun) ensureVariableKey(ctx context.Context) error {
 		defer clear(key[:])
 		expected = base64.StdEncoding.EncodeToString(key[:])
 		return immutableSecret(variableKeyResource, map[string]any{"key": expected}), nil
-	}, func(object kubeObject) bool {
-		key := secretBytes(object, "key")
-		defer clear(key)
-		decoded, err := base64.StdEncoding.Strict().DecodeString(string(key))
-		defer clear(decoded)
-		return object.value("immutable") == true && object.string("type") == "Opaque" && len(object.object("data")) == 1 &&
-			err == nil && len(decoded) == 32 && base64.StdEncoding.EncodeToString(decoded) == string(key) &&
-			(expected == "" || subtle.ConstantTimeCompare([]byte(expected), key) == 1)
-	})
+	}, func(object kubeObject) bool { return matchesVariableKey(object, []byte(expected)) })
 	return err
+}
+
+func canonicalVariableKey(key []byte) bool {
+	decoded, err := base64.StdEncoding.Strict().DecodeString(string(key))
+	defer clear(decoded)
+	return err == nil && len(decoded) == 32 && base64.StdEncoding.EncodeToString(decoded) == string(key)
+}
+
+func matchesVariableKey(object kubeObject, expected []byte) bool {
+	key := secretBytes(object, "key")
+	defer clear(key)
+	return object.value("immutable") == true && object.string("type") == "Opaque" && len(object.object("data")) == 1 &&
+		canonicalVariableKey(key) && (len(expected) == 0 || subtle.ConstantTimeCompare(expected, key) == 1)
 }
 
 func consoleSecretValue(object kubeObject, resource kubeResource) ([]byte, error) {

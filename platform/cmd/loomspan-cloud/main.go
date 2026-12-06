@@ -43,6 +43,16 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--check-restored-variable-key" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := cloudbackend.CheckRestoredVariableKey(ctx, cloudconfig.DefaultPath)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--initialize-history" || os.Args[1] == "--check-history") {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		operation := cloudbackend.CheckApplicationHistory
@@ -90,7 +100,7 @@ func startupArguments(args []string) (cloudbackend.StartupDependencies, error) {
 		return cloudbackend.StartupDependencies{}, nil
 	}
 	if len(args) != 3 || args[0] != "--expect-mission-timeout" {
-		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --run-retention-pass | --expect-mission-timeout DEFAULT MAXIMUM]")
+		return cloudbackend.StartupDependencies{}, fmt.Errorf("usage: loomspan-cloud [--version | --print-invoke-budgets | --initialize-history | --check-history | --check-restored-variable-key | --run-retention-pass | --expect-mission-timeout DEFAULT MAXIMUM]")
 	}
 	defaultTimeout, defaultErr := time.ParseDuration(args[1])
 	maximum, maximumErr := time.ParseDuration(args[2])
