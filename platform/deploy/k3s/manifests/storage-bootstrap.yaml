@@ -61,6 +61,10 @@ spec:
                 install -m 0640 -o 0 -g 10001 /initial/cloud.yaml "$tmp"
                 ln "$tmp" /data/config/cloud.yaml
               fi
+              if [ "__RECOVERY__" = "false" ]; then
+                test ! -L /data/config/cloud.yaml
+                cmp -s /initial/cloud.yaml /data/config/cloud.yaml
+              fi
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false

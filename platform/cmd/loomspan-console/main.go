@@ -48,7 +48,7 @@ func main() {
 				Output:      os.Stdout,
 				OpenBrowser: browseropen.Open,
 				PromptApplicationKey: func(context.Context) ([]byte, error) {
-					return credentialprompt.Read(os.Stdin, os.Stderr)
+					return credentialprompt.Read(os.Stdin, os.Stderr, "Application key", "application-key")
 				},
 			})
 		},

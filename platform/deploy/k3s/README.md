@@ -51,6 +51,22 @@ go run ./cmd/loomspan-installer prepare --context CONTEXT
 
 `prepare` applies the two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
 
+### Bootstrap storage and credentials from a Cloud checkout
+
+After Prepare and Secret provisioning, run the Go initializer from `platform` on Linux or inside WSL2. Use a candidate backend image that every cluster node can pull. Create `cloud.yaml` from [the example](cloud.example.yaml).
+
+```sh
+go run ./cmd/loomspan-installer initialize --context CONTEXT --cluster-issuer ISSUER \
+  --hostname CLOUD_HOSTNAME --backend-image BACKEND_IMAGE --initial-config PATH_TO_CLOUD_YAML \
+  --ingress-tls-secret INGRESS_TLS_SECRET --postgres-secret POSTGRES_SECRET
+```
+
+Both volumes default to `10Gi`. Use `--capacity` for shared data and `--history-capacity` for SQLite history. Use `--postgres-password-key` to select a key other than `password`, and `--postgres-ca-key` to select an optional CA. Initialize rechecks the selected cluster, both namespaces, engine policy, input Secrets and Certificate admission every time. Enter the externally saved Longhorn passphrase at the hidden prompt. The initializer uses it for both encrypted volumes. The application-variable key and the shared Console key are generated separately.
+
+Initialize waits for the storage bindings and bootstrap Jobs and records their identities. It seeds the durable YAML and protected variable key copy, initializes both history tables, and prepares the trace-only engine mount. This stage requests the installation Certificates and reports storage and credential completion. The deployment stage will report the Console URL after workloads become Ready.
+
+After interruption, rerun with the same inputs and seed file. The initializer verifies the recorded prefix and continues at the first incomplete step. A recorded passphrase Secret skips the prompt. A completed bootstrap can also finish deleting its original temporary seed. Inspect and recover a lost or replaced recorded resource, a failed initializer Job, or a conflicting Console key before retrying. Preserve both volumes and the original keys. The fixture tests exercise these decisions locally. Verify actual mounted files and cross-node storage behavior on a disposable cluster using the [live storage probe](#shared-trace-visibility-rename-and-locking).
+
 ## Cloud sign-in and companion OAuth
 
 The shared `POST /mcp` route uses the larger of the public Invoke budget and

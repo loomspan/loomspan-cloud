@@ -49,6 +49,9 @@ type fixture struct {
 	PolicyJSON                string
 	PolicyError               string
 	Lingering                 int
+	Bootstrap                 bool
+	NextBootstrapUID          int
+	SeededConfig              string
 }
 
 type kubeEvent struct {
@@ -530,6 +533,17 @@ func TestInstallerRejectsStorageDrift(t *testing.T) {
 
 func assertHistoryBootstrap(t *testing.T, installed fixture, operation, handle string) {
 	t.Helper()
+	assertHistoryMount(t, installed, operation)
+	state := child(installed.Objects["configmap/"+managementNS+"/loomspan-storage-state"], "data")
+	if state["historyVolumeHandle"] != handle || state["historyVolumeUID"] == "" ||
+		state["historyClaimUID"] == "" || state["historyPvUID"] == "" || state["historyStorageClassUID"] == "" ||
+		state["volumeHandle"] == handle {
+		t.Fatal("storage state must track distinct history and data bindings")
+	}
+}
+
+func assertHistoryMount(t *testing.T, installed fixture, operation string) {
+	t.Helper()
 	job := installed.Objects["job/"+managementNS+"/loomspan-history-bootstrap"]
 	pod := child(child(child(job, "spec"), "template"), "spec")
 	container := pod["containers"].([]any)[0].(map[string]any)
@@ -543,12 +557,6 @@ func assertHistoryBootstrap(t *testing.T, installed fixture, operation, handle s
 	if !equalStrings(child(bound, "spec")["accessModes"], "ReadWriteOnce") ||
 		child(bound, "spec")["storageClassName"] != historyClass {
 		t.Fatal("history claim must be a dedicated RWO claim")
-	}
-	state := child(installed.Objects["configmap/"+managementNS+"/loomspan-storage-state"], "data")
-	if state["historyVolumeHandle"] != handle || state["historyVolumeUID"] == "" ||
-		state["historyClaimUID"] == "" || state["historyPvUID"] == "" || state["historyStorageClassUID"] == "" ||
-		state["volumeHandle"] == handle {
-		t.Fatal("storage state must track distinct history and data bindings")
 	}
 }
 
@@ -1201,6 +1209,7 @@ func runFakeKube(dir string, args []string) error {
 	event := kubeEvent{Args: args}
 	var rawConsoleKey string
 	var rawVariableKey string
+	var rawPassphrase string
 	decoder := yaml.NewDecoder(strings.NewReader(string(raw)))
 	for {
 		var obj document
@@ -1221,6 +1230,7 @@ func runFakeKube(dir string, args []string) error {
 			data["key"] = err == nil && len(decoded) == 32 && base64.StdEncoding.EncodeToString(decoded) == rawVariableKey
 		} else if obj["kind"] == "Secret" {
 			data := child(obj, "stringData")
+			rawPassphrase, _ = data["CRYPTO_KEY_VALUE"].(string)
 			data["CRYPTO_KEY_VALUE"] = data["CRYPTO_KEY_VALUE"] == fakePassphrase
 		}
 		event.Documents = append(event.Documents, obj)
@@ -1239,6 +1249,12 @@ func runFakeKube(dir string, args []string) error {
 		return err
 	}
 	action := args[2]
+	if f.Bootstrap {
+		handled, err := runFakeBootstrap(dir, &f, event, rawConsoleKey, rawVariableKey, rawPassphrase)
+		if handled {
+			return err
+		}
+	}
 	switch action {
 	case "get":
 		kind, name, namespace := args[3], "", ""
@@ -1260,7 +1276,7 @@ func runFakeKube(dir string, args []string) error {
 			return err
 		}
 		if name == "" {
-			var items []document
+			items := []document{}
 			if kind == "pod" && f.Lingering > 0 {
 				f.Lingering--
 				if err := writeFixture(dir, f); err != nil {

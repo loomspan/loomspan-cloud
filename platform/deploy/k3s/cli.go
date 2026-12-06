@@ -6,22 +6,33 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"strings"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/credentialprompt"
 )
 
 const usage = `Usage:
   loomspan-installer check --context CONTEXT --cluster-issuer ISSUER
   loomspan-installer prepare --context CONTEXT
+  loomspan-installer initialize --context CONTEXT --help
 
 check inspects cluster prerequisites.
 prepare applies the Loomspan namespaces.
+initialize bootstraps installation storage and credentials.
 `
 
 var objectName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 // Run executes an installer command and returns its process exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return run(ctx, args, stdout, stderr, func() ([]byte, error) {
+		return credentialprompt.ReadInterruptible(ctx, os.Stdin, os.Stderr, "Saved Longhorn volume passphrase", "Longhorn volume passphrase")
+	})
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, prompt func() ([]byte, error)) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -31,7 +42,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
-	case "check", "prepare":
+	case "check", "prepare", "initialize":
 	default:
 		fmt.Fprintf(stderr, "Unknown command %q.\n%s", name, usage)
 		return 2
@@ -45,8 +56,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	clusterContext := flags.String("context", "", "kubectl context (required)")
 	var issuer string
-	if name == "check" {
+	if name != "prepare" {
 		flags.StringVar(&issuer, "cluster-issuer", "", "cert-manager ClusterIssuer name (required)")
+	}
+	var options initializeOptions
+	if name == "initialize" {
+		options.flags(flags)
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -62,7 +77,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--context is required.")
 		return 2
 	}
-	if name == "check" {
+	if name != "prepare" {
 		if issuer == "" {
 			fmt.Fprintln(stderr, "--cluster-issuer is required.")
 			return 2
@@ -72,11 +87,26 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if name == "initialize" {
+		options.Issuer = issuer
+		if err := options.validate(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 
 	fmt.Fprintf(stdout, "Context: %s\n", *clusterContext)
 	kube := kubectl{contextName: *clusterContext}
 	if name == "check" {
 		return check(ctx, kube, issuer, stdout)
+	}
+	if name == "initialize" {
+		if _, err := initialize(ctx, kube, options, prompt); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "Storage and credential bootstrap complete.")
+		return 0
 	}
 	if err := prepare(ctx, kube); err != nil {
 		fmt.Fprintln(stderr, err)

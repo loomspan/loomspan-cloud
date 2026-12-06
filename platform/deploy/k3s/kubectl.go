@@ -21,8 +21,12 @@ type kubectl struct {
 }
 
 func (k kubectl) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	return k.runWithin(ctx, 30*time.Second, stdin, args...)
+}
+
+func (k kubectl) runWithin(ctx context.Context, timeout time.Duration, stdin io.Reader, args ...string) ([]byte, error) {
 	// Bound command startup and credential helpers as well as individual API requests.
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, "kubectl", append([]string{"--context", k.contextName}, args...)...)
 	command.Stdin = stdin
