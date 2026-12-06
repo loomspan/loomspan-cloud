@@ -38,6 +38,19 @@ The build exports the locked source, builds its pinned JSLT and starter in an is
 - Configure the dedicated Supabase issuer using [Cloud sign-in and companion OAuth](#cloud-sign-in-and-companion-oauth).
 - Install cert-manager with a Ready, operator-designated `$clusterIssuer` ClusterIssuer that signs all three engine credentials and supplies the installation trust bundle in `ca.crt`. It must support DNS SANs, URI SANs and separate TLS client and server usages. Keep its private issuer key and authority under the installation's credential policy.
 
+### Check and Prepare from a Cloud checkout
+
+From `platform` on a Linux administration host or inside WSL2, use the existing kubeconfig and kubectl. Replace `CONTEXT` and `ISSUER` with the target context and designated cert-manager ClusterIssuer.
+
+```sh
+go run ./cmd/loomspan-installer check --context CONTEXT --cluster-issuer ISSUER
+go run ./cmd/loomspan-installer prepare --context CONTEXT
+```
+
+`check` is optional and can run before either namespace exists. It reads named Kubernetes resources and reports `verified` for observed API evidence, `missing` for absent prerequisites or capabilities, and `unverified` for failed inspections or prerequisites that need a live observation. Missing prerequisites and failed API inspections produce a nonzero exit. Verify cross-node locking and atomic rename using the [live storage probe](#shared-trace-visibility-rename-and-locking).
+
+`prepare` applies the two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
+
 ## Cloud sign-in and companion OAuth
 
 The shared `POST /mcp` route uses the larger of the public Invoke budget and

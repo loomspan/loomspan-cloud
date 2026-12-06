@@ -39,14 +39,16 @@ const (
 type document = map[string]any
 
 type fixture struct {
-	Objects     map[string]document
-	Devices     map[string]document
-	Forbid      string
-	Fail        string
-	RecoveryKey string
-	PolicyJSON  string
-	PolicyError string
-	Lingering   int
+	Objects                   map[string]document
+	Devices                   map[string]document
+	Forbid                    string
+	Malformed                 string
+	Fail                      string
+	EngineEnforcementOverride string
+	RecoveryKey               string
+	PolicyJSON                string
+	PolicyError               string
+	Lingering                 int
 }
 
 type kubeEvent struct {
@@ -1020,6 +1022,21 @@ func setupInstaller(t *testing.T) installerFixture {
 	if err != nil {
 		t.Skip("PowerShell 7.4+ is required to execute the K3s installer")
 	}
+	test := setupKubectlFixture(t)
+	test.pwsh = pwsh
+	test.installer, err = filepath.Abs("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test.sample, err = filepath.Abs("cloud.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return test
+}
+
+func setupKubectlFixture(t *testing.T) installerFixture {
+	t.Helper()
 	dir := t.TempDir()
 	executable, err := os.Executable()
 	if err != nil {
@@ -1036,15 +1053,7 @@ func setupInstaller(t *testing.T) installerFixture {
 	if err := os.WriteFile(filepath.Join(dir, name), code, 0700); err != nil {
 		t.Fatal(err)
 	}
-	installer, err := filepath.Abs("install.ps1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sample, err := filepath.Abs("cloud.example.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	test := installerFixture{dir: dir, pwsh: pwsh, installer: installer, sample: sample}
+	test := installerFixture{dir: dir}
 	test.write(t, newFixture(t))
 	return test
 }
@@ -1246,6 +1255,10 @@ func runFakeKube(dir string, args []string) error {
 		if f.Forbid == key {
 			return fmt.Errorf("Forbidden")
 		}
+		if f.Malformed == key {
+			_, err := io.WriteString(os.Stdout, "{malformed")
+			return err
+		}
 		if name == "" {
 			var items []document
 			if kind == "pod" && f.Lingering > 0 {
@@ -1356,13 +1369,48 @@ func runFakeKube(dir string, args []string) error {
 			return fmt.Errorf("Conflict")
 		}
 		if !slices.Contains(args, "--dry-run=server") {
+			var appliedNamespaces []document
 			for _, obj := range event.Documents {
+				if obj["kind"] == "Namespace" {
+					meta := child(obj, "metadata")
+					key := fmt.Sprintf("namespace//%s", meta["name"])
+					if existing := f.Objects[key]; existing != nil {
+						existingMeta := child(existing, "metadata")
+						if existingMeta == nil {
+							existingMeta = document{}
+							existing["metadata"] = existingMeta
+						}
+						if incoming := child(meta, "labels"); len(incoming) != 0 {
+							labels := child(existingMeta, "labels")
+							if labels == nil {
+								labels = document{}
+								existingMeta["labels"] = labels
+							}
+							for name, value := range incoming {
+								labels[name] = value
+							}
+						}
+					} else {
+						f.Objects[key] = obj
+					}
+					if key == "namespace//"+engineNS && f.EngineEnforcementOverride != "" {
+						labels := child(child(f.Objects[key], "metadata"), "labels")
+						labels["pod-security.kubernetes.io/enforce"] = f.EngineEnforcementOverride
+					}
+					appliedNamespaces = append(appliedNamespaces, f.Objects[key])
+					continue
+				}
 				kinds := map[string]string{"Deployment": "deployment", "NetworkPolicy": "networkpolicy", "Certificate": "certificate", "CronJob": "cronjob",
 					"Service": "service", "IngressRoute": "ingressroute"}
 				kind := kinds[obj["kind"].(string)]
 				if kind != "" {
 					meta := child(obj, "metadata")
 					f.Objects[fmt.Sprintf("%s/%s/%s", kind, meta["namespace"], meta["name"])] = obj
+				}
+			}
+			if slices.Contains(args, "json") && len(appliedNamespaces) != 0 {
+				if err := json.NewEncoder(os.Stdout).Encode(document{"kind": "List", "apiVersion": "v1", "items": appliedNamespaces}); err != nil {
+					return err
 				}
 			}
 		}
@@ -1426,7 +1474,9 @@ func newFixture(t *testing.T) fixture {
 		"daemonset/" + longhornNS + "/longhorn-manager": {"spec": document{"template": document{"spec": document{"containers": []document{
 			{"name": "longhorn-manager", "image": "longhorn/longhorn-manager:v1.13.0"},
 		}}}}, "status": document{"numberReady": 1}},
-		"namespace//" + engineNS: {"metadata": document{"labels": document{"pod-security.kubernetes.io/enforce": "restricted"}}},
+		"namespace//" + engineNS: {"apiVersion": "v1", "kind": "Namespace", "metadata": document{
+			"name": engineNS, "labels": document{"pod-security.kubernetes.io/enforce": "restricted"},
+		}},
 		"secret/" + managementNS + "/fixture-ingress": {"type": "kubernetes.io/tls", "data": document{
 			"tls.crt": encodePEM("CERTIFICATE", der), "tls.key": encodePEM("PRIVATE KEY", private),
 		}},
