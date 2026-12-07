@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -16,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpadapter/mcptest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
@@ -334,12 +333,8 @@ func TestCloudMCPSavedUploadTransportLimit(t *testing.T) {
 	fixture := startSavedMCPFixture(t, t.TempDir())
 	ns := fixture.namespace
 	const id = "trace-cloud-transport-size"
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "canonical-concurrent-contract.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := frameworktest.TraceWithVersion(t, "canonical-concurrent-contract", release.FrameworkCompatibilityVersion())
 	raw := bytes.ReplaceAll(data, []byte("canonical-concurrent-contract"), []byte("cloud-transport-size"))
-	raw = bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.FrameworkCompatibilityVersion()), 1)
 	raw = mcptest.PadNDJSON(t, raw, (24<<20)+1024)
 	next := *fixture.backend.runtime.Load()
 	next.Reloadable = savedUploadQuotas(t, 32<<20, "")

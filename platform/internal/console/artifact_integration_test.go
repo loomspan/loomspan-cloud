@@ -23,6 +23,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/profile"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
@@ -211,14 +212,8 @@ type artifactTestServer struct {
 
 func newArtifactTestServer(t *testing.T, artifactBody []byte) *artifactTestServer {
 	t.Helper()
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatalf("read Java-produced trace fixture: %v", err)
-	}
 	if artifactBody == nil {
-		artifactBody = bytes.Replace(fixture,
-			[]byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-			[]byte(`"consoleCompatibilityVersion":"development"`), 1)
+		artifactBody = frameworktest.TraceWithVersion(t, "single-attempt-success", "development")
 	}
 	traceMetadata := fmt.Sprintf(
 		`{"targetScopeId":"scope-1","traceId":"trace-single-attempt-success","sessionId":"session-single-attempt-success","entrySkill":"default:check-dns","outcome":"SUCCEEDED","finalizedAt":"2026-07-24T12:00:00Z","sizeBytes":%d,"persistencePolicy":"ALWAYS","applicationTraceExpiresAt":"2026-08-01T12:00:00Z"}`,
@@ -967,13 +962,7 @@ func fixtureSHA256(t *testing.T, override []byte) string {
 	if override != nil {
 		data = override
 	} else {
-		fixture, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-		if err != nil {
-			t.Fatalf("read fixture: %v", err)
-		}
-		data = bytes.Replace(fixture,
-			[]byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-			[]byte(`"consoleCompatibilityVersion":"development"`), 1)
+		data = frameworktest.TraceWithVersion(t, "single-attempt-success", "development")
 	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

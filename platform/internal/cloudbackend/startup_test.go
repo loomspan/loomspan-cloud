@@ -207,12 +207,7 @@ func TestConfigReloadPublishesOneSnapshot(t *testing.T) {
 	if old.SavedUploads == nil {
 		t.Fatal("startup omitted saved uploads")
 	}
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	encodedVersion := `"consoleCompatibilityVersion":` + strconv.Quote(release.FrameworkCompatibilityVersion())
-	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(encodedVersion), 1)
+	raw := savedUploadFixtureBytes(t)
 	saved, domain := old.SavedUploads.Save(ctx, savedupload.SaveRequest{
 		Namespace: "u1-sales", Raw: bytes.NewReader(raw), DeclaredLength: int64(len(raw)),
 	})

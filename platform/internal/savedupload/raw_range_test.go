@@ -6,13 +6,14 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
 func TestPersistentRawTraceRangeRejectsSameSizeReplacement(t *testing.T) {
 	original := fixture(t)
 	replacement := bytes.ReplaceAll(original, []byte("test-entry"), []byte("next-entry"))
-	store := New(temporaryRoot(t), traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), 0)
+	store := New(temporaryRoot(t), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), 0)
 	first, domain := store.Save(t.Context(), saveRequest(destination, original, confirmed))
 	requireSuccess(t, domain)
 	read := func(continuation string, bound int) (traceanalysis.ByteRangeResult, *consolecore.Error) {

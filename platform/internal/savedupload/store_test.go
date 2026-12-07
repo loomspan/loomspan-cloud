@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
-const fixtureVersion = "1.0.0-beta.10-SNAPSHOT"
 const fixtureID = "trace-single-attempt-success"
 const destination = "destination"
 
@@ -26,11 +26,7 @@ var confirmed = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 func fixture(t *testing.T) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	return frameworktest.Trace(t, "single-attempt-success")
 }
 
 func TestSavedUploadRoundTrip(t *testing.T) {
@@ -45,7 +41,7 @@ func TestSavedUploadRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	store := testStore(root)
+	store := testStore(t, root)
 	request := sourceRequest(t, originalPath, original, confirmed)
 	saved, domain := store.Save(t.Context(), request)
 	requireSuccess(t, domain)
@@ -55,7 +51,7 @@ func TestSavedUploadRoundTrip(t *testing.T) {
 	}
 	other, domain := store.Save(t.Context(), saveRequest("other", original, confirmed))
 	requireSuccess(t, domain)
-	restarted := testStore(root)
+	restarted := testStore(t, root)
 	requireNamespaces(t, restarted, []string{destination, "other"})
 	requireCurrent(t, restarted, saved.Entry, original)
 	inspected, domain := restarted.Inspect(t.Context(), destination, IDForTrace(fixtureID))
@@ -91,7 +87,7 @@ func TestSavedUploadRoundTrip(t *testing.T) {
 
 func TestSavedUploadRejectionPreservesPreviousCopy(t *testing.T) {
 	root := temporaryRoot(t)
-	store := testStore(root)
+	store := testStore(t, root)
 	data := fixture(t)
 	preview, domain := store.Preview(t.Context(), bytes.NewReader(data), -1)
 	requireSuccess(t, domain)
@@ -132,7 +128,7 @@ func TestSavedUploadRejectedAdmission(t *testing.T) {
 	root := temporaryRoot(t)
 	data := fixture(t)
 	replacement := bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
-	store := New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), int64(len(replacement)))
+	store := New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), int64(len(replacement)))
 	saved, domain := store.Save(t.Context(), saveRequest(destination, data, confirmed))
 	requireSuccess(t, domain)
 	preview, domain := store.Preview(t.Context(), bytes.NewReader(replacement), -1)
@@ -199,7 +195,7 @@ func (reader failingReader) Read([]byte) (int, error) { return 0, reader.err }
 func TestSavedUploadVersionMismatch(t *testing.T) {
 	root := temporaryRoot(t)
 	data := fixture(t)
-	store := testStore(root)
+	store := testStore(t, root)
 	saved, domain := store.Save(t.Context(), saveRequest(destination, data, confirmed))
 	requireSuccess(t, domain)
 	const nextVersion = "next-reader"
@@ -208,12 +204,12 @@ func TestSavedUploadVersionMismatch(t *testing.T) {
 	requireCurrent(t, restarted, saved.Entry, data)
 	_, domain = restarted.Inspect(t.Context(), destination, IDForTrace(fixtureID))
 	requireCode(t, domain, consolecore.CodeIncompatibleArtifact)
-	if domain.Details.ObservedCompatibilityVersion != fixtureVersion || domain.Details.ExpectedCompatibilityVersion != nextVersion {
+	if domain.Details.ObservedCompatibilityVersion != frameworktest.CompatibilityVersion(t) || domain.Details.ExpectedCompatibilityVersion != nextVersion {
 		t.Fatalf("version diagnostic = %+v", domain.Details)
 	}
 	requireCurrent(t, restarted, saved.Entry, data)
 	requireSuccess(t, restarted.DeleteByID(destination, IDForTrace(fixtureID)))
-	requireNamespaces(t, testStore(root), []string{})
+	requireNamespaces(t, testStore(t, root), []string{})
 	usage, domain := restarted.Usage(destination)
 	requireSuccess(t, domain)
 	if usage != 0 {
@@ -233,7 +229,7 @@ func TestSavedUploadConcurrentSaves(t *testing.T) {
 				writers.Wait()
 			}()
 			root := temporaryRoot(t)
-			stores := []*Store{testStore(root), testStore(root)}
+			stores := []*Store{testStore(t, root), testStore(t, root)}
 			overwrite := name == "confirmed-overwrites"
 			var seed Upload
 			if overwrite {
@@ -326,7 +322,7 @@ func TestSavedUploadConcurrentSaves(t *testing.T) {
 func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 	root, outside := temporaryRoot(t), t.TempDir()
 	original := fixture(t)
-	store := testStore(root)
+	store := testStore(t, root)
 	const namespace = "con"
 	collection, _ := NamespaceDirectory(namespace)
 	collectionPath := filepath.Join(root, collection)
@@ -399,7 +395,7 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 		if err := os.Symlink(root, linkedRoot); err != nil {
 			t.Fatal(err)
 		}
-		_, domain = testStore(linkedRoot).Namespaces()
+		_, domain = testStore(t, linkedRoot).Namespaces()
 		requireCode(t, domain, consolecore.CodeLocalStorageUnavailable)
 		linkedFile := filepath.Join(collectionPath, traceFilename("file-link"))
 		if err := os.Symlink(sentinel, linkedFile); err != nil {
@@ -416,7 +412,7 @@ func TestSavedUploadConfinesPathsAndIgnoresStages(t *testing.T) {
 
 func TestSavedUploadDeleteAllContinues(t *testing.T) {
 	root := temporaryRoot(t)
-	store := testStore(root)
+	store := testStore(t, root)
 	raw := fixture(t)
 	for _, namespace := range []string{"a-first", "b-middle"} {
 		_, domain := store.Save(t.Context(), saveRequest(namespace, raw, confirmed))
@@ -491,7 +487,7 @@ func TestSavedUploadDeleteAllContinues(t *testing.T) {
 
 func TestSavedUploadDeleteAllReportsCollectionScanFailure(t *testing.T) {
 	root := temporaryRoot(t)
-	store := testStore(root)
+	store := testStore(t, root)
 	for _, namespace := range []string{"a-first", "b-unavailable", "c-last"} {
 		_, domain := store.Save(t.Context(), saveRequest(namespace, fixture(t), confirmed))
 		requireSuccess(t, domain)
@@ -525,8 +521,9 @@ func TestSavedUploadDeleteAllReportsCollectionScanFailure(t *testing.T) {
 	}
 }
 
-func testStore(root string) *Store {
-	return New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), 0)
+func testStore(t *testing.T, root string) *Store {
+	t.Helper()
+	return New(root, traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), 0)
 }
 
 func temporaryRoot(t *testing.T) string {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
@@ -237,12 +238,7 @@ func savedUploadFixtureBytes(t *testing.T) []byte {
 
 func savedUploadFixtureBytesForVersion(t *testing.T, version string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(version)), 1)
+	return frameworktest.TraceWithVersion(t, "single-attempt-success", version)
 }
 
 func savedConfirmation(namespace, recordedNamespace, traceID string, overwrite bool) string {

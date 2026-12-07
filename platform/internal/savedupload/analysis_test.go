@@ -12,6 +12,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/artifact"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/loomspan/loomspan-cloud/platform/internal/workspace"
 )
@@ -27,7 +28,7 @@ func savedAnalysisFixture(t *testing.T, maxBytes int64) (*artifact.Service, *tra
 			t.Error(err)
 		}
 	})
-	analysis := traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion)
+	analysis := traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t))
 	artifacts, err := artifact.New(artifact.Config{MaxBytes: maxBytes, IdleTTL: time.Hour}, artifact.Dependencies{
 		Workspace: work, Processor: analysis, FileOnly: true,
 	})
@@ -41,7 +42,7 @@ func savedAnalysisFixture(t *testing.T, maxBytes int64) (*artifact.Service, *tra
 
 func TestSavedUploadAnalysisSelection(t *testing.T) {
 	artifacts, analysis := savedAnalysisFixture(t, 8<<20)
-	store := testStore(temporaryRoot(t))
+	store := testStore(t, temporaryRoot(t))
 	ctx := t.Context()
 	original := fixture(t)
 	second := []byte(strings.NewReplacer(`"default"`, `"secondx"`, "default:test-entry", "secondx:test-entry").Replace(string(original)))
@@ -146,7 +147,7 @@ func TestSavedUploadAnalysisSelection(t *testing.T) {
 func TestSavedUploadAnalysisCapacityPreservesOriginal(t *testing.T) {
 	raw := fixture(t)
 	artifacts, _ := savedAnalysisFixture(t, int64(len(raw)))
-	store := New(temporaryRoot(t), traceanalysis.NewServiceForCompatibilityVersion(nil, fixtureVersion), int64(len(raw)))
+	store := New(temporaryRoot(t), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), int64(len(raw)))
 	saved, domain := store.Save(t.Context(), saveRequest(destination, raw, confirmed))
 	requireSuccess(t, domain)
 	_, _, _, domain = store.ResolveAnalysisByID(t.Context(), artifacts, destination, IDForTrace(fixtureID))

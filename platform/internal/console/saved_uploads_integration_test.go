@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/applicationclient"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpadapter/mcptest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpcredential"
 	consoleprofile "github.com/loomspan/loomspan-cloud/platform/internal/profile"
@@ -145,12 +146,7 @@ func TestConsoleSavedUploadsOfflineAndAcrossTargets(t *testing.T) {
 	if err := errors.Join(writeErr, closeErr); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`),
-		[]byte(`"consoleCompatibilityVersion":`+strconv.Quote(release.FrameworkCompatibilityVersion())), 1)
+	raw := frameworktest.TraceWithVersion(t, "single-attempt-success", release.FrameworkCompatibilityVersion())
 	const traceID = "trace-single-attempt-success"
 	const ndjson = "application/x-ndjson"
 	const jsonMedia = "application/json"
@@ -300,11 +296,7 @@ const savedJSON = "application/json"
 
 func consoleSavedFixture(t *testing.T) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "single-attempt-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bytes.Replace(raw, []byte("1.0.0-beta.10-SNAPSHOT"), []byte(release.FrameworkCompatibilityVersion()), 1)
+	return frameworktest.TraceWithVersion(t, "single-attempt-success", release.FrameworkCompatibilityVersion())
 }
 
 func consoleTraceSelection(namespace, traceID string) map[string]any {

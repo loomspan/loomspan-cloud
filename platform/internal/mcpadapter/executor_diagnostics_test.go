@@ -6,13 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -20,11 +19,7 @@ import (
 func TestExecutorDiagnosticDiscoveryAndActualMCPBrowserTraversal(t *testing.T) {
 	for _, name := range []string{"java-root-success", "nested-frame-usage", "executor-terminal-failure", "executor-recoverable-failure"} {
 		t.Run(name, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", name+".ndjson"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+			raw := frameworktest.TraceWithVersion(t, name, "development")
 			h := newRealSemanticHarnessFromRaw(t, raw)
 			options := newMCPTestOptions(t, nil)
 			options.TraceAnalysis = h.analysis

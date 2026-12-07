@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 )
 
 func TestEvaluationServerUsesProductionAdapterAndFourteenTools(t *testing.T) {
@@ -17,7 +19,7 @@ func TestEvaluationServerUsesProductionAdapterAndFourteenTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := StartServer(t.TempDir(), cases["finalized-tools-only"], "1.0.0-beta.10-SNAPSHOT")
+	server, err := StartServer(t.TempDir(), cases["finalized-tools-only"], frameworktest.CompatibilityVersion(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +68,7 @@ func TestLiveEvaluationCaseServesCompleteBranchesThroughProductionAdapter(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := StartServer(t.TempDir(), cases["live-tools-only"], "1.0.0-beta.10-SNAPSHOT")
+	server, err := StartServer(t.TempDir(), cases["live-tools-only"], frameworktest.CompatibilityVersion(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +145,7 @@ func TestImportedEvaluationCasePresentsAmbiguousSameTimeCandidates(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := StartServer(t.TempDir(), cases["imported-tools-only"], "1.0.0-beta.10-SNAPSHOT")
+	server, err := StartServer(t.TempDir(), cases["imported-tools-only"], frameworktest.CompatibilityVersion(t))
 	if err != nil {
 		t.Fatal(err)
 	}

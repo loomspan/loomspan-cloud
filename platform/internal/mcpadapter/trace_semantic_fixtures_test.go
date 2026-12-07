@@ -25,6 +25,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/browserauth"
 	"github.com/loomspan/loomspan-cloud/platform/internal/consolecore"
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
+	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/mcpcredential"
 	"github.com/loomspan/loomspan-cloud/platform/internal/target"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
@@ -199,11 +200,7 @@ func fixtureFactProjection(t *testing.T) {
 }
 
 func fixtureTraceParity(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "nested-frame-usage.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+	raw := frameworktest.TraceWithVersion(t, "nested-frame-usage", "development")
 	h := newRealSemanticHarnessFromRaw(t, raw)
 	options := newMCPTestOptions(t, nil)
 	options.TraceAnalysis = h.analysis
@@ -332,11 +329,7 @@ func fixtureTraceParity(t *testing.T) {
 }
 
 func TestPlanAndSearchAdaptersPreserveSameSemantics(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "current-plan-semantic-evidence.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+	raw := frameworktest.TraceWithVersion(t, "current-plan-semantic-evidence", "development")
 	h := newRealSemanticHarnessFromRaw(t, raw)
 	options := newMCPTestOptions(t, nil)
 	options.TraceAnalysis = h.analysis
@@ -398,11 +391,7 @@ func TestPlanAndSearchAdaptersPreserveSameSemantics(t *testing.T) {
 }
 
 func TestValidationOutcomeStatusIsConsistentAcrossMCPAndBrowser(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "advisor-retry.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+	raw := frameworktest.TraceWithVersion(t, "advisor-retry", "development")
 	h := newRealSemanticHarnessFromRaw(t, raw)
 	options := newMCPTestOptions(t, nil)
 	options.TraceAnalysis = h.analysis
@@ -453,11 +442,7 @@ func TestValidationOutcomeStatusIsConsistentAcrossMCPAndBrowser(t *testing.T) {
 
 func TestFrameRetryMinimumAndAttemptFailureFallbackUseRealParsedFacts(t *testing.T) {
 	t.Run("frame filter", func(t *testing.T) {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "current-plan-semantic-evidence.ndjson"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+		raw := frameworktest.TraceWithVersion(t, "current-plan-semantic-evidence", "development")
 		h := newRealSemanticHarnessFromRaw(t, raw)
 		options := newMCPTestOptions(t, nil)
 		options.TraceAnalysis = h.analysis
@@ -473,11 +458,7 @@ func TestFrameRetryMinimumAndAttemptFailureFallbackUseRealParsedFacts(t *testing
 	})
 
 	t.Run("attempt failure fallback", func(t *testing.T) {
-		raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "timeout-step-failure.ndjson"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+		raw := frameworktest.TraceWithVersion(t, "timeout-step-failure", "development")
 		h := newRealSemanticHarnessFromRaw(t, raw)
 		options := newMCPTestOptions(t, nil)
 		options.TraceAnalysis = h.analysis
@@ -509,11 +490,7 @@ func TestFrameRetryMinimumAndAttemptFailureFallbackUseRealParsedFacts(t *testing
 }
 
 func TestRecoveredProviderAttemptDiagnosticUsesExistingRecordAndContentTools(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "recovered-provider-attempt-diagnostic.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+	raw := frameworktest.TraceWithVersion(t, "recovered-provider-attempt-diagnostic", "development")
 	h := newRealSemanticHarnessFromRaw(t, raw)
 	options := newMCPTestOptions(t, nil)
 	options.TraceAnalysis = h.analysis
@@ -586,11 +563,7 @@ func TestRecoveredProviderAttemptDiagnosticUsesExistingRecordAndContentTools(t *
 }
 
 func TestPlannerInabilityPreservesEscapedReasonOnBothWirePaths(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", "nonterminal-error-then-success.ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.Replace(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`), 1)
+	raw := frameworktest.TraceWithVersion(t, "nonterminal-error-then-success", "development")
 	const expected = `"exceptionMessage":"exact \ud800"`
 	raw = bytes.Replace(raw, []byte(`"exceptionMessage":"  correct this\n雪\t"`), []byte(`"kind":"planner_inability",`+expected), 1)
 	raw = bytes.Replace(raw, []byte(`ai.loomspan.api.RecoverableSkillException`), []byte(`ai.loomspan.api.PlannerInabilityException`), 1)
@@ -638,11 +611,7 @@ func TestPlannerInabilityUsesExistingFailureFrameAndContentTools(t *testing.T) {
 			"gather-records", "Final synthesis reported planner inability", "  Records disagree.\r\n雪\t", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", test.name+".ndjson"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw = bytes.ReplaceAll(raw, []byte("\"consoleCompatibilityVersion\":\"1.0.0-beta.10-SNAPSHOT\""), []byte("\"consoleCompatibilityVersion\":\"development\""))
+			raw := frameworktest.TraceWithVersion(t, test.name, "development")
 			h := newRealSemanticHarnessFromRaw(t, raw)
 			options := newMCPTestOptions(t, nil)
 			options.TraceAnalysis = h.analysis
@@ -856,11 +825,7 @@ func semanticBrowserResponse(router http.Handler, sessionID, path, body string) 
 
 func assertSemanticFactFixture(t *testing.T, name string) map[string]int {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".framework-inputs", "loomspan-console-fixtures", "traces", name+".ndjson"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = bytes.ReplaceAll(raw, []byte(`"consoleCompatibilityVersion":"1.0.0-beta.10-SNAPSHOT"`), []byte(`"consoleCompatibilityVersion":"development"`))
+	raw := frameworktest.TraceWithVersion(t, name, "development")
 	h := newRealSemanticHarnessFromRaw(t, raw)
 	options := newMCPTestOptions(t, nil)
 	options.TraceAnalysis = h.analysis
