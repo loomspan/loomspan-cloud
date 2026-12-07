@@ -14,8 +14,8 @@ A working-tree rehearsal can precede the developer’s local commit. Bind the ve
 
 ## Acceptance criteria
 
-- [ ] Tie the built artifacts to the final local source revisions. Record Cloud and Framework versions, Framework commit, both image indexes and platform entries, installer and native checksums, and actual macOS signing status. Verify the earlier independent-version rehearsal still applies.
-- [ ] Open a known run via standalone Console against the matching pinned target. Verify incompatible targets are rejected and Full Cloud browser diagnostics work through the signed-in application scope. Record which exact installer and workload images PR 2.5.18 will check locally.
+- [x] Tie the built artifacts to the final local source revisions. Record Cloud and Framework versions, Framework commit, both image indexes and platform entries, installer and native checksums, and actual macOS signing status. Verify the earlier independent-version rehearsal still applies.
+- [x] Open a known run via standalone Console against the matching pinned target. Verify incompatible targets are rejected and Full Cloud browser diagnostics work through the signed-in application scope. Record which exact installer and workload images PR 2.5.18 will check locally.
 
 ## Context
 
@@ -33,3 +33,7 @@ Depends on [PR 2.5.6](PR-2.5.6-version-cloud-independently.md), [PR 2.5.7](PR-2.
 ## Pipeline notes
 
 Target model: Sol 6.2. The developer commits locally after each completed ticket. Work from the current local checkouts and Git objects. Do not push, open a remote PR, create a public tag or publish during the unsynced ticket sequence. Make the breaking change directly without compatibility shims. An intermediate build may be broken at a dependency boundary. Run the checks available now and record the specific failure, cause and receiving ticket for each deferred check. PR 2.5.19 owns final public-path verification.
+
+## Developer-approved verification deferral
+
+The developer approved completing local review and committing the Cloud candidate source while deferring native macOS verification to a manual GitHub Actions run after Phase 5 local work. The developer later authorized syncing the two exact source commits and completing verification. The six-archive receipt is bound to the candidate source and recorded separately. [Hosted verification and receipt](../plans/PR-2.5.17-pin-cloud-beta-candidate-testing.md#hosted-verification-and-final-receipt)
