@@ -190,18 +190,42 @@ test("opens a local file, then saves it only after destination confirmation", as
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Overwrite the existing uploaded trace?" })).toBeVisible();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await preview(page, source, "warehouse");
-    await second.close();
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByRole("alert").filter({ hasText: /target/i })).toBeVisible();
-    await expect(page.getByText("Disconnected", { exact: true })).toHaveCount(0);
-    await row(page).getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(page.getByText("No saved uploads in warehouse.")).toBeVisible();
     expect(fs.readFileSync(source)).toEqual(original);
     expect(fs.readFileSync(newer)).toEqual(replacement);
   } finally {
     await first.close();
     await second.close();
+  }
+});
+
+test("rejects a confirmed save when the target goes offline and keeps the saved copy available", async ({ page, consoleProcess }, testInfo) => {
+  const application = await target(1);
+  const source = fixtureFile(testInfo, "original.ndjson", original);
+  const newer = fixtureFile(testInfo, "replacement.ndjson", replacement);
+  try {
+    await pair(page, consoleProcess);
+    await connect(page, consoleProcess, application);
+    await preview(page, source, "warehouse");
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await save.click();
+    await expect(row(page)).toContainText(String(original.length));
+    await preview(page, newer, "warehouse");
+
+    // Lose the target after the user confirms, before the Console handles the real request.
+    const confirmedSave = (url: URL) => url.pathname === uploads + "/warehouse/import" && url.searchParams.get("mode") === "save";
+    await page.route(confirmedSave, async (route) => {
+      await application.close();
+      await route.continue();
+    }, { times: 1 });
+    const [response] = await Promise.all([page.waitForResponse((response) => confirmedSave(new URL(response.url()))), save.click()]);
+    expect(response.status()).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "TARGET_UNAVAILABLE" } });
+    await expect(page.getByText("Disconnected", { exact: true })).toHaveCount(0);
+    expect(await downloaded(page)).toEqual(original);
+    await row(page).getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("No saved uploads in warehouse.")).toBeVisible();
+  } finally {
+    await application.close();
   }
 });
 
