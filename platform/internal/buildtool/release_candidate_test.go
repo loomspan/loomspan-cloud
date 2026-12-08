@@ -248,7 +248,11 @@ func releaseCandidateFixture(t *testing.T) (projectPaths, candidateSource, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	temp := t.TempDir()
+	// The packaged skill requires a physical path, including its temp directory ancestors.
+	temp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	assets := filepath.Join(temp, "inputs")
 	if err := os.Mkdir(assets, 0o755); err != nil {
 		t.Fatal(err)
