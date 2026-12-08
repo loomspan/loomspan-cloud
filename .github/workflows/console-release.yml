@@ -35,6 +35,8 @@ jobs:
         working-directory: platform
         run: |
           uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-console
+          uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-cloud-install
+          python -m unittest discover -s tests/guidance_install -v
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: 1.26.5

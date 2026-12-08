@@ -87,6 +87,8 @@ jobs:
         working-directory: platform
         run: |
           uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-console
+          uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-cloud-install
+          python -m unittest discover -s tests/guidance_install -v
 
   native-mcp:
     name: Native MCP (${{ matrix.name }})

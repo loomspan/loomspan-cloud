@@ -32,7 +32,10 @@ func (realRunner) run(current phase, context pipelineContext) error {
 	case phaseNPMCI:
 		return runCommand(context.paths.web, nil, "npm", "ci", "--allow-remote=all")
 	case phaseAgentSkill:
-		return agentskills.ValidateRuntimeDebugging(filepath.Join(context.paths.agentSkills, agentskills.RuntimeDebuggingSkillName), context.productVersion)
+		if err := agentskills.ValidateRuntimeDebugging(filepath.Join(context.paths.agentSkills, agentskills.RuntimeDebuggingSkillName), context.productVersion); err != nil {
+			return err
+		}
+		return agentskills.ValidateCloudInstaller(filepath.Join(context.paths.agentSkills, agentskills.CloudInstallerSkillName), context.productVersion)
 	case phaseAgentEval:
 		return runAgentEval([]string{"verify-replay", "--results", filepath.Join(context.paths.agentEvals, "results", "2026-09-05")})
 	case phaseFrontendTypecheck:

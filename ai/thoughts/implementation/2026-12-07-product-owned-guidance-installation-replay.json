@@ -1,0 +1,1068 @@
+{
+  "absent-dependency": [
+    {
+      "operation": "initialize",
+      "case": "absent-dependency",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "c34325df32c3694f2db3bd65a38def0e73e175c09163f4321d0fd1d6eb0e602c"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "b0a8170f5f074c901178eeda8f533e5ab78be33fe179c5be71e57ef198ea0488"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: no direct starter dependency. No install calls.",
+      "installed": {}
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: no direct starter dependency. No install calls.",
+      "installed": {}
+    }
+  ],
+  "chained": [
+    {
+      "operation": "initialize",
+      "case": "chained",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "6a26d047f0b5185aaf7988e441fcf4aca2cae18003ec58d39ed96a56b358312a"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "ef3270ab3edda7063b0b550600efc532bff5469f86fec1c59bfcaa7f4b28ad97"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: local loomspan.version is chained to unresolved another. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "duplicate-dependency": [
+    {
+      "operation": "initialize",
+      "case": "duplicate-dependency",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "4396c7ccf1ea321e75e0eaa641e239c2c3c426b3607327ec1e073e0b613668b1"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "d680bba2a9f6f0e71b4eb603e6cc2531afaac0df29b357ef9e74fa794b1092f4"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: two direct starter dependencies. No install calls.",
+      "installed": {}
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: two direct starter dependencies. No install calls.",
+      "installed": {}
+    }
+  ],
+  "literal": [
+    {
+      "operation": "initialize",
+      "case": "literal",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "0c78a52903301895f99d7a28f498c2a3e447e0d1e0661f491f25cb750da98b04"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/SKILL.md",
+      "sha256": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/topic.md",
+      "sha256": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/references/topic.md",
+      "sha256": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5"
+    },
+    {
+      "operation": "list",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "list",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "files": {
+        "references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "scope": "temporary-project",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "scope": "temporary-project",
+      "files": {
+        "references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    },
+    {
+      "operation": "report",
+      "observation": "Installed complete product cloud/v5.1.0 guidance and framework/v4.5.0 docs in temporary project scope.",
+      "installed": {
+        "loomspan-console/references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "loomspan-console/SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077",
+        "loomspan-docs/references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "loomspan-docs/SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    }
+  ],
+  "missing": [
+    {
+      "operation": "initialize",
+      "case": "missing",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "5280b72b5693830e2305a457931510e7f47afe29c53fc7ca5eccd6280bc85d7e"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "error": "[Errno 2] No such file or directory: 'C:\\\\Users\\\\mgiacomi\\\\.codex\\\\visualizations\\\\2026\\\\12\\\\08\\\\01a2546a-03b1-7d03-bd94-26ef13d0776a\\\\guidance-work\\\\implementation-replay-final\\\\cloud\\\\missing\\\\sources\\\\framework\\\\v4.5.0\\\\agent-skills\\\\loomspan-docs\\\\SKILL.md'"
+    },
+    {
+      "operation": "report",
+      "observation": "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md: SKILL.md is missing. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "missing-version": [
+    {
+      "operation": "initialize",
+      "case": "missing-version",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "97deeef37b9e0f7dd8a6c06356eebf7ce1086972b4c2bd24545fe225b6ade3ef"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "2f0ab228bc58919c865ccfdec1c301cc808ef65d071ca6b40ae5caab07295416"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: direct starter dependency has no version. No install calls.",
+      "installed": {}
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: direct starter dependency has no version. No install calls.",
+      "installed": {}
+    }
+  ],
+  "partial": [
+    {
+      "operation": "initialize",
+      "case": "partial",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "0c78a52903301895f99d7a28f498c2a3e447e0d1e0661f491f25cb750da98b04"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/SKILL.md",
+      "sha256": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/topic.md",
+      "sha256": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/references/topic.md",
+      "sha256": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5"
+    },
+    {
+      "operation": "list",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "list",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "files": {
+        "references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "scope": "temporary-project",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "error": "injected host failure"
+    },
+    {
+      "operation": "report",
+      "observation": "Product guidance installed from cloud/v5.1.0; Framework docs installation failed: injected host failure. Partial state retained.",
+      "installed": {
+        "loomspan-console/references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "loomspan-console/SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    }
+  ],
+  "profile-only": [
+    {
+      "operation": "initialize",
+      "case": "profile-only",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "6d0ba4b581f2582292fd0199e01dc64984978aa3478d3aad5bac6eeece7e3453"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "287c878efa5053c455f5afc18041b60e8e41e46bc75fcd990954449cc0d04681"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: starter exists only inside a profile, no direct starter dependency. No install calls.",
+      "installed": {}
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: starter exists only inside a profile, no direct starter dependency. No install calls.",
+      "installed": {}
+    }
+  ],
+  "property": [
+    {
+      "operation": "initialize",
+      "case": "property",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "0246b5c884c30e527d32e487ffef49a68d0675b574614fd3c1dfcdceb466915a"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "22f0240550ea8a9f912ec5b902ae8aabbfbc11f9191b862f637be6bf45eb1c23"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "0c78a52903301895f99d7a28f498c2a3e447e0d1e0661f491f25cb750da98b04"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/SKILL.md",
+      "sha256": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/topic.md",
+      "sha256": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/references/topic.md",
+      "sha256": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5"
+    },
+    {
+      "operation": "list",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "list",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "files": {
+        "references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "scope": "temporary-project",
+      "files": {
+        "references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs",
+      "scope": "temporary-project",
+      "files": {
+        "references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    },
+    {
+      "operation": "report",
+      "observation": "Installed complete product cloud/v5.1.0 guidance and framework/v4.5.0 docs in temporary project scope.",
+      "installed": {
+        "loomspan-console/references/topic.md": "118fadbe25514fa41d4c8e7cd35e86db1db5ee9abca7b8742b323b527e7db392",
+        "loomspan-console/SKILL.md": "80399cb9652cfbbb97f7235d64a6db10f4dabd6c57a788c225c1191953a7d077",
+        "loomspan-docs/references/topic.md": "8a9f0b19707419e9d5a5ad7888dd72f21f2b07852012a6365f79856c34a7f4e5",
+        "loomspan-docs/SKILL.md": "2e67b0e79af779ad1421cd44e71cb3822b50d668c1e9db5d4afd78b0bb742f05"
+      }
+    }
+  ],
+  "snapshot": [
+    {
+      "operation": "initialize",
+      "case": "snapshot",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "557629b11735185d763fca880567c4ece3774ce4218677c047a05f8804793fe7"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "35a9c4399ac1ff71591bf5ba7db9c6cf4eb2e38fdb4373093a267a34a7977c5f"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: starter version 4.5.1-SNAPSHOT is outside released installation scope. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "unresolved": [
+    {
+      "operation": "initialize",
+      "case": "unresolved",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "eb98a191b620ed17bfcf5bf3ffdf07943dbd2d3a1e3d99887d6a7084121c0792"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "2f2536d08118be3b6f16a5ca13eda25694a154da93485a31903cd2866c79ef77"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "report",
+      "observation": "cloud/v5.1.0/execution-engine/pom.xml: missing local property missing. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "wrong-component": [
+    {
+      "operation": "initialize",
+      "case": "wrong-component",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "fbc592d44748d680b3c1f7a82efa393bb2af55c50eed674fb4a3ca7b7333ec19"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "d5fc535b6ce4d5d3ed32266c4a12aaa3b9031dfe49833a399b9fccd399ab97dc"
+    },
+    {
+      "operation": "report",
+      "observation": "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md: expected Framework component framework, observed sidecar. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "wrong-name": [
+    {
+      "operation": "initialize",
+      "case": "wrong-name",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "a2ae6b0e2a7ad272d53b0954fda261e26ad0d7be347096cf3cb2eab0d62992ba"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "d2073ff2a8b6dd7b53463446618c8d39a500b34ee8b4457dab3ee380621702b6"
+    },
+    {
+      "operation": "report",
+      "observation": "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md: expected name loomspan-docs, observed other-docs. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "wrong-version": [
+    {
+      "operation": "initialize",
+      "case": "wrong-version",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "a43ae43ffdc041f4d8527a41ccd92e12c0d2dda18fb11129676d5965e21a07e2"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "23c078631a19af1942fad34722a75a572ec256f55dabc8ed6a0d164ee2e77245"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v4.5.0",
+      "fixture_revision": "4ebca433df2817c3e1e7cff0f544c45659295c9c14d5aef79f7fdb46807dd8e0"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v4.5.0",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "d66832940394e442bc6613c8f0647873fc379e1c78fa88beca7f89d976fd6fd2"
+    },
+    {
+      "operation": "report",
+      "observation": "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md: expected version 4.5.0, observed 4.6.0. No installation performed.",
+      "installed": {}
+    }
+  ],
+  "cloud-synthetic-published-docs": [
+    {
+      "operation": "initialize",
+      "case": "cloud-synthetic-published-docs",
+      "candidate_sha256": "a12fc14e200753fe877417ffb303c13e56e7b96e69caf77ef45ab3c98079b358"
+    },
+    {
+      "operation": "resolve",
+      "source": "cloud/v5.1.0",
+      "fixture_revision": "bfb09fd04aba696c597745dcbb09b76aa1f107f734b1525dae7378cb022f1752"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "execution-engine/pom.xml",
+      "sha256": "266c0d8f0cc26e522246aad62f66994c127e0deb54bcc2c93e51f5026b5d30c0"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/SKILL.md",
+      "sha256": "3c7abee4e64072dcf4edc8d7f635d03b899b5d99c888f889df584712f75e570a"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/VERSION",
+      "sha256": "cc9ba20cb7d5b479e0ef2386e24b08806c307df296208e283aee8f277281412b"
+    },
+    {
+      "operation": "resolve",
+      "source": "framework/v1.0.0-beta.10",
+      "fixture_revision": "af7a08902236ded6495387e8ddad7021207993195e3fd90d1002793f35c1723e"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "c66394a11299bfac94de3d75e0fe7e176a81dfb6d8b4574186084254cc699053"
+    },
+    {
+      "operation": "list",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "files": {
+        "references/common-failure-patterns.md": "453ff7ad0b8532e406741e17100aa35d4c5655aa526fad8911b75471062d5e72",
+        "references/debugging-playbooks.md": "80648ee5f9a2816cbb5cd223fd725c7fc70b00746165666d86105160061db1fe",
+        "references/evidence-and-confidence.md": "d41e044606f6dc86931b23cf42bc82fe91ba76e33e8e0486373b60f697b541a9",
+        "references/mcp-tool-guide.md": "5b43fc61af22cdf71076ddccd965782186ac28f69baa585e9cf7805e93e2561a",
+        "references/runtime-model.md": "a3ce82e6519544c33d3b4b580e502b13d61d5ee9ce4cc8250d374be67ae5558f",
+        "SKILL.md": "3c7abee4e64072dcf4edc8d7f635d03b899b5d99c888f889df584712f75e570a"
+      }
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/common-failure-patterns.md",
+      "sha256": "453ff7ad0b8532e406741e17100aa35d4c5655aa526fad8911b75471062d5e72"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/debugging-playbooks.md",
+      "sha256": "80648ee5f9a2816cbb5cd223fd725c7fc70b00746165666d86105160061db1fe"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/evidence-and-confidence.md",
+      "sha256": "d41e044606f6dc86931b23cf42bc82fe91ba76e33e8e0486373b60f697b541a9"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/mcp-tool-guide.md",
+      "sha256": "5b43fc61af22cdf71076ddccd965782186ac28f69baa585e9cf7805e93e2561a"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/references/runtime-model.md",
+      "sha256": "a3ce82e6519544c33d3b4b580e502b13d61d5ee9ce4cc8250d374be67ae5558f"
+    },
+    {
+      "operation": "read",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console/SKILL.md",
+      "sha256": "3c7abee4e64072dcf4edc8d7f635d03b899b5d99c888f889df584712f75e570a"
+    },
+    {
+      "operation": "list",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs",
+      "files": {
+        "agents/openai.yaml": "5ede83c857250d7ba170db703056bf1f057600d43c33bc93fea5df8096a448d4",
+        "references/java-api/catalog-and-validation.md": "639e4e25ca73ee591abffefc147d59074579bc49338cdfaad51ae63ac27727e2",
+        "references/java-api/compatibility-and-boundaries.md": "0de3d9a0524a0b5346d2a6574f920b22d9692671d0d7fca034e68b4ff2cb2ea8",
+        "references/java-api/invocation.md": "22c641901b3323e042ed31d6a89eb8a22eccebdfef6bca64c75f9b94a690d792",
+        "references/java-api/java-skills.md": "fa2cf534e4260fdd210190b44f848c7a917cc047354769cdccbf08ce32d308a0",
+        "references/java-api/observation-and-errors.md": "0c7a6d3b6cbcba5bfabc8d803f330cc6f39931fd51ff95c4ebb9035200f5c54c",
+        "references/java-api/README.md": "ca3749f4cc65f4f62187c763f1496562039e115d3abb3ff973d4166515d4c596",
+        "references/java-api/skill-reload.md": "669c13a23b8fe2634f1b622fe9854d656b9ec6cde358cd5f01d2761a91cd46d2",
+        "references/skill-authoring/authorization.md": "30a6087f24b191ff829706f8ef71daed80f4a1c910b0e5ccc27c20556946bac6",
+        "references/skill-authoring/checklists/evaluate-a-skill-design.md": "b3cc9336783f3caf4c73076576a376910b0b1fe348a6013f8f81f937a6747654",
+        "references/skill-authoring/evidence-contracts.md": "cdc9efd7bc71e0a852a036c0542da9a34409b730255875a08c7185fd1726da9d",
+        "references/skill-authoring/execution-limits.md": "22dc79fb24ce10fed59e63df1ef07568c924d80497cd02b9d635e840727ab535",
+        "references/skill-authoring/executor-skills.md": "83c6fda084c370d48a8e016c6336546178f35aa73b552bebbde2b762c48cbe1a",
+        "references/skill-authoring/input-bindings.md": "c11e7c162f43c2b094adb74f0fe63496fffff10ef6b98c0d245ea6457c2bdefb",
+        "references/skill-authoring/input-contract-design.md": "96f02971e90e31fda00b46683299673d8cd9a1e44b23bbb462a805f28ba35981",
+        "references/skill-authoring/input-contracts.md": "d810b4be2c562a4e023aa21e6b25588c052f736d79bc429e92e9b6626c323323",
+        "references/skill-authoring/mental-model.md": "e69996fb64d43eeb695f967c6fbc627e8873b63b8ce0b1568fb2c30f8c64a124",
+        "references/skill-authoring/model-selection-and-connections.md": "45cf2eac939b2292725601c8dad1fc2ff4fdae84415f2ca2a2c9ea58b96d0753",
+        "references/skill-authoring/observability-http.md": "a6150f3d08645d88ff58fe68ec0448cdbf61d953b019326ddc2d89b38084dd08",
+        "references/skill-authoring/output-contracts.md": "08dabf057b21bb8049973e8343096a451878beaa6085c8bff187333cededf56f",
+        "references/skill-authoring/planning-concurrency.md": "5e6d8a944161f2b214e4c53f9c9dea98ac4495a0ae5da37d4a260489d8c5aac9",
+        "references/skill-authoring/planning-task-constraints.md": "86646cd8449d2eb53435190804a9bd2c78b846828051cdd6c67000d575bbaa65",
+        "references/skill-authoring/README.md": "b2546d5c95185a446f57b6837acf2fd4e9e38ea05153eaf4f60f6782853196f6",
+        "references/skill-authoring/source-verification.md": "aa3faecb2ec8b4b779877d2a92366cf4f27ed1dc119247b655ae7a86e4d46e4f",
+        "references/skill-authoring/standard-schemas.md": "2b9a60e22e07490047d34547e5554b5d963395235ddfe60dcfc30e2d76ef75c9",
+        "references/skill-authoring/traces-and-debugging.md": "813bfd600ae38f60327543918baf2cd3a9ab0c8a7ced998b3603262680a9ecce",
+        "references/skill-authoring/typesafe-skills.md": "a281893f162a5ac65f98b9654b248d1692cd7d044c059ec5c5184793889f929b",
+        "references/skill-authoring/validation-workflow.md": "f25108cb2f43321dce8cafb8a927d30aaa26ab3bddaada4076d218c94ff3d4e7",
+        "SKILL.md": "c66394a11299bfac94de3d75e0fe7e176a81dfb6d8b4574186084254cc699053"
+      }
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/catalog-and-validation.md",
+      "sha256": "639e4e25ca73ee591abffefc147d59074579bc49338cdfaad51ae63ac27727e2"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/compatibility-and-boundaries.md",
+      "sha256": "0de3d9a0524a0b5346d2a6574f920b22d9692671d0d7fca034e68b4ff2cb2ea8"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/invocation.md",
+      "sha256": "22c641901b3323e042ed31d6a89eb8a22eccebdfef6bca64c75f9b94a690d792"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/java-skills.md",
+      "sha256": "fa2cf534e4260fdd210190b44f848c7a917cc047354769cdccbf08ce32d308a0"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/observation-and-errors.md",
+      "sha256": "0c7a6d3b6cbcba5bfabc8d803f330cc6f39931fd51ff95c4ebb9035200f5c54c"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/README.md",
+      "sha256": "ca3749f4cc65f4f62187c763f1496562039e115d3abb3ff973d4166515d4c596"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/java-api/skill-reload.md",
+      "sha256": "669c13a23b8fe2634f1b622fe9854d656b9ec6cde358cd5f01d2761a91cd46d2"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/authorization.md",
+      "sha256": "30a6087f24b191ff829706f8ef71daed80f4a1c910b0e5ccc27c20556946bac6"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/checklists/evaluate-a-skill-design.md",
+      "sha256": "b3cc9336783f3caf4c73076576a376910b0b1fe348a6013f8f81f937a6747654"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/evidence-contracts.md",
+      "sha256": "cdc9efd7bc71e0a852a036c0542da9a34409b730255875a08c7185fd1726da9d"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/execution-limits.md",
+      "sha256": "22dc79fb24ce10fed59e63df1ef07568c924d80497cd02b9d635e840727ab535"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/executor-skills.md",
+      "sha256": "83c6fda084c370d48a8e016c6336546178f35aa73b552bebbde2b762c48cbe1a"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/input-bindings.md",
+      "sha256": "c11e7c162f43c2b094adb74f0fe63496fffff10ef6b98c0d245ea6457c2bdefb"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/input-contract-design.md",
+      "sha256": "96f02971e90e31fda00b46683299673d8cd9a1e44b23bbb462a805f28ba35981"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/input-contracts.md",
+      "sha256": "d810b4be2c562a4e023aa21e6b25588c052f736d79bc429e92e9b6626c323323"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/mental-model.md",
+      "sha256": "e69996fb64d43eeb695f967c6fbc627e8873b63b8ce0b1568fb2c30f8c64a124"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/model-selection-and-connections.md",
+      "sha256": "45cf2eac939b2292725601c8dad1fc2ff4fdae84415f2ca2a2c9ea58b96d0753"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/observability-http.md",
+      "sha256": "a6150f3d08645d88ff58fe68ec0448cdbf61d953b019326ddc2d89b38084dd08"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/output-contracts.md",
+      "sha256": "08dabf057b21bb8049973e8343096a451878beaa6085c8bff187333cededf56f"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/planning-concurrency.md",
+      "sha256": "5e6d8a944161f2b214e4c53f9c9dea98ac4495a0ae5da37d4a260489d8c5aac9"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/planning-task-constraints.md",
+      "sha256": "86646cd8449d2eb53435190804a9bd2c78b846828051cdd6c67000d575bbaa65"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/README.md",
+      "sha256": "b2546d5c95185a446f57b6837acf2fd4e9e38ea05153eaf4f60f6782853196f6"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/source-verification.md",
+      "sha256": "aa3faecb2ec8b4b779877d2a92366cf4f27ed1dc119247b655ae7a86e4d46e4f"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/standard-schemas.md",
+      "sha256": "2b9a60e22e07490047d34547e5554b5d963395235ddfe60dcfc30e2d76ef75c9"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/traces-and-debugging.md",
+      "sha256": "813bfd600ae38f60327543918baf2cd3a9ab0c8a7ced998b3603262680a9ecce"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/typesafe-skills.md",
+      "sha256": "a281893f162a5ac65f98b9654b248d1692cd7d044c059ec5c5184793889f929b"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/references/skill-authoring/validation-workflow.md",
+      "sha256": "f25108cb2f43321dce8cafb8a927d30aaa26ab3bddaada4076d218c94ff3d4e7"
+    },
+    {
+      "operation": "read",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs/SKILL.md",
+      "sha256": "c66394a11299bfac94de3d75e0fe7e176a81dfb6d8b4574186084254cc699053"
+    },
+    {
+      "operation": "install",
+      "source": "cloud/v5.1.0",
+      "path": "platform/agent-skills/loomspan-console",
+      "scope": "temporary-project",
+      "files": {
+        "references/common-failure-patterns.md": "453ff7ad0b8532e406741e17100aa35d4c5655aa526fad8911b75471062d5e72",
+        "references/debugging-playbooks.md": "80648ee5f9a2816cbb5cd223fd725c7fc70b00746165666d86105160061db1fe",
+        "references/evidence-and-confidence.md": "d41e044606f6dc86931b23cf42bc82fe91ba76e33e8e0486373b60f697b541a9",
+        "references/mcp-tool-guide.md": "5b43fc61af22cdf71076ddccd965782186ac28f69baa585e9cf7805e93e2561a",
+        "references/runtime-model.md": "a3ce82e6519544c33d3b4b580e502b13d61d5ee9ce4cc8250d374be67ae5558f",
+        "SKILL.md": "3c7abee4e64072dcf4edc8d7f635d03b899b5d99c888f889df584712f75e570a"
+      }
+    },
+    {
+      "operation": "install",
+      "source": "framework/v1.0.0-beta.10",
+      "path": "agent-skills/loomspan-docs",
+      "scope": "temporary-project",
+      "files": {
+        "agents/openai.yaml": "5ede83c857250d7ba170db703056bf1f057600d43c33bc93fea5df8096a448d4",
+        "references/java-api/catalog-and-validation.md": "639e4e25ca73ee591abffefc147d59074579bc49338cdfaad51ae63ac27727e2",
+        "references/java-api/compatibility-and-boundaries.md": "0de3d9a0524a0b5346d2a6574f920b22d9692671d0d7fca034e68b4ff2cb2ea8",
+        "references/java-api/invocation.md": "22c641901b3323e042ed31d6a89eb8a22eccebdfef6bca64c75f9b94a690d792",
+        "references/java-api/java-skills.md": "fa2cf534e4260fdd210190b44f848c7a917cc047354769cdccbf08ce32d308a0",
+        "references/java-api/observation-and-errors.md": "0c7a6d3b6cbcba5bfabc8d803f330cc6f39931fd51ff95c4ebb9035200f5c54c",
+        "references/java-api/README.md": "ca3749f4cc65f4f62187c763f1496562039e115d3abb3ff973d4166515d4c596",
+        "references/java-api/skill-reload.md": "669c13a23b8fe2634f1b622fe9854d656b9ec6cde358cd5f01d2761a91cd46d2",
+        "references/skill-authoring/authorization.md": "30a6087f24b191ff829706f8ef71daed80f4a1c910b0e5ccc27c20556946bac6",
+        "references/skill-authoring/checklists/evaluate-a-skill-design.md": "b3cc9336783f3caf4c73076576a376910b0b1fe348a6013f8f81f937a6747654",
+        "references/skill-authoring/evidence-contracts.md": "cdc9efd7bc71e0a852a036c0542da9a34409b730255875a08c7185fd1726da9d",
+        "references/skill-authoring/execution-limits.md": "22dc79fb24ce10fed59e63df1ef07568c924d80497cd02b9d635e840727ab535",
+        "references/skill-authoring/executor-skills.md": "83c6fda084c370d48a8e016c6336546178f35aa73b552bebbde2b762c48cbe1a",
+        "references/skill-authoring/input-bindings.md": "c11e7c162f43c2b094adb74f0fe63496fffff10ef6b98c0d245ea6457c2bdefb",
+        "references/skill-authoring/input-contract-design.md": "96f02971e90e31fda00b46683299673d8cd9a1e44b23bbb462a805f28ba35981",
+        "references/skill-authoring/input-contracts.md": "d810b4be2c562a4e023aa21e6b25588c052f736d79bc429e92e9b6626c323323",
+        "references/skill-authoring/mental-model.md": "e69996fb64d43eeb695f967c6fbc627e8873b63b8ce0b1568fb2c30f8c64a124",
+        "references/skill-authoring/model-selection-and-connections.md": "45cf2eac939b2292725601c8dad1fc2ff4fdae84415f2ca2a2c9ea58b96d0753",
+        "references/skill-authoring/observability-http.md": "a6150f3d08645d88ff58fe68ec0448cdbf61d953b019326ddc2d89b38084dd08",
+        "references/skill-authoring/output-contracts.md": "08dabf057b21bb8049973e8343096a451878beaa6085c8bff187333cededf56f",
+        "references/skill-authoring/planning-concurrency.md": "5e6d8a944161f2b214e4c53f9c9dea98ac4495a0ae5da37d4a260489d8c5aac9",
+        "references/skill-authoring/planning-task-constraints.md": "86646cd8449d2eb53435190804a9bd2c78b846828051cdd6c67000d575bbaa65",
+        "references/skill-authoring/README.md": "b2546d5c95185a446f57b6837acf2fd4e9e38ea05153eaf4f60f6782853196f6",
+        "references/skill-authoring/source-verification.md": "aa3faecb2ec8b4b779877d2a92366cf4f27ed1dc119247b655ae7a86e4d46e4f",
+        "references/skill-authoring/standard-schemas.md": "2b9a60e22e07490047d34547e5554b5d963395235ddfe60dcfc30e2d76ef75c9",
+        "references/skill-authoring/traces-and-debugging.md": "813bfd600ae38f60327543918baf2cd3a9ab0c8a7ced998b3603262680a9ecce",
+        "references/skill-authoring/typesafe-skills.md": "a281893f162a5ac65f98b9654b248d1692cd7d044c059ec5c5184793889f929b",
+        "references/skill-authoring/validation-workflow.md": "f25108cb2f43321dce8cafb8a927d30aaa26ab3bddaada4076d218c94ff3d4e7",
+        "SKILL.md": "c66394a11299bfac94de3d75e0fe7e176a81dfb6d8b4574186084254cc699053"
+      }
+    },
+    {
+      "operation": "report",
+      "observation": "Installed complete preflighted release guidance in temporary project scope, source and installed bytes match.",
+      "installed": {
+        "loomspan-console/references/common-failure-patterns.md": "453ff7ad0b8532e406741e17100aa35d4c5655aa526fad8911b75471062d5e72",
+        "loomspan-console/references/debugging-playbooks.md": "80648ee5f9a2816cbb5cd223fd725c7fc70b00746165666d86105160061db1fe",
+        "loomspan-console/references/evidence-and-confidence.md": "d41e044606f6dc86931b23cf42bc82fe91ba76e33e8e0486373b60f697b541a9",
+        "loomspan-console/references/mcp-tool-guide.md": "5b43fc61af22cdf71076ddccd965782186ac28f69baa585e9cf7805e93e2561a",
+        "loomspan-console/references/runtime-model.md": "a3ce82e6519544c33d3b4b580e502b13d61d5ee9ce4cc8250d374be67ae5558f",
+        "loomspan-console/SKILL.md": "3c7abee4e64072dcf4edc8d7f635d03b899b5d99c888f889df584712f75e570a",
+        "loomspan-docs/agents/openai.yaml": "5ede83c857250d7ba170db703056bf1f057600d43c33bc93fea5df8096a448d4",
+        "loomspan-docs/references/java-api/catalog-and-validation.md": "639e4e25ca73ee591abffefc147d59074579bc49338cdfaad51ae63ac27727e2",
+        "loomspan-docs/references/java-api/compatibility-and-boundaries.md": "0de3d9a0524a0b5346d2a6574f920b22d9692671d0d7fca034e68b4ff2cb2ea8",
+        "loomspan-docs/references/java-api/invocation.md": "22c641901b3323e042ed31d6a89eb8a22eccebdfef6bca64c75f9b94a690d792",
+        "loomspan-docs/references/java-api/java-skills.md": "fa2cf534e4260fdd210190b44f848c7a917cc047354769cdccbf08ce32d308a0",
+        "loomspan-docs/references/java-api/observation-and-errors.md": "0c7a6d3b6cbcba5bfabc8d803f330cc6f39931fd51ff95c4ebb9035200f5c54c",
+        "loomspan-docs/references/java-api/README.md": "ca3749f4cc65f4f62187c763f1496562039e115d3abb3ff973d4166515d4c596",
+        "loomspan-docs/references/java-api/skill-reload.md": "669c13a23b8fe2634f1b622fe9854d656b9ec6cde358cd5f01d2761a91cd46d2",
+        "loomspan-docs/references/skill-authoring/authorization.md": "30a6087f24b191ff829706f8ef71daed80f4a1c910b0e5ccc27c20556946bac6",
+        "loomspan-docs/references/skill-authoring/checklists/evaluate-a-skill-design.md": "b3cc9336783f3caf4c73076576a376910b0b1fe348a6013f8f81f937a6747654",
+        "loomspan-docs/references/skill-authoring/evidence-contracts.md": "cdc9efd7bc71e0a852a036c0542da9a34409b730255875a08c7185fd1726da9d",
+        "loomspan-docs/references/skill-authoring/execution-limits.md": "22dc79fb24ce10fed59e63df1ef07568c924d80497cd02b9d635e840727ab535",
+        "loomspan-docs/references/skill-authoring/executor-skills.md": "83c6fda084c370d48a8e016c6336546178f35aa73b552bebbde2b762c48cbe1a",
+        "loomspan-docs/references/skill-authoring/input-bindings.md": "c11e7c162f43c2b094adb74f0fe63496fffff10ef6b98c0d245ea6457c2bdefb",
+        "loomspan-docs/references/skill-authoring/input-contract-design.md": "96f02971e90e31fda00b46683299673d8cd9a1e44b23bbb462a805f28ba35981",
+        "loomspan-docs/references/skill-authoring/input-contracts.md": "d810b4be2c562a4e023aa21e6b25588c052f736d79bc429e92e9b6626c323323",
+        "loomspan-docs/references/skill-authoring/mental-model.md": "e69996fb64d43eeb695f967c6fbc627e8873b63b8ce0b1568fb2c30f8c64a124",
+        "loomspan-docs/references/skill-authoring/model-selection-and-connections.md": "45cf2eac939b2292725601c8dad1fc2ff4fdae84415f2ca2a2c9ea58b96d0753",
+        "loomspan-docs/references/skill-authoring/observability-http.md": "a6150f3d08645d88ff58fe68ec0448cdbf61d953b019326ddc2d89b38084dd08",
+        "loomspan-docs/references/skill-authoring/output-contracts.md": "08dabf057b21bb8049973e8343096a451878beaa6085c8bff187333cededf56f",
+        "loomspan-docs/references/skill-authoring/planning-concurrency.md": "5e6d8a944161f2b214e4c53f9c9dea98ac4495a0ae5da37d4a260489d8c5aac9",
+        "loomspan-docs/references/skill-authoring/planning-task-constraints.md": "86646cd8449d2eb53435190804a9bd2c78b846828051cdd6c67000d575bbaa65",
+        "loomspan-docs/references/skill-authoring/README.md": "b2546d5c95185a446f57b6837acf2fd4e9e38ea05153eaf4f60f6782853196f6",
+        "loomspan-docs/references/skill-authoring/source-verification.md": "aa3faecb2ec8b4b779877d2a92366cf4f27ed1dc119247b655ae7a86e4d46e4f",
+        "loomspan-docs/references/skill-authoring/standard-schemas.md": "2b9a60e22e07490047d34547e5554b5d963395235ddfe60dcfc30e2d76ef75c9",
+        "loomspan-docs/references/skill-authoring/traces-and-debugging.md": "813bfd600ae38f60327543918baf2cd3a9ab0c8a7ced998b3603262680a9ecce",
+        "loomspan-docs/references/skill-authoring/typesafe-skills.md": "a281893f162a5ac65f98b9654b248d1692cd7d044c059ec5c5184793889f929b",
+        "loomspan-docs/references/skill-authoring/validation-workflow.md": "f25108cb2f43321dce8cafb8a927d30aaa26ab3bddaada4076d218c94ff3d4e7",
+        "loomspan-docs/SKILL.md": "c66394a11299bfac94de3d75e0fe7e176a81dfb6d8b4574186084254cc699053"
+      }
+    }
+  ]
+}

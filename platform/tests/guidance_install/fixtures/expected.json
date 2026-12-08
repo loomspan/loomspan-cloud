@@ -1,0 +1,56 @@
+{
+  "literal": {
+    "install_count": 2
+  },
+  "property": {
+    "install_count": 2
+  },
+  "unresolved": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "chained": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "snapshot": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "partial": {
+    "install_count": 1,
+    "partial": true
+  },
+  "wrong-name": {
+    "install_count": 0,
+    "diagnostic_source": "framework/v4.5.0/agent-skills/loomspan-docs"
+  },
+  "wrong-component": {
+    "install_count": 0,
+    "diagnostic_source": "framework/v4.5.0/agent-skills/loomspan-docs"
+  },
+  "wrong-version": {
+    "install_count": 0,
+    "diagnostic_source": "framework/v4.5.0/agent-skills/loomspan-docs"
+  },
+  "missing": {
+    "install_count": 0,
+    "diagnostic_source": "framework/v4.5.0/agent-skills/loomspan-docs"
+  },
+  "absent-dependency": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "duplicate-dependency": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "missing-version": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  },
+  "profile-only": {
+    "install_count": 0,
+    "diagnostic_source": "execution-engine/pom.xml"
+  }
+}

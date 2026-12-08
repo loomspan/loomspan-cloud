@@ -69,7 +69,7 @@ func ValidateRuntimeDebugging(directory, expectedVersion string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateManifest(frontmatter, expectedVersion); err != nil {
+	if err := validateManifest(frontmatter, expectedVersion, RuntimeDebuggingSkillName, "console"); err != nil {
 		return err
 	}
 	if len(body) == 0 || len(body) > maxInstructionBytes || estimatedTokens(body) > maxRecommendedTokens {
@@ -184,7 +184,7 @@ func splitFrontmatter(content []byte) ([]byte, []byte, error) {
 	return normalized[4:end], bytes.TrimSpace(normalized[end+5:]), nil
 }
 
-func validateManifest(raw []byte, expectedVersion string) error {
+func validateManifest(raw []byte, expectedVersion, expectedName, expectedComponent string) error {
 	var fields map[string]any
 	if err := yaml.Unmarshal(raw, &fields); err != nil {
 		return fmt.Errorf("parse SKILL.md frontmatter: %w", err)
@@ -199,8 +199,8 @@ func validateManifest(raw []byte, expectedVersion string) error {
 	if err := yaml.Unmarshal(raw, &value); err != nil {
 		return fmt.Errorf("parse typed SKILL.md frontmatter: %w", err)
 	}
-	if value.Name != RuntimeDebuggingSkillName {
-		return fmt.Errorf("skill name must be %q", RuntimeDebuggingSkillName)
+	if value.Name != expectedName {
+		return fmt.Errorf("skill name must be %q", expectedName)
 	}
 	if strings.TrimSpace(value.Description) == "" || len(value.Description) > maxDescriptionBytes {
 		return fmt.Errorf("skill description must be nonempty and at most %d bytes", maxDescriptionBytes)
@@ -208,8 +208,8 @@ func validateManifest(raw []byte, expectedVersion string) error {
 	if value.License != "Apache-2.0" || strings.TrimSpace(value.Compatibility) == "" {
 		return fmt.Errorf("skill license or compatibility is invalid")
 	}
-	if len(value.Metadata) != 2 || value.Metadata["loomspan-component"] != "console" || strings.TrimSpace(value.Metadata["loomspan-version"]) == "" || strings.Contains(value.Metadata["loomspan-version"], "${") {
-		return fmt.Errorf("skill metadata must declare console component and one resolved loomspan-version")
+	if len(value.Metadata) != 2 || value.Metadata["loomspan-component"] != expectedComponent || strings.TrimSpace(value.Metadata["loomspan-version"]) == "" || strings.Contains(value.Metadata["loomspan-version"], "${") {
+		return fmt.Errorf("skill metadata must declare its owning component and one resolved loomspan-version")
 	}
 	if version := value.Metadata["loomspan-version"]; version != expectedVersion {
 		return fmt.Errorf("skill loomspan-version %q does not match Cloud version %q", version, expectedVersion)

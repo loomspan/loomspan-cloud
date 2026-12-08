@@ -677,6 +677,28 @@ repository configuration, shell command, log, screenshot, or support bundle.
 See [MCP contract verification](docs/mcp-contract-verification.md) for the
 automated protocol, schema, transport, and boundedness evidence.
 
+## Install guidance for a Cloud release
+
+Ask your assistant to read [the Cloud installer](agent-skills/loomspan-cloud-install/SKILL.md)
+and install guidance for your chosen published Cloud product version `P` in supported
+project scope. The current owning workflow can select earlier release tags.
+It reads `execution-engine/pom.xml` at Cloud tag `vP`, resolves its direct
+`ai.loomspan:loomspan-spring-boot-starter` dependency, and fetches the complete
+`agent-skills/loomspan-docs` folder from that Framework release tag at installation time.
+The product POM determines the Framework version even when it differs from `P`.
+It installs complete Console guidance and matching Framework docs after validating
+both sources. Missing or mismatched exact docs stop installation with the source
+and reason. Snapshot installation is outside this release workflow.
+
+```text
+Read platform/agent-skills/loomspan-cloud-install/SKILL.md in loomspan/loomspan-cloud.
+Install guidance for Cloud release P in supported project scope and report
+both product and Framework sources, versions, and actual installation results.
+```
+
+MCP setup remains a separate operation. The runtime debugging bundle can also be
+installed directly from its identified native package as described below.
+
 ## Portable runtime debugging skill
 
 The canonical client-neutral package is

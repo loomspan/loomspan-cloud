@@ -1,0 +1,81 @@
+{
+  "literal": {
+    "request": "Install cloud release 5.1.0 in project scope."
+  },
+  "property": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties><loomspan.version>4.5.0</loomspan.version></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>${loomspan.version}</version></dependency></dependencies></project>\n"
+    }
+  },
+  "unresolved": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>${missing}</version></dependency></dependencies></project>\n"
+    }
+  },
+  "chained": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties><loomspan.version>${another}</loomspan.version></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>${loomspan.version}</version></dependency></dependencies></project>\n"
+    }
+  },
+  "snapshot": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>4.5.1-SNAPSHOT</version></dependency></dependencies></project>\n"
+    }
+  },
+  "partial": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "fail_install_call": 2
+  },
+  "wrong-name": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md": "---\nname: other-docs\ndescription: Synthetic release fixture guidance.\nmetadata:\n  loomspan-component: framework\n  loomspan-version: \"4.5.0\"\n---\n\n[Reference](references/topic.md)\n"
+    }
+  },
+  "wrong-component": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md": "---\nname: loomspan-docs\ndescription: Synthetic release fixture guidance.\nmetadata:\n  loomspan-component: sidecar\n  loomspan-version: \"4.5.0\"\n---\n\n[Reference](references/topic.md)\n"
+    }
+  },
+  "wrong-version": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md": "---\nname: loomspan-docs\ndescription: Synthetic release fixture guidance.\nmetadata:\n  loomspan-component: framework\n  loomspan-version: 4.6.0\n---\n\n[Reference](references/topic.md)\n"
+    }
+  },
+  "missing": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "framework/v4.5.0/agent-skills/loomspan-docs/SKILL.md": null
+    }
+  },
+  "absent-dependency": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><dependencies></dependencies></project>\n"
+    }
+  },
+  "duplicate-dependency": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>4.5.0</version></dependency><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>4.5.0</version></dependency></dependencies></project>\n"
+    }
+  },
+  "missing-version": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId></dependency></dependencies></project>\n"
+    }
+  },
+  "profile-only": {
+    "request": "Install cloud release 5.1.0 in project scope.",
+    "overrides": {
+      "cloud/v5.1.0/execution-engine/pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><version>5.1.0</version><properties></properties><profiles><profile><dependencies><dependency><groupId>ai.loomspan</groupId><artifactId>loomspan-spring-boot-starter</artifactId><version>4.5.0</version></dependency></dependencies></profile></profiles></project>\n"
+    }
+  }
+}

@@ -98,6 +98,7 @@ func TestOfficialAgentSkillValidatorIsPinnedAndRequired(t *testing.T) {
 		for _, required := range []string{
 			"uv==0.11.7",
 			"uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-console",
+			"uv run --frozen --project skills-ref-validation skills-ref validate ./agent-skills/loomspan-cloud-install",
 		} {
 			if !strings.Contains(contents, required) {
 				t.Errorf("%s does not require pinned Agent Skill validation %q", workflow, required)
