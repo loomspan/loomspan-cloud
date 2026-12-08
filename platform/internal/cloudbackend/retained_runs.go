@@ -629,10 +629,10 @@ func (runs *retainedRuns) openOriginal(run retainedRun) (*retainedOriginal, *con
 		if !info.Mode().IsRegular() || !os.SameFile(run.location.file, info) {
 			return errRetainedChanged
 		}
-		if runtime.GOOS != "windows" {
+		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 			return nil
 		}
-		// On Windows an identity-preserving rename can
+		// On a case-insensitive filesystem an identity-preserving rename can
 		// keep the old lookup reachable under a noncanonical spelling.
 		exact, err := openRetainedFile(app, run.namespace, filename)
 		if err != nil {

@@ -586,9 +586,10 @@ func TestApplicationHistoryStoreCallerSearchIndexes(t *testing.T) {
 func TestApplicationHistoryStoreInvocationByteBudget(t *testing.T) {
 	store := historyFixture(t, newHistoryFixturePath(t, t.TempDir()), nil)
 	ctx := t.Context()
+	const budget = 4096
 	const id = "application"
 	at := time.Now().UTC()
-	for _, size := range []int{2, invokeBodyLimit / 2, invokeBodyLimit / 2, invokeBodyLimit + 1} {
+	for _, size := range []int{2, budget / 2, budget / 2, budget + 1} {
 		entry := fixtureInvocationEntry(at, fmt.Sprint(size))
 		entry.Arguments = json.RawMessage(`{"data":"` + strings.Repeat("x", size) + `"}`)
 		if err := store.recordInvocation(ctx, id, entry); err != nil {
@@ -597,7 +598,11 @@ func TestApplicationHistoryStoreInvocationByteBudget(t *testing.T) {
 	}
 	var search invocationSearch
 	for i, want := range []int{1, 1, 2} {
-		page, err := store.invocationPage(ctx, id, search)
+		query, err := search.query()
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := readHistoryPage[invocationLogEntry](ctx, store, invocationsHistory, id, query, search.Cursor, budget)
 		if err != nil || len(page.Entries) != want || (page.NextCursor != nil) != (i < 2) {
 			t.Fatalf("byte-budget page %d has %d entries: %v", i, len(page.Entries), err)
 		}
