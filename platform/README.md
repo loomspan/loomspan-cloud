@@ -373,6 +373,31 @@ removed best-effort; the empty root, marker, and unlocked lock file may remain.
 Loss of the verified workspace invariant terminates the service instead of
 creating a degraded or fallback workspace.
 
+### Enable observation on the target application
+
+Run the Framework application as a servlet application. In its Spring configuration,
+set `loomspan.observability.enabled=true` and supply
+`loomspan.observability.auth.api-key` from external configuration. For a local
+evaluation bind the application to loopback. Use HTTPS on a reachable network.
+Generate at least 32 random bytes and encode them as unpadded base64url for the
+application key. Enter the same key and application address (including any servlet
+context path) when connecting the target in the paired browser.
+
+If Spring Security handles the application listener, let
+`/_loomspan/observability/v1/**` reach the Loomspan API-key filter. For example,
+place a `requestMatchers("/_loomspan/observability/v1/**").permitAll()` rule
+before the application's general authenticated rule. The Loomspan filter still
+requires the application key. A proxy or host-security rejection can occur
+before that filter. Restart the application after rotating its configured key.
+
+For a run that has already finished, find its finalized trace by entry skill and
+completion time. Acquire it while the target still retains the artifact. The
+application's `loomspan.observability.completion-grace-ttl` controls the grace
+window; catalog metadata can outlive the bytes.
+
+For request-level troubleshooting and interpreting recorded failures, consult the
+[target diagnostics reference](docs/target-diagnostics.md).
+
 ## Browser pairing and sessions
 
 After the listener is bound, Console prints a five-minute, one-use pairing URL
@@ -959,6 +984,35 @@ Console-only, use `POST` on
 `/api/console/v1/uploads/{namespace}/{uploadId}/delete`. In both profiles,
 `GET` on the saved item path followed by `/raw` streams the original, and
 `POST` followed by `/analysis/{operation}` runs a scoped analysis query.
+
+### Inspect recorded attachments
+
+In a finalized trace, open **Records** and select **Attachments** on the owning
+mission's `FRAME_METADATA_RECORDED` event. Read the recorded JSON in order,
+including JSON Pointer associations, source, media type and any recorded
+filename, size, hash or metadata. A missing field, an explicit null, and an
+empty collection have different meanings. The viewer reconstructs all retained
+chunks before displaying the descriptors. Incomplete, malformed or expired
+evidence cannot establish that there were no attachments. **Read raw record**
+opens physical record inspection. These descriptors describe the recorded
+inputs; viewing them does not fetch files or prove the provider decoded them.
+
+### Follow a plan change
+
+In **Records**, use **View finalized plan** on `PLAN_CREATED` to open that
+plan. **View plan change** on `PLAN_UPDATED` selects the projected transition
+for the record sequence when one exists. A note-only update can have no
+transition. In **Plans**, follow the task and frame identities to distinguish
+admission or join from observed execution overlap. Unknown overlap is distinct
+from an observed absence of overlap.
+
+Use **View diff** on an update to compare the preceding accepted snapshot of
+the same plan (including its creation snapshot). Check both record sequences.
+The comparison shows changed plan status, task status and task notes in
+accepted task order. Null and empty text are distinct. An available comparison
+with zero changes is conclusive for those fields. An unavailable or over-budget
+comparison leaves the changes unknown; use the plan navigation or raw record
+for additional evidence.
 
 ### Trace enrichment
 
