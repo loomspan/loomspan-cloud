@@ -219,7 +219,7 @@ test("rejects a confirmed save when the target goes offline and keeps the saved 
     }, { times: 1 });
     const [response] = await Promise.all([page.waitForResponse((response) => confirmedSave(new URL(response.url()))), save.click()]);
     expect(response.status()).toBe(503);
-    expect(await response.json()).toMatchObject({ error: { code: "TARGET_UNAVAILABLE" } });
+    await expect(page.getByRole("alert").filter({ hasText: /target/i })).toBeVisible();
     await expect(page.getByText("Disconnected", { exact: true })).toHaveCount(0);
     expect(await downloaded(page)).toEqual(original);
     await row(page).getByRole("button", { name: "Delete", exact: true }).click();
