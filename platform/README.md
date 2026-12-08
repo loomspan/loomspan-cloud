@@ -15,6 +15,7 @@ target.
 - Go 1.26.5
 - Node.js 24.18.0
 - npm 12.0.2
+- Git with HTTPS access to the published Framework repository for the first build
 
 The repository declares these values in `go.mod`, `.node-version`, and
 `web/package.json`. Direct frontend dependencies are exact versions and
@@ -23,14 +24,17 @@ dependencies only.
 
 ## Materialize Framework inputs
 
-Run these commands from `platform/` before building or testing.
+The canonical build commands verify the cached inputs and fetch the locked
+Framework commit when the inputs are missing or stale. To prepare fixtures for
+running Go tests directly, or to refresh an outdated cache, run from `platform/`:
 
 ```text
-go run ./internal/buildtool framework-inputs materialize --source ../../loomspan-framework
+go run ./internal/buildtool framework-inputs materialize
 go run ./internal/buildtool framework-inputs verify
 go run ./internal/buildtool framework-inputs version
 ```
 
+For an offline or unpublished pin, pass `--source PATH` to materialize.
 The source can be a local checkout or bare repository containing the pinned
 commit, including a local commit awaiting push. The materializer extracts
 three paths from the exact Git object recorded in `framework-inputs.lock`.
@@ -39,6 +43,13 @@ The workspace root `.framework-inputs/` contains `pom.xml`,
 checks exact membership and SHA-256 bytes. Framework owns the POM and both
 corpora. The standalone executable embeds the verified Framework compatibility
 version and the UI and can run from a directory without the source inputs.
+
+The Java engine and its browser smoke test consume the released starter from
+Maven Central. The beta.10 binary and sources JARs omit both fixture corpora,
+so Cloud continues to verify those files against the Framework Git lock.
+When upgrading Framework, update `loomspan.version` and `loomspan.starter.sha256`
+in `execution-engine/pom.xml` to the published version and JAR digest alongside
+the fixture lock.
 
 Review all three inputs together when refreshing the pin. From this directory,
 generate a candidate lock with
@@ -178,16 +189,16 @@ binaries are ignored. Only
 valid production asset. Never compile or distribute a manually generated or
 previous asset directory.
 
-To inspect a known run from an actual pinned Framework JVM, use Java 21,
-Maven, PowerShell 7 and the Framework pin's JSLT dependency. Framework's
-`ai/scripts/install-jslt.ps1` provisions that dependency. After the canonical
+To inspect a known run from a JVM using the published starter, use Java 21,
+Maven and PowerShell 7. The engine build provisions the starter's custom JSLT
+dependency using the pinned Framework build script. After the canonical
 build and Chromium installation, run:
 
 ```text
-pwsh -NoProfile -File ./scripts/verify-framework-target.ps1 -FrameworkSource ../../loomspan-framework
+pwsh -NoProfile -File ./scripts/verify-framework-target.ps1
 ```
 
-The smoke script builds the pinned Java source in temporary storage. Its test
+The smoke script runs the engine build and its opt-in browser integration test. The test
 serves the pinned `single-attempt-success.ndjson` fixture using Framework's
 observability catalog and authenticates the paired Console against that local
 JVM. Both processes bind to loopback.

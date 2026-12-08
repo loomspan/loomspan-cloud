@@ -92,7 +92,7 @@ func run(arguments []string) error {
 	if (mode == modePackage || mode == modeSmoke) && *expected == "" {
 		return fmt.Errorf("%s requires --expected-version", mode)
 	}
-	frameworkVersion, err := verifiedFrameworkVersion(paths)
+	frameworkVersion, err := prepareFrameworkVersion(paths)
 	if err != nil {
 		return err
 	}

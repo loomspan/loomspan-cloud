@@ -30,13 +30,22 @@ type frameworkLock struct {
 
 func runFrameworkInputs(arguments []string) error {
 	if len(arguments) == 0 {
-		return fmt.Errorf("usage: framework-inputs <materialize --source REPOSITORY|verify|version|commit|lock --source REPOSITORY --commit COMMIT>")
+		return fmt.Errorf("usage: framework-inputs <materialize [--source REPOSITORY]|fetch NEW_DIRECTORY|verify|version|commit|lock --source REPOSITORY --commit COMMIT>")
 	}
 	paths, err := resolveProjectPaths()
 	if err != nil {
 		return err
 	}
 	switch arguments[0] {
+	case "fetch":
+		if len(arguments) != 2 {
+			return fmt.Errorf("fetch requires a new repository directory")
+		}
+		lock, err := readFrameworkLock(paths.frameworkLock)
+		if err != nil {
+			return err
+		}
+		return fetchFrameworkCommit(arguments[1], lock.Commit)
 	case "verify", "version", "commit":
 		if len(arguments) != 1 {
 			return fmt.Errorf("%s accepts no arguments", arguments[0])
@@ -67,8 +76,8 @@ func runFrameworkInputs(arguments []string) error {
 		if err := flags.Parse(arguments[1:]); err != nil {
 			return err
 		}
-		if *source == "" || flags.NArg() != 0 {
-			return fmt.Errorf("materialize requires --source REPOSITORY")
+		if flags.NArg() != 0 {
+			return fmt.Errorf("materialize accepts an optional --source REPOSITORY")
 		}
 		lock, err := readFrameworkLock(paths.frameworkLock)
 		if err != nil {
@@ -168,6 +177,20 @@ func verifiedFrameworkVersion(paths projectPaths) (string, error) {
 	return lock.verifiedVersion(paths.frameworkInputs)
 }
 
+func prepareFrameworkVersion(paths projectPaths) (string, error) {
+	lock, err := readFrameworkLock(paths.frameworkLock)
+	if err != nil {
+		return "", err
+	}
+	if version, err := lock.verifiedVersion(paths.frameworkInputs); err == nil {
+		return version, nil
+	}
+	if err := materializeFrameworkInputs(paths.frameworkInputs, "", lock); err != nil {
+		return "", err
+	}
+	return readFrameworkPOMVersion(filepath.Join(paths.frameworkInputs, "pom.xml"))
+}
+
 func (lock frameworkLock) verifiedVersion(directory string) (string, error) {
 	if err := verifyFrameworkInputs(directory, lock); err != nil {
 		return "", err
@@ -246,6 +269,17 @@ func hashFrameworkInputs(directory string, expected map[string]string) (map[stri
 }
 
 func materializeFrameworkInputs(destination, source string, lock frameworkLock) error {
+	if source == "" {
+		temp, err := os.MkdirTemp("", "loomspan-framework-fetch-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(temp)
+		source = filepath.Join(temp, "repository")
+		if err := fetchFrameworkCommit(source, lock.Commit); err != nil {
+			return err
+		}
+	}
 	parent := filepath.Dir(destination)
 	stage, err := os.MkdirTemp(parent, ".framework-inputs-stage-")
 	if err != nil {
@@ -259,6 +293,18 @@ func materializeFrameworkInputs(destination, source string, lock frameworkLock) 
 		return err
 	}
 	return replaceFrameworkInputs(destination, stage)
+}
+
+// Fetch only the locked object, without checking out a branch or altering a user's repository.
+func fetchFrameworkCommit(directory, commit string) error {
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		return err
+	}
+	if err := runCommand(directory, nil, "git", "init", "--bare", "--quiet"); err != nil {
+		return err
+	}
+	return runCommand(directory, []string{"GIT_TERMINAL_PROMPT=0"}, "git", "fetch", "--quiet", "--depth=1", "--no-tags",
+		"https://github.com/loomspan/loomspan-framework.git", commit)
 }
 
 func replaceFrameworkInputs(destination, stage string) error {
@@ -314,7 +360,7 @@ func archiveFrameworkInputs(source, commit, stage string) error {
 	if strings.TrimSpace(objectType) != "commit" {
 		return fmt.Errorf("Framework pin %s must identify a commit", commit)
 	}
-	args := append([]string{"--no-replace-objects", "-C", source, "archive", "--format=tar", commit, "--"}, frameworkInputPaths...)
+	args := append([]string{"--no-replace-objects", "-c", "core.autocrlf=false", "-C", source, "archive", "--format=tar", commit, "--"}, frameworkInputPaths...)
 	command := exec.Command("git", args...)
 	command.Stderr = os.Stderr
 	stream, err := command.StdoutPipe()

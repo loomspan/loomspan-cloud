@@ -11,9 +11,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration;
-import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration;
-import org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.annotation.DirtiesContext;
@@ -31,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(
-        classes = ConsoleKnownRunSmokeTest.TestApplication.class,
+        classes = ConsoleKnownRunSmokeIT.TestApplication.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "server.address=127.0.0.1",
@@ -45,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "loomspan.models.test.provider-model=test-model"
         })
 @DirtiesContext
-class ConsoleKnownRunSmokeTest
+class ConsoleKnownRunSmokeIT
 {
     private static final String KEY = UUID.randomUUID().toString().replace("-", "");
     private static final String TRACE = "trace-single-attempt-success";
@@ -70,7 +67,7 @@ class ConsoleKnownRunSmokeTest
     @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void consoleShowsPinnedKnownRun() throws Exception
     {
-        Path fixture = Path.of("loomspan-console-fixtures/traces/single-attempt-success.ndjson").toAbsolutePath();
+        Path fixture = Path.of("../.framework-inputs/loomspan-console-fixtures/traces/single-attempt-success.ndjson").toAbsolutePath();
         var completion = LoomspanJacksonCodecs.defaults().schemaTree().readTree(Files.readAllLines(fixture).getLast());
         assertThat(completion.path("recordType").asString()).isEqualTo("TRACE_COMPLETED");
         var timestamp = completion.path("timestamp").decimalValue();
@@ -113,9 +110,11 @@ class ConsoleKnownRunSmokeTest
     }
 
     @SpringBootConfiguration
-    @EnableAutoConfiguration(exclude = {SecurityAutoConfiguration.class,
-            UserDetailsServiceAutoConfiguration.class, ServletWebSecurityAutoConfiguration.class},
-            excludeName = "org.springframework.boot.security.autoconfigure.actuate.web.servlet.ManagementWebSecurityAutoConfiguration")
+    @EnableAutoConfiguration(excludeName = {
+            "org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration",
+            "org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration",
+            "org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration",
+            "org.springframework.boot.security.autoconfigure.actuate.web.servlet.ManagementWebSecurityAutoConfiguration"})
     static class TestApplication
     {
     }

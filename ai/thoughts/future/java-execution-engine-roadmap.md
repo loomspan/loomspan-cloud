@@ -4,7 +4,7 @@ The [execution-engine subproject](../../../execution-engine/pom.xml) embeds Loom
 
 ## Build and run
 
-The initial subproject is a standalone Maven build. Its Java 21 and Spring Boot versions follow the Framework starter it embeds. With JDK 21, Maven 3.9 or later, and the Framework starter snapshot available to Maven, run `mvn verify` from `execution-engine/` to produce the executable JAR under `target/`. Run `mvn spring-boot:run` there to start the application.
+The engine is a standalone Maven build. Its Java 21 and Spring Boot versions follow the Framework starter it embeds. With JDK 21, Maven 3.9 or later, and the starter’s custom JSLT dependency installed, run `mvn verify` from `execution-engine/` to resolve the released starter from Maven Central and produce the executable JAR under `target/`. Run `mvn spring-boot:run` there to start the application. The [release image build](../../../platform/deploy/k3s/README.md#build-the-images) provisions JSLT and verifies the published starter bytes inside the executable JAR.
 
 ## Engine implementation
 

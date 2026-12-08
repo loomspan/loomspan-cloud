@@ -1,0 +1,3 @@
+name: check-dns
+description: Checks DNS for observability REST tests.
+model: test

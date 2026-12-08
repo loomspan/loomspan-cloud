@@ -16,6 +16,7 @@
   <properties>
     <java.version>21</java.version>
     <loomspan.version>1.0.0-beta.10</loomspan.version>
+    <loomspan.starter.sha256>be7a791ebc24d12bababfe1bb13f19e60457fb500608d8dab792e469c5c9b399</loomspan.starter.sha256>
     <maven-surefire-plugin.version>3.5.6</maven-surefire-plugin.version>
   </properties>
 

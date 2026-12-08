@@ -1,11 +1,11 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$FrameworkSource
+    [string]$FrameworkSource,
+    [switch]$VerifyConsoleTarget
 )
 
 $ErrorActionPreference = 'Stop'
-$source = (Resolve-Path -LiteralPath $FrameworkSource).Path
 $platform = Join-Path $PSScriptRoot '../platform'
 $lock = Get-Content -Raw -LiteralPath (Join-Path $platform 'framework-inputs.lock') | ConvertFrom-Json
 if ($lock.commit -cnotmatch '^[a-f0-9]{40}$') { throw 'The Framework lock must identify a full Git commit.' }
@@ -22,37 +22,33 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 
 try {
     $null = New-Item -ItemType Directory -Path $framework, $repository
+    if ($FrameworkSource) {
+        $source = (Resolve-Path -LiteralPath $FrameworkSource).Path
+    } else {
+        $source = Join-Path $build 'framework.git'
+        Invoke-Checked go @('-C', $platform, 'run', './internal/buildtool', 'framework-inputs', 'fetch', $source)
+    }
     Invoke-Checked git @('--no-replace-objects', '-C', $source, 'archive', '--format=tar', "--output=$archive",
-        $lock.commit, 'pom.xml', '.mvn', 'src', 'ai/scripts/install-jslt.ps1', 'third-party/jslt')
+        $lock.commit, 'ai/scripts/install-jslt.ps1', 'third-party/jslt')
     Invoke-Checked tar @('-xf', $archive, '-C', $framework)
-    $pomPath = Join-Path $framework 'pom.xml'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pomPath).Hash -ine $lock.files.'pom.xml') {
-        throw 'The pinned Framework POM differs from the input lock.'
-    }
-    [xml]$pom = Get-Content -Raw -LiteralPath $pomPath
-    $version = [string]$pom.project.version
-    if ($version -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9.-]+$' -or $pom.project.artifactId -cne 'loomspan-spring-boot-starter') {
-        throw 'The locked Framework root POM must declare the starter and a literal version.'
-    }
+    [xml]$pom = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'pom.xml')
+    $version = [string]$pom.project.properties.'loomspan.version'
+    $starterHash = [string]$pom.project.properties.'loomspan.starter.sha256'
     Push-Location -LiteralPath $platform
     try {
         Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'materialize', '--source', $source)
         $platformVersion = Invoke-Checked go @('run', './internal/buildtool', 'framework-inputs', 'version')
-        if ($platformVersion -cne $version) { throw 'The verified Framework compatibility version differs from the pinned starter POM.' }
+        if ($platformVersion -cne $version) { throw 'The engine dependency version differs from the verified Framework fixtures.' }
     } finally { Pop-Location }
-
     Invoke-Checked pwsh @('-NoProfile', '-File', (Join-Path $framework 'ai/scripts/install-jslt.ps1'),
         '-BuildDirectory', (Join-Path $build 'jslt'), '-MavenRepository', $repository)
-    Push-Location -LiteralPath $framework
-    try {
-        Invoke-Checked mvn ($maven + @('-Dmaven.test.skip=true', 'clean', 'install'))
-    } finally { Pop-Location }
     $starterName = "loomspan-spring-boot-starter-$version.jar"
-    $starter = Join-Path $repository "ai/loomspan/loomspan-spring-boot-starter/$version/$starterName"
-    $starterHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $starter).Hash
     Push-Location -LiteralPath $PSScriptRoot
     try {
-        Invoke-Checked mvn ($maven + @("-Dloomspan.version=$version", 'clean', 'verify'))
+        Invoke-Checked mvn ($maven + @('clean', 'verify'))
+        if ($VerifyConsoleTarget) {
+            Invoke-Checked mvn ($maven + @('-Dtest=ConsoleKnownRunSmokeIT', 'test'))
+        }
     } finally { Pop-Location }
     $wrapper = Join-Path $PSScriptRoot 'target/loomspan-cloud-execution-engine-0.1.0-SNAPSHOT.jar'
     $jar = [IO.Compression.ZipFile]::OpenRead($wrapper)
@@ -64,7 +60,7 @@ try {
         $entry = $entries[0].Open()
         try {
             $embeddedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($entry))
-            if ($embeddedHash -cne $starterHash) { throw 'The embedded starter does not match the pinned build.' }
+            if ($embeddedHash -ine $starterHash) { throw 'The embedded starter differs from the published Maven Central JAR.' }
         } finally { $entry.Dispose() }
     } finally { $jar.Dispose() }
     $proof = [ordered]@{

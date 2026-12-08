@@ -6,16 +6,13 @@ The image build, Cloud checkout commands, and PowerShell lifecycle procedure in 
 
 ## Build the images
 
-Use a clean Cloud source snapshot from local Git and an absolute
-`$frameworkSource` path to a local Framework repository containing the exact
-locked commit. From the Cloud repository root, use the
+Use a clean Cloud checkout with Git available. From the Cloud repository root, use the
 pinned Go 1.26.5, Node.js 24.18.0, npm 12.0.2, and Java 21 with Maven:
 
 ```powershell
-go -C platform run ./internal/buildtool framework-inputs materialize --source $frameworkSource
 $cloudVersion = go -C platform run ./internal/buildtool cloud-version
 go -C platform run ./internal/buildtool build-cloud --expected-version $cloudVersion --linux-images
-pwsh -NoProfile -File ./execution-engine/build-pinned.ps1 -FrameworkSource $frameworkSource
+pwsh -NoProfile -File ./execution-engine/build-pinned.ps1
 ```
 
 The Cloud build verifies the frontend and runs host tests once, then links
@@ -24,8 +21,12 @@ The Cloud build verifies the frontend and runs host tests once, then links
 assets and carry the independently pinned Framework compatibility version.
 The release binaries use the baseline Go CPU levels for both platforms
 regardless of the build host's CPU tuning.
-The Java build verifies the nested Framework starter and records the commit,
-POM version and byte hashes in `execution-engine/target/pinned-framework.json`.
+The Java build resolves the Framework starter from Maven Central and checks the
+nested JAR against the published SHA-256 pinned in `execution-engine/pom.xml`.
+The engine build fetches the locked Framework commit for its fixtures and custom
+JSLT build recipe. To use local Git objects, pass `-FrameworkSource PATH`.
+The build records the fixture commit, starter version,
+and starter and wrapper hashes in `execution-engine/target/pinned-framework.json`.
 
 For a local rehearsal, use a Buildx builder and Docker daemon that support
 `linux/amd64` and `linux/arm64` execution, using emulation when needed. Use a

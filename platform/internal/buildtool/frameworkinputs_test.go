@@ -5,11 +5,37 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestBuildRefreshesAndReusesPinnedFrameworkInputs(t *testing.T) {
+	source, lock := frameworkFixtureRepository(t)
+	frameworkGit(t, source, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	sourceURL := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(source), "/")}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url."+sourceURL.String()+".insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/loomspan/loomspan-framework.git")
+
+	root := t.TempDir()
+	paths := projectPaths{frameworkInputs: filepath.Join(root, ".framework-inputs"), frameworkLock: filepath.Join(root, "framework-inputs.lock")}
+	writeBundleFixture(t, paths.frameworkLock, workloadFixtureJSON(t, lock))
+	checkVersion := func() {
+		t.Helper()
+		version, err := prepareFrameworkVersion(paths)
+		if err != nil || version != "1.2.3" {
+			t.Fatalf("Framework version = %q, %v", version, err)
+		}
+	}
+	checkVersion() // The source branch has advanced beyond the locked commit.
+	writeFrameworkTestFile(t, paths.frameworkInputs, "pom.xml", "stale cached POM")
+	checkVersion()
+	t.Setenv("GIT_ALLOW_PROTOCOL", "") // Rebuild offline using verified inputs.
+	checkVersion()
+}
 
 func TestFrameworkInputsMaterializePinnedCommit(t *testing.T) {
 	source, lock := frameworkFixtureRepository(t)
