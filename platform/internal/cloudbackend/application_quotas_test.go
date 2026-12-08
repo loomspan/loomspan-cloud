@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testfs"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
@@ -45,7 +46,7 @@ func newQuotaReadTestRuntime(t *testing.T, store applicationStore, root string) 
 func TestApplicationQuotaReadScope(t *testing.T) {
 	old := Application{Namespace: quotaTestNamespace, historyID: "original"}
 	store := quotaReplacementStore{&applicationSpy{app: Application{Namespace: quotaTestNamespace, historyID: "replacement"}}, old}
-	root := t.TempDir()
+	root := testfs.PhysicalTempDir(t)
 	backend, state, issuer := newQuotaReadTestRuntime(t, store, root)
 	state.retentionUsage.record(retentionCreation{old.Namespace, old.historyID}, quotaTestReport())
 	directory := filepath.Join(root, "ns-"+quotaTestNamespace)
@@ -89,7 +90,7 @@ func TestApplicationQuotaReadScope(t *testing.T) {
 
 func TestApplicationQuotaStorageUnavailable(t *testing.T) {
 	store := &applicationSpy{app: Application{Namespace: quotaTestNamespace}}
-	root := t.TempDir()
+	root := testfs.PhysicalTempDir(t)
 	backend, state, issuer := newQuotaReadTestRuntime(t, store, root)
 	logs := new(retentionLogBuffer)
 	state.logger = slog.New(slog.NewJSONHandler(logs, nil))

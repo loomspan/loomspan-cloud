@@ -25,6 +25,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/release"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testfs"
 	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
@@ -36,7 +37,7 @@ func TestApplicationDeletionManualSaveAndRestart(t *testing.T) {
 	defer cancel()
 	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "deletion_saved")
 	issuer, backend := newRESTIssuer(t), New()
-	packRoot, uploadsRoot := t.TempDir(), t.TempDir()
+	packRoot, uploadsRoot := t.TempDir(), testfs.PhysicalTempDir(t)
 	keyPath := filepath.Join(t.TempDir(), "variable-key")
 	writeFixtureVariableKey(t, keyPath, 1)
 	deps := StartupDependencies{
@@ -265,7 +266,7 @@ func noSavedFixtureReload(ctx context.Context, _ time.Duration) bool {
 }
 
 func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
-	root := t.TempDir()
+	root := testfs.PhysicalTempDir(t)
 	fixture := startReviewedPackFixtureWithStartup(t, "saved_uploads", func() string { return "[]" }, nil,
 		StartupDependencies{ManualUploadsRoot: root, Wait: noSavedFixtureReload}, slog.New(slog.DiscardHandler))
 	raw := savedUploadFixtureBytes(t)
@@ -417,7 +418,7 @@ func TestPostgresSavedUploadRoutesIntegration(t *testing.T) {
 }
 
 func TestSavedUploadRouteAdmission(t *testing.T) {
-	root := t.TempDir()
+	root := testfs.PhysicalTempDir(t)
 	issuer, backend := newRESTIssuer(t), New()
 	app := &applicationSpy{app: Application{Namespace: stageNamespace, State: ApplicationActive}}
 	state := routeRuntime(backend, issuer, app)
@@ -516,7 +517,7 @@ func (reader *stoppedUploadReader) Read(buffer []byte) (int, error) {
 }
 
 func TestSavedUploadQuotaReloadAndReplacement(t *testing.T) {
-	root := t.TempDir()
+	root := testfs.PhysicalTempDir(t)
 	fixture := startReviewedPackFixtureWithStartup(t, "saved_quota", func() string { return "[]" }, nil,
 		StartupDependencies{ManualUploadsRoot: root, Wait: noSavedFixtureReload}, slog.New(slog.DiscardHandler))
 	raw := savedUploadFixtureBytes(t)
@@ -627,7 +628,7 @@ func TestSavedUploadConcurrentQuotaAdmission(t *testing.T) {
 	ctx := t.Context()
 	raw := savedUploadFixtureBytes(t)
 	limit := int64(len(raw))
-	store := savedupload.New(t.TempDir(), traceanalysis.New(), 0)
+	store := savedupload.New(testfs.PhysicalTempDir(t), traceanalysis.New(), 0)
 	backend := New()
 	backend.runtime.Store(&RuntimeState{Reloadable: savedUploadQuotas(t, limit, "")})
 	check := backend.checkManualUploadQuota(store, stageNamespace)

@@ -14,6 +14,7 @@ import (
 	"github.com/loomspan/loomspan-cloud/platform/internal/evidence"
 	"github.com/loomspan/loomspan-cloud/platform/internal/frameworktest"
 	"github.com/loomspan/loomspan-cloud/platform/internal/savedupload"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testfs"
 	"github.com/loomspan/loomspan-cloud/platform/internal/traceanalysis"
 )
 
@@ -96,7 +97,7 @@ func savedBrowserBytes(t *testing.T) []byte {
 
 func TestSavedUploadImportLimits(t *testing.T) {
 	raw := savedBrowserBytes(t)
-	fixture := &savedBrowserFixture{Store: savedupload.New(t.TempDir(), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), int64(len(raw)))}
+	fixture := &savedBrowserFixture{Store: savedupload.New(testfs.PhysicalTempDir(t), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), int64(len(raw)))}
 	paired := newSavedBrowserRequest(t, fixture)
 	oversize := append(append([]byte{}, raw...), '\n')
 	uploadID := savedupload.IDForTrace(savedBrowserTraceID)
@@ -134,7 +135,7 @@ func TestSavedUploadImportLimits(t *testing.T) {
 func TestLocalSavedUploadRoutes(t *testing.T) {
 	raw := savedBrowserBytes(t)
 	fixture := &savedBrowserFixture{
-		Store:   savedupload.New(t.TempDir(), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), 0),
+		Store:   savedupload.New(testfs.PhysicalTempDir(t), traceanalysis.NewServiceForCompatibilityVersion(nil, frameworktest.CompatibilityVersion(t)), 0),
 		deleted: savedupload.DeleteAllResult{DeletedCount: 2, FailedCount: 1},
 	}
 	paired := newSavedBrowserRequest(t, fixture)
