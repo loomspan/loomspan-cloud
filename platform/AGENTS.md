@@ -25,7 +25,7 @@ over compatibility shims**. When a contract needs to change:
 - Change record/struct/DTO signatures in place and update every construction
   site atomically in the same change.
 - Do not add overloads, aliases, legacy readers, fallbacks, bridges, or dual
-  behavior. The roadmap's cross-cutting invariants already forbid these absent
+  behavior. The project's cross-cutting invariants forbid these absent
   an identified protected contract.
 - Java, Go, TypeScript, fixtures, and semantic tests move together. The console
   rejects any application whose `consoleCompatibilityVersion` differs from the

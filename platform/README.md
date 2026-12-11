@@ -173,8 +173,8 @@ Both macOS arm64 beta downloads are unnotarized and contain the ad-hoc signed
 `go run ./internal/buildtool smoke --expected-version VERSION --archive ARCHIVE`
 on the tarball and the DMG from `platform/` with verified Framework inputs.
 The DMG check verifies the image and starts the mounted app from a private
-read-only mount. The [migration handoff](../ai/thoughts/tickets/PR-2.1.1-console-home.md#handoff-and-deferred-work)
-records the legacy Apple credential and publication paths for cutover.
+read-only mount. See [public release verification](../docs/development/verification-follow-up.md#public-release-verification)
+for checks requiring actual native and published artifacts.
 
 From `platform/`, use the locked Playwright CLI to install Chromium
 and run the browser suite after a canonical build.
@@ -262,8 +262,8 @@ draft for `vVERSION`. It confirms the exact image indexes can be read
 anonymously and reconciles the six downloads and their combined checksums
 before making the prerelease public. If a run stops, retain the staging draft
 and retry the original tag and original files. A version whose approved source
-or bytes need changes requires a new version. See the [public verification
-ticket](../ai/thoughts/tickets/PR-2.5.19-verify-public-beta.md) for release-window
+or bytes need changes requires a new version. See [public release
+verification](../docs/development/verification-follow-up.md#public-release-verification) for release-window
 checks.
 
 ## Runtime configuration

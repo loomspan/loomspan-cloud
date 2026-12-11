@@ -147,6 +147,7 @@ jobs:
           pattern: console-native-*
           path: release-input
       - name: Verify native downloads and produce SHA256SUMS
+        id: verify_checksums
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.cloud_version }}

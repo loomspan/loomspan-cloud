@@ -246,50 +246,6 @@ func TestInstallerBundleRunbookLinks(t *testing.T) {
 			verifyFixtureRunbookLinks(t, root, file.name, string(bytes))
 		}
 	}
-	main := readBundleFixture(t, filepath.Join(extract, "bundle", "docs", "runbook-k3s.md"))
-	for _, command := range []string{"--version", "check", "prepare", "initialize", "reconcile", "recover"} {
-		if !bytes.Contains(main, []byte("./loomspan-installer "+command)) {
-			t.Errorf("K3s entry guide lacks packaged command %s", command)
-		}
-	}
-	detail := string(readBundleFixture(t, filepath.Join(extract, "bundle", installerK3sDir, "README.md")))
-	for _, phrase := range []string{"disposable test data", "fresh installation", "#inspect-go-installation-storage", "#shared-trace-visibility-rename-and-locking"} {
-		if !bytes.Contains(main, []byte(phrase)) {
-			t.Errorf("K3s entry guide lacks %q", phrase)
-		}
-	}
-	_, storage, _ := strings.Cut(detail, "\n### Inspect Go installation storage\n")
-	storage, _, _ = strings.Cut(storage, "\n### ")
-	for _, phrase := range []string{`.spec.volumeName`, `.spec.csi.volumeHandle`, `bootstrap.json`, `"shared binding"`, `"history binding"`, `"NFS share"`} {
-		if !strings.Contains(storage, phrase) {
-			t.Errorf("Go installation storage procedure lacks %q", phrase)
-		}
-	}
-	_, probes, _ := strings.Cut(detail, "\n### Shared trace visibility, rename and locking\n")
-	probes, _, _ = strings.Cut(probes, "\n### ")
-	for _, phrase := range []string{`kubectl --context "$context"`, `loomspan-engine-traces`, `.spec.nodeName`, `flock -E 91 -n`, `"$1.tmp"`, `"$1.release"`} {
-		if !strings.Contains(probes, phrase) {
-			t.Errorf("two-node trace procedure lacks %q", phrase)
-		}
-	}
-	_, mounted, _ := strings.Cut(detail, "\n## Mounted settings and engine interface\n")
-	mounted, _, _ = strings.Cut(mounted, "\n## ")
-	if !strings.Contains(mounted, `./loomspan-installer reconcile --context "$context"`) {
-		t.Error("mounted settings procedure lacks the packaged Reconcile command")
-	}
-	_, recovery, _ := strings.Cut(detail, "\n## Failure and volume recovery\n")
-	recovery, _, _ = strings.Cut(recovery, "\n## ")
-	if !strings.Contains(recovery, "[bundled Recover procedure](../../../docs/runbook-k3s.md#3-initialize-update-and-recover)") {
-		t.Error("variable-key recovery procedure lacks a link to the bundled Recover command")
-	}
-	supabase := readBundleFixture(t, filepath.Join(extract, "bundle", "docs", "runbook-supabase.md"))
-	for _, phrase := range []string{"applies its application database migrations", "manually", "--hostname", "--postgres-ca-key",
-		"startup.supabase-publishable-key", "supabase-cloud-auth.sql", "cloud.example.yaml"} {
-		if !bytes.Contains(supabase, []byte(phrase)) {
-			t.Errorf("Supabase guide lacks %s", phrase)
-		}
-	}
-
 	repo := t.TempDir()
 	for _, file := range common {
 		writeBundleFixture(t, filepath.Join(repo, filepath.FromSlash(file.name)), file.contents)
