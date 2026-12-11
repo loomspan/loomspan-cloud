@@ -23,20 +23,8 @@ func TestProjectDeclarationsMatchPinnedToolchains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeVersion, err := os.ReadFile(filepath.Join(paths.module, ".node-version"))
-	if err != nil {
+	if _, err := readToolchainVersions(paths.module); err != nil {
 		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(nodeVersion)) != requiredNode {
-		t.Fatalf(".node-version = %q", nodeVersion)
-	}
-	goModule, err := os.ReadFile(filepath.Join(paths.module, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`(?m)^go 1\.26\.0$`).Match(goModule) ||
-		!regexp.MustCompile(`(?m)^toolchain go1\.26\.5$`).Match(goModule) {
-		t.Fatalf("go.mod does not declare the pinned toolchain:\n%s", goModule)
 	}
 }
 
@@ -173,9 +161,32 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 	ci := readTestFile(t, filepath.Join(workflowDirectory, "console-ci.yml"))
 	releaseWorkflow := readTestFile(t, filepath.Join(workflowDirectory, "console-release.yml"))
 	for name, contents := range map[string]string{"console-ci.yml": ci, "console-release.yml": releaseWorkflow} {
-		var document any
-		if err := yaml.Unmarshal([]byte(contents), &document); err != nil {
-			t.Errorf("%s is invalid YAML: %v", name, err)
+		var workflow struct {
+			Jobs map[string]struct {
+				Steps []struct {
+					Name  string
+					Uses  string
+					With  map[string]string
+					Run   string
+					Shell string
+				}
+			}
+		}
+		if err := yaml.Unmarshal([]byte(contents), &workflow); err != nil {
+			t.Fatal(err)
+		}
+		for jobName, job := range workflow.Jobs {
+			for _, step := range job.Steps {
+				if strings.HasPrefix(step.Uses, "actions/setup-go@") && (step.With["go-version-file"] != "platform/go.mod" || step.With["go-version"] != "") {
+					t.Errorf("%s/%s must read Go from go.mod", name, jobName)
+				}
+				if strings.HasPrefix(step.Uses, "actions/setup-node@") && (step.With["node-version-file"] != "platform/.node-version" || step.With["node-version"] != "") {
+					t.Errorf("%s/%s must read Node from .node-version", name, jobName)
+				}
+				if step.Name == "Pin npm" && (step.Shell != "bash" || !strings.Contains(step.Run, "require('./platform/web/package.json').packageManager")) {
+					t.Errorf("%s/%s must install npm from packageManager using Bash", name, jobName)
+				}
+			}
 		}
 		if strings.Contains(contents, "pull_request_target") {
 			t.Fatalf("%s executes pull_request_target", name)
@@ -194,7 +205,7 @@ func TestConsoleWorkflowsArePinnedAndLeastPrivilege(t *testing.T) {
 			}
 		}
 	}
-	for _, required := range []string{"pull_request:", "contents: read", "go-version: 1.26.5", "node-version: 24.18.0", "npm@12.0.2", "go run ./internal/buildtool build", "go run ./internal/buildtool build-cloud", "go test -race", "npm --prefix web run test:e2e", "go run ./internal/buildtool mcp-conformance", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64", "macos-15-intel"} {
+	for _, required := range []string{"pull_request:", "contents: read", "go-version-file: platform/go.mod", "node-version-file: platform/.node-version", "require('./platform/web/package.json').packageManager", "go run ./internal/buildtool build", "go run ./internal/buildtool build-cloud", "go test -race", "npm --prefix web run test:e2e", "go run ./internal/buildtool mcp-conformance", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64", "macos-15-intel"} {
 		if !strings.Contains(ci, required) {
 			t.Errorf("CI workflow does not contain %q", required)
 		}
@@ -462,17 +473,14 @@ func TestPackageManifestUsesExactDirectVersions(t *testing.T) {
 	}
 	var manifest struct {
 		Private         bool              `json:"private"`
-		PackageManager  string            `json:"packageManager"`
-		Engines         map[string]string `json:"engines"`
 		Dependencies    map[string]string `json:"dependencies"`
 		DevDependencies map[string]string `json:"devDependencies"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if !manifest.Private || manifest.PackageManager != "npm@"+requiredNPM ||
-		manifest.Engines["node"] != requiredNode || manifest.Engines["npm"] != requiredNPM {
-		t.Fatalf("package metadata does not match pinned tools: %+v", manifest)
+	if !manifest.Private {
+		t.Fatal("web package must be private")
 	}
 	expected := map[string]string{
 		"@supabase/auth-js":    "2.119.2",

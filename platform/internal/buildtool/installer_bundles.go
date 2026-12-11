@@ -86,7 +86,11 @@ func buildInstallerBundles(paths projectPaths, receipt, output, expected string)
 	if err != nil {
 		return err
 	}
-	if err := validateGoToolchain(goVersion); err != nil {
+	requiredGo, err := readGoToolchain(paths.module)
+	if err != nil {
+		return err
+	}
+	if err := validateGoToolchain(goVersion, requiredGo); err != nil {
 		return err
 	}
 	output, err = filepath.Abs(output)

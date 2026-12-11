@@ -16,6 +16,10 @@ type realRunner struct{}
 func (realRunner) run(current phase, context pipelineContext) error {
 	switch current {
 	case phaseToolchains:
+		versions, err := readToolchainVersions(context.paths.module)
+		if err != nil {
+			return err
+		}
 		goVersion, err := commandOutput(context.paths.module, nil, "go", "version")
 		if err != nil {
 			return err
@@ -28,7 +32,7 @@ func (realRunner) run(current phase, context pipelineContext) error {
 		if err != nil {
 			return err
 		}
-		return validateToolchainVersions(goVersion, nodeVersion, npmVersion)
+		return versions.validate(goVersion, nodeVersion, npmVersion)
 	case phaseNPMCI:
 		return runCommand(context.paths.web, nil, "npm", "ci", "--allow-remote=all")
 	case phaseAgentSkill:

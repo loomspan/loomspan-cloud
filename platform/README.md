@@ -12,13 +12,14 @@ target.
 
 ## Exact build prerequisites
 
-- Go 1.26.5
-- Node.js 24.18.0
-- npm 12.0.2
+- Go at the `toolchain` version in [go.mod](go.mod)
+- Node.js at the version in [.node-version](.node-version)
+- npm at the `packageManager` version in [web/package.json](web/package.json)
 - Git with HTTPS access to the published Framework repository for the first build
 
-The repository declares these values in `go.mod`, `.node-version`, and
-`web/package.json`. Direct frontend dependencies are exact versions and
+CI and local build validation read these declarations. The `engines` fields in
+`web/package.json` must agree with `.node-version` and `packageManager`.
+Direct frontend dependencies are exact versions and
 `web/package-lock.json` fixes the transitive graph. Node and npm are build-time
 dependencies only.
 

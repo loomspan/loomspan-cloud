@@ -39,7 +39,7 @@ jobs:
           python -m unittest discover -s tests/guidance_install -v
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: 1.26.5
+          go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
       - name: Materialize pinned Framework inputs
         shell: bash
@@ -88,15 +88,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: 1.26.5
+          go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 24.18.0
+          node-version-file: platform/.node-version
           cache: npm
           cache-dependency-path: platform/web/package-lock.json
       - name: Pin npm
-        run: npm install --global npm@12.0.2
+        shell: bash
+        run: npm install --global "$(node -p "require('./platform/web/package.json').packageManager")"
       - name: Materialize pinned Framework inputs
         shell: bash
         working-directory: platform
@@ -204,7 +205,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: 1.26.5
+          go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
       - name: Materialize exact Framework inputs
         working-directory: platform

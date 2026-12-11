@@ -15,7 +15,7 @@ An owner can request permanent removal from any Full Cloud interface and recogni
 - [x] Use owner REST, local MCP and browser against the same service. Cancel in the browser, then confirm while an invocation drains. Reload or reconnect and see Deleting. A fresh listing omits the application after successful cleanup.
 - [x] A Manager can use diagnostics/quotas but cannot see or invoke owner Delete. Busy management writes produce the same actionable conflict across interfaces. Failure and interruption keep the same owner-visible state and reserved slug through REST, MCP and browser.
 
-[Executable acceptance evidence](../plans/PR-2.4.14-delete-applications-through-cloud-testing.md#step-4-execution-evidence)
+[Executable acceptance evidence](https://github.com/loomspan/loomspan-cloud/blob/72b941c4cff2bf61e7bc119a0e14af14d025f97d/ai/thoughts/plans/PR-2.4.14-delete-applications-through-cloud-testing.md#step-4-execution-evidence)
 
 ## Context
 

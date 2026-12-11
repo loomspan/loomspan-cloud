@@ -7,7 +7,9 @@ The image build, Cloud checkout commands, and PowerShell lifecycle procedure in 
 ## Build the images
 
 Use a clean Cloud checkout with Git available. From the Cloud repository root, use the
-pinned Go 1.26.5, Node.js 24.18.0, npm 12.0.2, and Java 21 with Maven:
+Go, Node.js, and npm versions declared in the checkout's `platform/go.mod`,
+`platform/.node-version`, and `platform/web/package.json`,
+and Java 21 with Maven:
 
 ```powershell
 $cloudVersion = go -C platform run ./internal/buildtool cloud-version
