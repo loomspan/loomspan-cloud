@@ -38,7 +38,7 @@ jobs:
         with:
           go-version-file: platform/go.mod
           cache-dependency-path: platform/go.sum
-      - name: Transfer maximum-size ZIP through Full Cloud MCP
+      - name: Verify PostgreSQL row security and maximum-size ZIP transfer through Full Cloud MCP
         working-directory: platform
         env:
           LOOMSPAN_TEST_PGPORT: ${{ job.services.postgres.ports[5432] }}
@@ -48,7 +48,7 @@ jobs:
           umask 077
           export LOOMSPAN_TEST_PGPASSWORD_FILE="$RUNNER_TEMP/cloud-mcp-postgres-password"
           printf '%s' 'loomspan_test_fixture' > "$LOOMSPAN_TEST_PGPASSWORD_FILE"
-          go test ./internal/cloudbackend -run '^TestCloudMCPPackTransferIntegration$' -count=1 -v
+          go test ./internal/cloudbackend -run '^(TestPostgresRowSecurityIntegration|TestCloudMCPPackTransferIntegration)$' -count=1 -v
 
   affected-race:
     runs-on: ubuntu-latest

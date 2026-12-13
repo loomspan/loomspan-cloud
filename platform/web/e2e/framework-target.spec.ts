@@ -4,7 +4,7 @@ test("pairs, authenticates to the pinned JVM, and opens its completed run", asyn
   const address = process.env.LOOMSPAN_CONSOLE_SMOKE_TARGET;
   const key = process.env.LOOMSPAN_CONSOLE_SMOKE_TARGET_KEY;
   if (!address || !key) {
-    throw new Error("Run scripts/verify-framework-target.ps1 to start the pinned Framework JVM");
+    throw new Error("From platform/ run python3 ../execution-engine/build-pinned.py --verify-console-target to start the pinned Framework JVM");
   }
   const anonymous = await request.get(new URL("/_loomspan/observability/v1/instance", address).href);
   expect(anonymous.status()).toBe(401);

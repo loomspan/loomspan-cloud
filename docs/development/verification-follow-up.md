@@ -27,6 +27,10 @@ Use the locked Framework variable fixture corpus already consumed by the build. 
 
 For integration coverage, publish the same variable names with different values in two private applications, with a third value on the engine host. Verify application isolation and no host fallback. A missing required value must leave the old generation serving. Save a replacement value and Restart: new work receives it while already admitted work keeps the earlier value. Repeat after engine replacement. Include tenant Vertex credentials and variable-selected connection configuration.
 
+## Extension security before v1
+
+Review what an untrusted extension can do when it calls back into Loomspan through the public hostname or internal services. Verify that running inside the cluster gives it no extra authority to read protected data, change platform settings or act on behalf of another user. Confirm that any safeguards still allow developers to [add external connectors without per-provider K3s changes](../product-intent.md#deployment-and-durable-state).
+
 ## Public release verification
 
 Use the existing [candidate and promotion workflow](../../platform/README.md#cloud-prerelease-promotion). Public tags, pushes, and publication require explicit release authorization; this checklist does not authorize them.

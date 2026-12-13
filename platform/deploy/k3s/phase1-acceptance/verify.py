@@ -166,16 +166,17 @@ class Fixture:
         for path in classes:
             shutil.copyfile(path, destination / path.name)
         env = os.environ | {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"}
-        release = "github.com/loomspan/loomspan-cloud/platform/internal/release."
-        linker = f"-X={release}productVersion={cloud_version} -X={release}frameworkCompatibilityVersion={framework_version}"
-        run("go", "build", "-trimpath", "-ldflags", linker, "-o", cloud_context / "loomspan-cloud", "./cmd/loomspan-cloud", env=env)
+        backend = MODULE / "build/linux/amd64/loomspan-cloud"
+        if not backend.is_file():
+            raise RuntimeError("Run bash platform/scripts/build-cloud.sh from the checkout root first")
+        shutil.copyfile(backend, cloud_context / "loomspan-cloud")
         run("go", "build", "-trimpath", "-o", cloud_context / "loomspan-testissuer", "./deploy/k3s/testissuer", env=env)
         emit("inputs", scope=self.scope, frameworkCommit=framework_commit, frameworkVersion=framework_version,
              cloudVersion=cloud_version, images=IMAGES,
              wrapperSha256=digest(jar), starterSha256=digest(starter), jsltSha256=digest(jslt),
              fixtureClasses={path.name: digest(path.read_bytes()) for path in classes},
              cloudSha256=digest((cloud_context / "loomspan-cloud").read_bytes()))
-        return cloud_version, engine_context, cloud_context
+        return cloud_version, framework_version, engine_context, cloud_context
 
     def build_images(self, engine_context, cloud_context):
         self.stage = "fixture image assembly"
@@ -248,8 +249,12 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
             run(self.args.openssl, *args, quiet=True)
 
         path = self.dir
-        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-x509",
-                "-noenc", "-days", "1", "-subj", "/CN=Phase 1 fixture CA", "-out", path / "fixture-ca.pem",
+        # Host openssl.cnf may already add basicConstraints to self-signed CAs.
+        config = path / "fixture.cnf"
+        config.write_text("[req]\ndistinguished_name=dn\n[dn]\n", encoding="ascii")
+        request = ("req", "-config", config, "-new", "-newkey", "ec",
+                   "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+        openssl(*request, "-x509", "-days", "1", "-subj", "/CN=Phase 1 fixture CA", "-out", path / "fixture-ca.pem",
                 "-keyout", path / "fixture-ca.key", "-addext", "basicConstraints=critical,CA:TRUE",
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         for leaf, san, purpose in [
@@ -260,7 +265,7 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         ]:
             extension = path / f"{leaf}.ext"
             extension.write_text(f"subjectAltName={san}\nextendedKeyUsage={purpose}\nkeyUsage=digitalSignature\n", encoding="ascii")
-            openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc",
+            openssl(*request,
                     "-subj", f"/CN=Phase 1 fixture {leaf}", "-out", path / f"{leaf}.csr", "-keyout", path / f"{leaf}.key")
             openssl("x509", "-req", "-in", path / f"{leaf}.csr", "-CA", path / "fixture-ca.pem",
                     "-CAkey", path / "fixture-ca.key", "-CAcreateserial", "-out", path / f"{leaf}.pem",
@@ -1547,16 +1552,25 @@ WHERE a.namespace='{namespace}' AND p.status='succeeded'
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine-jar", required=True, type=Path)
-    parser.add_argument("--crds", required=True, type=Path)
-    parser.add_argument("--rbac", required=True, type=Path)
-    parser.add_argument("--context", required=True)
-    parser.add_argument("--openssl", required=True)
+    engine = REPO / "execution-engine/target/loomspan-cloud-execution-engine-0.1.0-SNAPSHOT.jar"
+    manifests = MODULE / "build/pr216-fixture"
+    parser.add_argument("--engine-jar", type=Path, default=engine)
+    parser.add_argument("--crds", type=Path, default=manifests / "traefik-crd.yaml")
+    parser.add_argument("--rbac", type=Path, default=manifests / "traefik-rbac.yaml")
+    parser.add_argument("--context", default="default", help="Local Docker context (default: default)")
+    parser.add_argument("--openssl", default="openssl")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--images-only", action="store_true",
+                       help="Verify and remove fixture images without starting the privileged K3s node")
     modes.add_argument("--mission-timeout-rollout", action="store_true")
     modes.add_argument("--publication-recovery", action="store_true")
     modes.add_argument("--phase-two-lifecycle", action="store_true")
     args = parser.parse_args()
+    for field in ("engine_jar", "crds", "rbac"):
+        path = getattr(args, field).resolve()
+        if not path.is_file():
+            parser.error(f"missing fixture input: {path}")
+        setattr(args, field, path)
     if not __debug__:
         parser.error("run without Python optimization so all acceptance assertions execute")
     build = MODULE / "build"
@@ -1564,8 +1578,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="phase1-acceptance-", dir=build) as directory:
         fixture = Fixture(args, Path(directory))
         try:
-            cloud_version, engine_context, cloud_context = fixture.preflight()
+            cloud_version, framework_version, engine_context, cloud_context = fixture.preflight()
             fixture.build_images(engine_context, cloud_context)
+            versions = json.loads(fixture.docker("run", "--rm", "--pull=never", "--network=none",
+                                                "--platform=linux/amd64", fixture.cloud_image, "--verify-assets"))
+            assert versions == {"productVersion": cloud_version,
+                                "frameworkCompatibilityVersion": framework_version}, "Rebuild stale Cloud assets"
+            if args.images_only:
+                emit("images verified", **versions)
+                return
             fixture.start_node()
             fixture.deploy(cloud_version)
             if args.mission_timeout_rollout:

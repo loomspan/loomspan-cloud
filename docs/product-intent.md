@@ -12,7 +12,11 @@ Full Cloud and standalone Console share diagnostic behavior. Full Cloud checks a
 
 ## Deployment and durable state
 
+Use Linux as the primary environment for Full Cloud development, source builds, testing and deployment. Windows developers use WSL2 for the same workflow. Keep Windows-specific steps limited to host integration such as certificate trust. Developers can use their preferred browser and editor on either host.
+
 Development, QA, and production use K3s. Full Cloud exposes one HTTPS hostname for browser, REST, and MCP; the Java engine stays internal. Internal engine transport and Console access are authenticated. A local deployment is not necessarily offline or entirely self-hosted.
+
+Restrict inbound access to the intended callers for each service. Keep outbound connectivity flexible in the default K3s deployment so developers can add Loomspan extensions that call external services such as messaging, file storage and email providers without editing cluster policies for each provider. Preserve restrictions that protect internal resources, including the block on direct NFS access from engine workloads.
 
 The operator supplies a dedicated Supabase Auth issuer and PostgreSQL endpoint. Hosted and operator-managed services are valid arrangements; internally operated authentication includes email-code delivery. Keep the database's native connection separate from browser authentication.
 

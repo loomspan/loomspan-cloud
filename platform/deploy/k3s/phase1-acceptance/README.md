@@ -7,43 +7,48 @@ that a finalized ONERROR trace remains readable after the engine Pod changes.
 
 ## Prerequisites
 
-- PowerShell 7, Python 3.13, OpenSSL 3, the module's pinned Go toolchain and the
-  verified Framework input tree. On Windows, select the native OpenSSL with
-  `-OpenSsl C:/msys64/mingw64/bin/openssl.exe` when needed.
-- Browser assets for the current Cloud version. Run
-  `go run ./internal/buildtool build-cloud` from `platform/` before the runner
-  cross-compiles the Linux backend. It links the current Cloud product version
-  and the verified Framework compatibility version separately.
+- Linux or WSL2 with Python 3.13, OpenSSL and the
+  [shared source build](../../../../docs/development/linux-build.md#build-and-test).
+  Repeat the build after source changes. The fixture packages the shared Linux
+  amd64 backend, engine JAR and Maven test classes. It checks the embedded
+  browser assets and versions before starting the node.
 - A local Linux Docker daemon that can run a privileged disposable K3s node
-  with overlayfs, plus enough space for the imported image layers. The default
-  Docker context is `desktop-linux`. For a different local daemon, pass
-  `-DockerContext`.
+  with overlayfs and enough space for imported layers. The runner checks the
+  local Docker context named `default`. Pass `--context NAME` for another local
+  daemon or `--openssl PATH` to select the OpenSSL executable.
 - Cached `rancher/k3s:v1.34.13-k3s1`, `traefik:v3.8.0`,
   `postgres:17-alpine` and `eclipse-temurin:21-jre`, all matching the digest
   asserted by the runner. Supply the Traefik v3.8.0 Kubernetes CRD and RBAC
-  manifests with `-TraefikCrds` and `-TraefikRbac`. The defaults reuse the
-  local PR 2.1.6 files if available. The runner checks each file's SHA-256.
-- The packaged wrapper and its compiled Maven test classes from
-  [the pinned build](../../../../execution-engine/build-pinned.ps1). The
-  wrapper's sibling `pinned-framework.json` must identify the actual
-  wrapper and embedded Framework starter bytes. The
-  [PR 2.1.7 handoff](../../../../ai/thoughts/implementation/PR-2.1.7-invoke-first-skill.md)
-  records offline reactor verification, including provenance for a wrapper
-  built from the locked source and verified cached JSLT.
+  manifests with `--crds` and `--rbac` or place them under
+  `platform/build/pr216-fixture/` as `traefik-crd.yaml` and `traefik-rbac.yaml`.
+  The runner checks each file's SHA-256. It reads the default wrapper from
+  `execution-engine/target/`. Use `--engine-jar PATH` to override it. Keep the
+  matching `pinned-framework.json` and test classes beside the wrapper.
 
-From `platform/`, set `$engineJar` to the absolute path of the
-packaged wrapper. Start the runner in the local environment that can reach
-Docker and its loopback listeners.
+From `platform/`, obtain the two manifests if missing. The runner checks their
+hashes before using them. For a build check without a privileged test node,
+use `--images-only`. It removes its temporary images on exit.
 
-```powershell
-pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar
+```bash
+mkdir -p build/pr216-fixture
+base=https://raw.githubusercontent.com/traefik/traefik/v3.8.0/docs/content/reference/dynamic-configuration
+curl -fsSL "$base/kubernetes-crd-definition-v1.yml" -o build/pr216-fixture/traefik-crd.yaml
+curl -fsSL "$base/kubernetes-crd-rbac.yml" -o build/pr216-fixture/traefik-rbac.yaml
+python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py --images-only
 ```
 
-Run the installation timeout rollout with `-MissionTimeoutRollout`. It uses
+For the complete disposable cluster walkthrough, run the following command.
+Run one mode at a time. All examples use the default input paths.
+
+```bash
+python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py
+```
+
+Run the installation timeout rollout with `--mission-timeout-rollout`. It uses
 two signed private applications and the existing 33s `echo` call.
 
-```powershell
-pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -MissionTimeoutRollout
+```bash
+python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py --mission-timeout-rollout
 ```
 
 The rollout records live Traefik read and write budgets, an edit that leaves
@@ -54,10 +59,10 @@ The reduction keeps the saved override and caps the new generation. The
 combined closeout below verifies capping on automatic restoration and an
 application Restart with a mission in flight.
 
-Run the combined Phase 2 verification with `-PhaseTwoLifecycle`.
+Run the combined Phase 2 verification with `--phase-two-lifecycle`.
 
-```powershell
-pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -PhaseTwoLifecycle
+```bash
+python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py --phase-two-lifecycle
 ```
 
 The closeout uses the same isolated node, signed REST, PostgreSQL and pinned
@@ -75,14 +80,14 @@ to the fixture's public import. The fixture compares captured settings
 before and after Restart and JVM replacement without contacting an external
 provider.
 
-Run the publication recovery checks with `-PublicationRecovery`. This mode
+Run the publication recovery checks with `--publication-recovery`. This mode
 requires the compiled `MilestonePublicationEvidence` test class next to the
 pinned wrapper. The mode controls one Java exchange at a time. It verifies the
 exact disposable Pod and container identity before interrupting Go or Java
 from inside its K3s node.
 
-```powershell
-pwsh -NoProfile -File ./deploy/k3s/phase1-acceptance/verify.ps1 -EngineJar $engineJar -PublicationRecovery
+```bash
+python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py --publication-recovery
 ```
 
 The output identifies the original receipt, latest acceptance, durable

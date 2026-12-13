@@ -92,8 +92,8 @@ that selects their matching browser routes and credential flow.
 
 `build-cloud --linux-images` runs the host checks once and links Linux amd64
 and arm64 backend binaries into separate directories under `build/linux/`.
-Use those binaries and the pinned Java wrapper with the
-[local workload image assembly procedure](deploy/k3s/README.md#build-the-images).
+Use the [shared Linux build](../docs/development/linux-build.md) for both workloads.
+For a release rehearsal, follow the [multi-platform image procedure](deploy/k3s/README.md#build-the-images).
 Keep the verified OCI archives and receipt for installer packaging and
 later digest-preserving promotion.
 
@@ -190,16 +190,15 @@ binaries are ignored. Only
 valid production asset. Never compile or distribute a manually generated or
 previous asset directory.
 
-To inspect a known run from a JVM using the published starter, use Java 21,
-Maven and PowerShell 7. The engine build provisions the starter's custom JSLT
-dependency using the pinned Framework build script. After the canonical
-build and Chromium installation, run:
+To inspect a known run from a JVM using the published starter, use the
+[Linux build prerequisites](../docs/development/linux-build.md#check-the-tools).
+After building Console and installing Chromium, run from `platform/`
 
-```text
-pwsh -NoProfile -File ./scripts/verify-framework-target.ps1
+```bash
+python3 ../execution-engine/build-pinned.py --verify-console-target
 ```
 
-The smoke script runs the engine build and its opt-in browser integration test. The test
+This runs the engine build and its opt-in browser integration test. The test
 serves the pinned `single-attempt-success.ndjson` fixture using Framework's
 observability catalog and authenticates the paired Console against that local
 JVM. Both processes bind to loopback.

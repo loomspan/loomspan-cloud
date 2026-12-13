@@ -12,25 +12,25 @@ are valid for 24 hours.
 ## Local use
 
 From `platform/` with the module's pinned Go toolchain, build the
-command. On Linux, drop `.exe` from the executable name. Use a new directory for
-each fixture.
+command. Use a new private directory for each fixture. The issuer creates the
+`state` subdirectory itself.
 
-```powershell
-go build -o ./build/loomspan-testissuer.exe ./deploy/k3s/testissuer
-$issuerTool = './build/loomspan-testissuer.exe'
-$issuerState = Join-Path ([IO.Path]::GetTempPath()) ('loomspan-issuer-' + [guid]::NewGuid())
-$fixtureIssuer = 'https://localhost:8443/auth/v1'
-& $issuerTool init -dir $issuerState -issuer $fixtureIssuer
+```bash
+go build -o ./build/loomspan-testissuer ./deploy/k3s/testissuer
+issuerTool=./build/loomspan-testissuer
+issuerState="$(mktemp -d)/state"
+fixtureIssuer=https://localhost:8443/auth/v1
+"$issuerTool" init -dir "$issuerState" -issuer "$fixtureIssuer"
 ```
 
-Run `& $issuerTool serve -dir $issuerState -listen 127.0.0.1:8443` in the test
+Run `"$issuerTool" serve -dir "$issuerState" -listen 127.0.0.1:8443` in the test
 issuer process. Stop it to simulate loss of reachability. Restart it with the
 same directory to keep serving the same signing key and certificate. To replace
-the signing key, stop the fixture, run `& $issuerTool rotate -dir $issuerState`,
+the signing key, stop the fixture, run `"$issuerTool" rotate -dir "$issuerState"`,
 then serve the same issuer again. Existing tokens keep their original key IDs.
 Go's fixed key cache determines when those IDs next require a fetch.
 
-Use `$ownerToken = & $issuerTool mint -dir $issuerState -user owner` to capture
+Use `ownerToken=$("$issuerTool" mint -dir "$issuerState" -user owner)` to capture
 the token without displaying it. Use `-user nonowner` to get a separate signed
 identity. Pass tokens in an in-process HTTP client's Authorization header and
 keep them out of shell tracing, logs, and acceptance evidence.
@@ -52,13 +52,13 @@ make both images available to the selected node.
    selector that matches only that fixture Pod. Use the Service FQDN in the
    issuer URL. The commands below assume the default cluster domain.
 
-   ```powershell
-   $fixtureTool = '/usr/local/bin/loomspan-testissuer'
-   $fixtureIssuer = "https://test-issuer.$cloudTestNamespace.svc.cluster.local:8443/auth/v1"
-   kubectl --context $cloudTestContext -n $cloudTestNamespace exec pod/$issuerPod -- `
+   ```bash
+   fixtureTool='/usr/local/bin/loomspan-testissuer'
+   fixtureIssuer="https://test-issuer.$cloudTestNamespace.svc.cluster.local:8443/auth/v1"
+   kubectl --context "$cloudTestContext" -n "$cloudTestNamespace" exec "pod/$issuerPod" -- \
      $fixtureTool init -dir /fixture/state -issuer $fixtureIssuer
-   $fixtureCA = kubectl --context $cloudTestContext -n $cloudTestNamespace exec pod/$issuerPod -- `
-     cat /fixture/state/ca.pem
+   fixtureCA=$(kubectl --context "$cloudTestContext" -n "$cloudTestNamespace" exec "pod/$issuerPod" -- \
+     cat /fixture/state/ca.pem)
    ```
 
    Keep the TLS leaf and signing private keys inside the fixture Pod. Provide
@@ -87,11 +87,12 @@ make both images available to the selected node.
    nonowner token using the same slug should return 201 for a different
    namespace. Recheck Pod identity. Keep the port-forward bound to loopback.
 
-   ```powershell
-   $ownerToken = kubectl --context $cloudTestContext -n $cloudTestNamespace exec pod/$issuerPod -- `
-     $fixtureTool mint -dir /fixture/state -user owner
+   ```bash
+   set +x
+   ownerToken=$(kubectl --context "$cloudTestContext" -n "$cloudTestNamespace" exec "pod/$issuerPod" -- \
+     $fixtureTool mint -dir /fixture/state -user owner)
    # This exec keeps the listener attached. Run it in the isolated fixture session.
-   kubectl --context $cloudTestContext -n $cloudTestNamespace exec pod/$issuerPod -- `
+   kubectl --context "$cloudTestContext" -n "$cloudTestNamespace" exec "pod/$issuerPod" -- \
      $fixtureTool serve -dir /fixture/state -listen 0.0.0.0:8443
    ```
 

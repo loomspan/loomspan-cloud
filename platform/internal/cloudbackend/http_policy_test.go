@@ -86,12 +86,15 @@ func TestHTTPResponseBudgets(t *testing.T) {
 
 func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
 	backend := New()
-	bounded := make(chan error, 1)
+	bounded := make(chan bool, 1)
 	stream, disconnected := make(chan struct{}), make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
+			deadline, ok := r.Context().Deadline()
 			<-r.Context().Done()
-			bounded <- r.Context().Err()
+			// The socket and context share a deadline. If the socket fires
+			// first, net/http cancels the request before the context timer runs.
+			bounded <- ok && !time.Now().Before(deadline)
 			return
 		}
 		fmt.Fprintln(w, "first")
@@ -131,9 +134,9 @@ func TestStreamFlushAndUnboundedWriteDeadline(t *testing.T) {
 		t.Fatal("bounded request wrote a response after its socket deadline")
 	}
 	select {
-	case err := <-bounded:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("handler received %v, want deadline", err)
+	case expired := <-bounded:
+		if !expired {
+			t.Error("handler canceled without reaching its request deadline")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no bounded deadline reached")

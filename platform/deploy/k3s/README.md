@@ -2,19 +2,14 @@
 
 For an unpacked installer bundle, start with the [K3s runbook](../../../docs/runbook-k3s.md) and use the packaged executable for cluster operations. Each installation uses dedicated `loomspan-management` and `loomspan-engine` namespaces. Use kubectl and an explicit Kubernetes context for each operation.
 
-The image build, Cloud checkout commands, and PowerShell lifecycle procedure in this reference require a source checkout. The cluster prerequisites, settings, recovery, and verification guidance also apply to packaged installations.
+For single-node development, use the source checkout's `docs/deployment/local.md` and `docs/development/linux-build.md`. These source-only guides cover importing images directly into K3s. Use Bash on Linux or WSL2. The release rehearsal and disposable acceptance fixtures below have additional dependencies.
 
 ## Build the images
 
-Use a clean Cloud checkout with Git available. From the Cloud repository root, use the
-Go, Node.js, and npm versions declared in the checkout's `platform/go.mod`,
-`platform/.node-version`, and `platform/web/package.json`,
-and Java 21 with Maven:
+For a multi-platform release rehearsal, start in a clean Cloud checkout with the Linux source build prerequisites. Run the shared build from the repository root.
 
-```powershell
-$cloudVersion = go -C platform run ./internal/buildtool cloud-version
-go -C platform run ./internal/buildtool build-cloud --expected-version $cloudVersion --linux-images
-pwsh -NoProfile -File ./execution-engine/build-pinned.ps1
+```bash
+bash platform/scripts/build-cloud.sh
 ```
 
 The Cloud build verifies the frontend and runs host tests once, then links
@@ -26,33 +21,36 @@ regardless of the build host's CPU tuning.
 The Java build resolves the Framework starter from Maven Central and checks the
 nested JAR against the published SHA-256 pinned in `execution-engine/pom.xml`.
 The engine build fetches the locked Framework commit for its fixtures and custom
-JSLT build recipe. To use local Git objects, pass `-FrameworkSource PATH`.
+JSLT build recipe. To use local Git objects, pass `--framework-source PATH`.
 The build records the fixture commit, starter version,
 and starter and wrapper hashes in `execution-engine/target/pinned-framework.json`.
 
 For a local rehearsal, use a Buildx builder and Docker daemon that support
 `linux/amd64` and `linux/arm64` execution, using emulation when needed. Use a
 dedicated registry volume and a free port bound to loopback. The following
-Docker Desktop example puts BuildKit in the registry container's network
-namespace so the same address works from BuildKit, Docker and the build tool.
-Choose a new `$candidateDir` under an existing output parent outside the
-temporary source snapshot, and an available `$registryPort`.
+Linux example puts BuildKit in the registry container's network namespace
+so the same address works from BuildKit, Docker and the build tool.
+Set `candidateDir` to a new output path under an existing directory outside the
+checkout and `registryPort` to an unused loopback port. The receipt examples use jq.
 
-```powershell
-$fixture = "loomspan-images-$([guid]::NewGuid().ToString('N'))"
-$registry = "127.0.0.1:$registryPort"
-$registryName = "$fixture-registry"
-$builder = "$fixture-builder"
-$config = Join-Path ([IO.Path]::GetTempPath()) "$fixture.toml"
-docker volume create $registryName
-docker run -d --name $registryName -p "${registry}:$registryPort" `
-  -e "REGISTRY_HTTP_ADDR=0.0.0.0:$registryPort" -v "${registryName}:/var/lib/registry" registry:3
-@("[registry.`"$registry`"]", "  http = true") | Set-Content -Encoding utf8NoBOM $config
-docker buildx create --name $builder --driver docker-container `
-  --driver-opt "network=container:$registryName" --buildkitd-config $config
-docker buildx inspect --bootstrap $builder
-go -C platform run ./internal/buildtool workload-images --builder $builder --registry $registry `
-  --output $candidateDir --expected-version $cloudVersion
+```bash
+set -euo pipefail
+: "${candidateDir:?Set candidateDir}" "${registryPort:?Set registryPort}"
+cloudVersion=$(go -C platform run ./internal/buildtool cloud-version)
+fixture="loomspan-images-$(cat /proc/sys/kernel/random/uuid)"
+registry="127.0.0.1:$registryPort"
+registryName="$fixture-registry"
+builder="$fixture-builder"
+config=$(mktemp --suffix=.toml)
+docker volume create "$registryName"
+docker run -d --name "$registryName" -p "$registry:$registryPort" \
+  -e "REGISTRY_HTTP_ADDR=0.0.0.0:$registryPort" -v "$registryName:/var/lib/registry" registry:3
+printf '[registry."%s"]\n  http = true\n' "$registry" > "$config"
+docker buildx create --name "$builder" --driver docker-container \
+  --driver-opt "network=container:$registryName" --buildkitd-config "$config"
+docker buildx inspect --bootstrap "$builder"
+go -C platform run ./internal/buildtool workload-images --builder "$builder" --registry "$registry" \
+  --output "$candidateDir" --expected-version "$cloudVersion"
 ```
 
 The command builds both maintained Dockerfiles, checks each registry index and
@@ -73,9 +71,19 @@ The local engine readiness probe also uses Docker and OpenSSL to exercise
 authenticated management TLS and the packaged probe. Run it on the pulled amd64
 image from the repository root:
 
-```powershell
-$images = Get-Content -Raw (Join-Path $candidateDir 'workload-images.json') | ConvertFrom-Json
-pwsh -NoProfile -File ./execution-engine/verify-image.ps1 -Image $images.engine.reference -FrameworkVersion $images.frameworkVersion
+```bash
+receipt="$candidateDir/workload-images.json"
+bash execution-engine/verify-image.sh "$(jq -er .engine.reference "$receipt")" \
+  "$(jq -er .frameworkVersion "$receipt")"
+```
+
+After retaining the verified artifacts and finishing all registry-dependent checks, remove only the disposable builder, registry container, volume and configuration created above.
+
+```bash
+docker buildx rm "$builder"
+docker rm -f "$registryName"
+docker volume rm "$registryName"
+rm -- "$config"
 ```
 
 ## Cluster and database prerequisites
@@ -304,11 +312,11 @@ read-only projection of `loomspan-retention-worker-tls`. It connects to
 owns settings, packs and application history. Traefik uses the public Cloud
 services on port 8080.
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management get cronjob loomspan-retention
-kubectl --context $cloudTestContext -n loomspan-management get jobs --sort-by=.metadata.creationTimestamp
-kubectl --context $cloudTestContext -n loomspan-management logs job/$retentionJob
-kubectl --context $cloudTestContext -n loomspan-management exec deployment/loomspan-cloud -- df -k /var/lib/loomspan/engine-traces
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-management get cronjob loomspan-retention
+kubectl --context "$cloudTestContext" -n loomspan-management get jobs --sort-by=.metadata.creationTimestamp
+kubectl --context "$cloudTestContext" -n loomspan-management logs "job/$retentionJob"
+kubectl --context "$cloudTestContext" -n loomspan-management exec deployment/loomspan-cloud -- df -k /var/lib/loomspan/engine-traces
 ```
 
 Use a completed retention Job name for `$retentionJob`. The successful
@@ -325,11 +333,11 @@ and wait until its active Jobs finish before stopping the other writers.
 Resume future scheduled starts once the matching storage and backend are
 ready. The ten-second scheduling deadline limits the age of a missed tick.
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":true}}'
-kubectl --context $cloudTestContext -n loomspan-management get cronjob loomspan-retention -o 'jsonpath={.status.active[*].name}'
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":true}}'
+kubectl --context "$cloudTestContext" -n loomspan-management get cronjob loomspan-retention -o 'jsonpath={.status.active[*].name}'
 # Resume after maintenance.
-kubectl --context $cloudTestContext -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":false}}'
+kubectl --context "$cloudTestContext" -n loomspan-management patch cronjob loomspan-retention --type=merge -p '{"spec":{"suspend":false}}'
 ```
 
 During the designated installation checks, observe consecutive scheduled
@@ -379,72 +387,77 @@ is outside V1.
 
 ## Verification on the designated fixture
 
-Run storage checks before installing the engine client TLS Secret if necessary. Keep test pods, markers and responder resources scoped to the designated fixture. Record exit statuses and nonsecret fields. Read Secret values only in process when comparing them and print a boolean.
+Use a separate Bash session from `platform/` with kubectl, jq and the intended `cloudTestContext`. Run storage checks before installing the engine client TLS Secret if necessary. Keep test pods, markers and responder resources scoped to the designated fixture. Record exit statuses and nonsecret fields. Read Secret values only in process when comparing them and print a boolean.
 
 ### Certificate issuance and cold-start observation
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=180s certificate/loomspan-management-client-tls
-kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=Ready --timeout=180s certificate/loomspan-engine-server-tls certificate/loomspan-engine-readiness-tls
-kubectl --context $cloudTestContext -n loomspan-engine wait --for=condition=available --timeout=180s deployment/execution-engine
-kubectl --context $cloudTestContext -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,IP:.status.podIP,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
-kubectl --context $cloudTestContext -n loomspan-management logs deployment/loomspan-cloud
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-management wait --for=condition=Ready --timeout=180s certificate/loomspan-management-client-tls
+kubectl --context "$cloudTestContext" -n loomspan-engine wait --for=condition=Ready --timeout=180s certificate/loomspan-engine-server-tls certificate/loomspan-engine-readiness-tls
+kubectl --context "$cloudTestContext" -n loomspan-engine wait --for=condition=available --timeout=180s deployment/execution-engine
+kubectl --context "$cloudTestContext" -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,IP:.status.podIP,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
+kubectl --context "$cloudTestContext" -n loomspan-management logs deployment/loomspan-cloud
 ```
 
 Check the initial `Engine Pod discovery changed` event for an authoritative watch, and the following `Engine Console connected` event for the matching Pod UID/IP, authenticated JVM ID, release version and zero publications. A built-in namespace can appear with no publication version. Check the projected TLS filenames without reading their contents. If a Pod waits on a Secret, record the affected Pod event and Certificate condition reason and rerun after issuance. For cert-manager renewal record Certificate revision and current leaf serial before and after projection, then observe a fresh verified engine session. Keep unrelated fixture values out of captured logs.
 
 With approved impersonation and a short-lived fixture, exercise actual read-only list and watch using the installed ServiceAccount identity and RoleBinding. Use the JSON list's resourceVersion for the watch:
 
-```powershell
-$identity = 'system:serviceaccount:loomspan-management:loomspan-cloud'
-$podsUri = '/api/v1/namespaces/loomspan-engine/pods?labelSelector=app.kubernetes.io%2Fname%3Dexecution-engine'
-$list = kubectl --context $cloudTestContext --as $identity get --raw $podsUri | ConvertFrom-Json
-$rv = [uri]::EscapeDataString($list.metadata.resourceVersion)
-kubectl --context $cloudTestContext --as $identity get --raw "$podsUri&watch=true&resourceVersion=$rv&timeoutSeconds=10"
+```bash
+identity=system:serviceaccount:loomspan-management:loomspan-cloud
+podsUri='/api/v1/namespaces/loomspan-engine/pods?labelSelector=app.kubernetes.io%2Fname%3Dexecution-engine'
+rv=$(kubectl --context "$cloudTestContext" --as "$identity" get --raw "$podsUri" |
+  jq -er '.metadata.resourceVersion | @uri')
+kubectl --context "$cloudTestContext" --as "$identity" get --raw "$podsUri&watch=true&resourceVersion=$rv&timeoutSeconds=10"
 ```
 
 Observe the installed backend's own list/watch transition too. Correlate its attributed metadata with API audit records if the fixture has audit enabled. Readiness and watch synchronization are independent, so the existing database recovery procedure still uses the same Go Pod and listener.
 
 On the designated test installation, compare the Secret values in memory before and after closed-stdin Reconcile and an approved ordinary engine Pod replacement. Observe a fresh authenticated JVM snapshot after each step. A planned same-Pod JVM restart should keep the UID and change the JVM ID. On replacement both identities should change. For TLS and NetworkPolicy checks, use authorized temporary fixture peers and remove them after checking. From an allowed Go network identity exercise the correct cert/key, missing client cert, wrong-URI trusted client, wrong/untrusted server DNS identity and missing/incorrect key. From a non-Go Pod in management and a Go-labeled Pod in a differently named approved fixture namespace, confirm the engine API port does not accept traffic. Avoid injecting watch interruption unless approved for this cluster.
 
-```powershell
-function Read-InstallConsoleKey([string]$namespace) {
-    $encoded = kubectl --context $cloudTestContext -n $namespace get secret loomspan-console-api-key -o 'jsonpath={.data.api-key}'
-    if ($LASTEXITCODE -or !$encoded) { throw 'Could not read the installation Console key.' }
-    return $encoded
+```bash
+set +x
+console_key_hash() {
+  ( set -eo pipefail
+    kubectl --context "$cloudTestContext" -n "$1" get secret loomspan-console-api-key -o json |
+      jq -er '.data["api-key"] | select(length > 0)' | sha256sum
+  )
 }
-$originalKey = Read-InstallConsoleKey loomspan-management
-$javaKey = Read-InstallConsoleKey loomspan-engine
-[pscustomobject]@{ InitialCopiesAgree = $originalKey -ceq $javaKey }
-# Run the closed-stdin Reconcile above, then repeat this comparison after each approved Pod replacement.
-$goKey = Read-InstallConsoleKey loomspan-management
-$javaKey = Read-InstallConsoleKey loomspan-engine
-[pscustomobject]@{ GoMatchesOriginal = $goKey -ceq $originalKey; JavaMatchesOriginal = $javaKey -ceq $originalKey }
-Remove-Variable originalKey,goKey,javaKey
+compare_console_keys() {
+  local current
+  for ns in loomspan-management loomspan-engine; do
+    current=$(console_key_hash "$ns") || return 1
+    [[ $current == "$originalKeyHash" ]] || { echo "Key mismatch in $ns"; return 1; }
+  done
+  echo 'Both copies match the original.'
+}
+originalKeyHash=$(console_key_hash loomspan-management) && compare_console_keys
+# Repeat compare_console_keys after closed-stdin Reconcile and each approved replacement.
+# After the final comparison, run unset originalKeyHash.
 ```
 
 For ordinary engine replacement, record the Pod's UID, delete the designated fixture Pod by name, and wait for a Ready engine with a different UID. Then correlate the new Pod and JVM ID in the Go logs and run the equality comparison again:
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-engine delete pod $enginePod --wait=true
-kubectl --context $cloudTestContext -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready'
-kubectl --context $cloudTestContext -n loomspan-management logs deployment/loomspan-cloud
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-engine delete pod "$enginePod" --wait=true
+kubectl --context "$cloudTestContext" -n loomspan-engine get pods -l 'app.kubernetes.io/name=execution-engine' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready'
+kubectl --context "$cloudTestContext" -n loomspan-management logs deployment/loomspan-cloud
 ```
 
 Record the Ready Pod names in `$enginePod` and `$goPod`. Write a unique fixture marker through the actual engine's trace mount, compare it through Go's trace mount, and remove that marker:
 
-```powershell
-$marker = [guid]::NewGuid().ToString('N')
-$traceMarker = "/var/lib/loomspan/engine-traces/verification-$marker"
-kubectl --context $cloudTestContext -n loomspan-engine exec $enginePod -- sh -c 'umask 077; printf %s "$1" > "$2"' marker $marker $traceMarker
-if ($LASTEXITCODE) { throw 'The engine could not write to its trace mount.' }
-try {
-    $observed = kubectl --context $cloudTestContext -n loomspan-management exec $goPod -- cat $traceMarker
-    if ($LASTEXITCODE -or $observed -cne $marker) { throw 'Go did not read the same trace marker.' }
-} finally {
-    kubectl --context $cloudTestContext -n loomspan-engine exec $enginePod -- rm -- $traceMarker
-}
-kubectl --context $cloudTestContext -n loomspan-engine get deployment execution-engine -o 'jsonpath={.spec.template.spec.volumes[?(@.name=="traces")].persistentVolumeClaim.claimName}{"\n"}{.spec.template.spec.containers[0].volumeMounts[?(@.name=="traces")].mountPath}{"\n"}'
+```bash
+(
+  set -e
+  marker=$(cat /proc/sys/kernel/random/uuid)
+  traceMarker="/var/lib/loomspan/engine-traces/verification-$marker"
+  engine_exec() { kubectl --context "$cloudTestContext" -n loomspan-engine exec "$enginePod" -- "$@"; }
+  engine_exec sh -c 'umask 077; printf %s "$1" > "$2"' marker "$marker" "$traceMarker"
+  trap 'engine_exec rm -- "$traceMarker"' EXIT
+  observed=$(kubectl --context "$cloudTestContext" -n loomspan-management exec "$goPod" -- cat "$traceMarker")
+  [[ $observed == "$marker" ]] || { echo 'Trace marker mismatch' >&2; exit 1; }
+)
+kubectl --context "$cloudTestContext" -n loomspan-engine get deployment execution-engine -o 'jsonpath={.spec.template.spec.volumes[?(@.name=="traces")].persistentVolumeClaim.claimName}{"\n"}{.spec.template.spec.containers[0].volumeMounts[?(@.name=="traces")].mountPath}{"\n"}'
 ```
 
 Inspect all Java workload volume and mount fields to confirm that its storage access is limited to the trace claim. Complete the storage and ingress checks below separately.
@@ -658,22 +671,22 @@ volume and no operator recovery directory.
 
 ### Kubernetes identity and backend readiness
 
-```powershell
-$goIdentity = 'system:serviceaccount:loomspan-management:loomspan-cloud'
-kubectl --context $cloudTestContext auth can-i list pods --as $goIdentity -n loomspan-engine
-kubectl --context $cloudTestContext auth can-i watch pods --as $goIdentity -n loomspan-engine
-kubectl --context $cloudTestContext auth can-i delete pods --as $goIdentity -n loomspan-engine
-kubectl --context $cloudTestContext auth can-i get secrets --as $goIdentity -n loomspan-engine
-kubectl --context $cloudTestContext -n loomspan-management get pods -l 'app.kubernetes.io/name=loomspan-cloud' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready,CONTAINER:.status.containerStatuses[0].containerID,RESTARTS:.status.containerStatuses[0].restartCount'
-kubectl --context $cloudTestContext -n loomspan-management port-forward "pod/$goPod" 18080:8080
+```bash
+goIdentity='system:serviceaccount:loomspan-management:loomspan-cloud'
+kubectl --context "$cloudTestContext" auth can-i list pods --as "$goIdentity" -n loomspan-engine
+kubectl --context "$cloudTestContext" auth can-i watch pods --as "$goIdentity" -n loomspan-engine
+kubectl --context "$cloudTestContext" auth can-i delete pods --as "$goIdentity" -n loomspan-engine
+kubectl --context "$cloudTestContext" auth can-i get secrets --as "$goIdentity" -n loomspan-engine
+kubectl --context "$cloudTestContext" -n loomspan-management get pods -l 'app.kubernetes.io/name=loomspan-cloud' -o 'custom-columns=NAME:.metadata.name,UID:.metadata.uid,READY:.status.containerStatuses[0].ready,CONTAINER:.status.containerStatuses[0].containerID,RESTARTS:.status.containerStatuses[0].restartCount'
+kubectl --context "$cloudTestContext" -n loomspan-management port-forward "pod/$goPod" 18080:8080
 ```
 
-Record `$goPod` from the listing. Exercise malformed YAML and invalid/HTTP issuer values while the process starts, then atomically replace the config with an offline but valid HTTPS issuer. Also start a fresh Go process with the authorized Postgres fixture offline, record the original pod/container identities, run `curl -s -o NUL -w '%{http_code}' http://127.0.0.1:18080/readyz` on Windows (`/dev/null` on Linux), restore Postgres, and repeat until status switches from 503 to 200. Verify identity and restart count are unchanged. Observe the Go Service after readiness with `kubectl --context $cloudTestContext -n loomspan-management get endpointslice -l kubernetes.io/service-name=loomspan-cloud`. Check `curl -i "https://$cloudHostname/"` with normal certificate validation and confirm upstream routing to the Go Service from the fixture's Traefik access log. At this checkpoint the empty Cloud router returns 404. `/readyz` is observable through the port-forward and will never be routed through the public IngressRoute.
+Record `$goPod` from the listing. Exercise malformed YAML and invalid/HTTP issuer values while the process starts, then atomically replace the config with an offline but valid HTTPS issuer. Also start a fresh Go process with the authorized Postgres fixture offline, record the original pod/container identities, run `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/readyz`, restore Postgres, and repeat until status switches from 503 to 200. Verify identity and restart count are unchanged. Observe the Go Service after readiness with `kubectl --context $cloudTestContext -n loomspan-management get endpointslice -l kubernetes.io/service-name=loomspan-cloud`. Check `curl -i "https://$cloudHostname/"` with normal certificate validation and confirm upstream routing to the Go Service from the fixture's Traefik access log. At this checkpoint the empty Cloud router returns 404. `/readyz` is observable through the port-forward and will never be routed through the public IngressRoute.
 
 Write a unique pack marker through a scoped probe using `printf '%s'` to write a known value. Record the filename in `$packMarker` and the value in `$packMarkerValue`. Replace only `$goPod` in the designated test installation and wait for the new Go pod to become ready. Verify that the pod UID changed and the replacement pod reads the same bytes:
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management exec "$newGoPod" -- sh -ec 'printf "%s" "$2" | cmp -s - "$1"' sh "/var/lib/loomspan/packs/$packMarker" $packMarkerValue
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-management exec "$newGoPod" -- sh -ec 'printf "%s" "$2" | cmp -s - "$1"' sh "/var/lib/loomspan/packs/$packMarker" "$packMarkerValue"
 ```
 
 Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks Go startup, record the missing mount evidence with the affected check and rerun after PR 2.1.3 issues it.
@@ -682,18 +695,24 @@ Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks 
 
 Inspect the admitted route with `kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o yaml`. For timing and body tests use a dedicated, access-controlled verification hostname and an authorized disposable responder Service on port 8080. Use the installed Invoke budget with the verification hostname and responder Service.
 
-```powershell
-$installedIngress = kubectl --context $cloudTestContext -n loomspan-management get ingressroute loomspan-cloud -o json | ConvertFrom-Json
-$probeInvokeBudget = ($installedIngress.spec.routes | Where-Object priority -EQ 200).respondingTimeouts.readTimeout
-$probeMCPBudget = ($installedIngress.spec.routes | Where-Object priority -EQ 250).respondingTimeouts.readTimeout
-$probeRoute = (Get-Content -Raw ./deploy/k3s/manifests/ingress.yaml).
-    Replace('__HOSTNAME__', $probeHostname).
-    Replace('__INGRESS_TLS__', $probeIngressTlsSecret).
-    Replace('__PUBLIC_BUDGET__', $probeInvokeBudget).
-    Replace('__MCP_BUDGET__', $probeMCPBudget).
-    Replace('loomspan-invoke-__PUBLIC_NANOS__', 'loomspan-http-probe').
-    Replace('name: loomspan-cloud', 'name: loomspan-http-probe')
-$probeRoute | kubectl --context $cloudTestContext apply -f -
+```bash
+# Set probeHostname and probeIngressTlsSecret for the disposable host.
+(
+  set -euo pipefail
+  : "${probeHostname:?}" "${probeIngressTlsSecret:?}"
+  installed=$(kubectl --context "$cloudTestContext" -n loomspan-management get ingressroute loomspan-cloud -o json)
+  [[ $probeHostname =~ ^[a-z0-9][a-z0-9.-]*$ ]]
+  jq -e --arg host "$probeHostname" --arg secret "$probeIngressTlsSecret" '
+    def hostRule: "^Host[(]`[^`]+`[)]";
+    if any(.spec.routes[]; (.match | test(hostRule) | not) or
+          (.match | startswith("Host(`"+$host+"`)")))
+    then error("Expected a different, explicit installation hostname") else . end |
+    .metadata = {name:"loomspan-http-probe",namespace:"loomspan-management"} |
+    .spec.tls.secretName = $secret |
+    .spec.routes[].match |= sub(hostRule; "Host(`"+$host+"`)") |
+    .spec.routes[].services[].name = "loomspan-http-probe"
+  ' <<<"$installed" | kubectl --context "$cloudTestContext" create -f -
+)
 ```
 
 Use the installation's approved test responder. For a disposable equivalent, save the following as `probe.py` in a temporary directory. Choose an approved Python 3 image in `$probeImage`.
@@ -742,21 +761,29 @@ class Probe(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("0.0.0.0", 8080), Probe).serve_forever()
 ```
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management create configmap loomspan-http-probe --from-file="probe.py=$probeScript"
-$responder = @{
-    apiVersion = 'v1'; kind = 'Pod'
-    metadata = @{ name = 'loomspan-http-probe'; namespace = 'loomspan-management'; labels = @{ app = 'loomspan-http-probe' } }
-    spec = @{
-        automountServiceAccountToken = $false
-        containers = @(@{ name = 'probe'; image = $probeImage; command = @('python','/probe/probe.py')
-            ports = @(@{ containerPort = 8080 }); volumeMounts = @(@{ name = 'probe'; mountPath = '/probe'; readOnly = $true }) })
-        volumes = @(@{ name = 'probe'; configMap = @{ name = 'loomspan-http-probe' } })
-    }
-}
-$responder | ConvertTo-Json -Depth 12 | kubectl --context $cloudTestContext create -f -
-kubectl --context $cloudTestContext -n loomspan-management expose pod loomspan-http-probe --port=8080
-kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=Ready --timeout=120s pod/loomspan-http-probe
+```bash
+probeScript=/path/to/probe.py
+kubectl --context "$cloudTestContext" -n loomspan-management create configmap loomspan-http-probe --from-file="probe.py=$probeScript"
+kubectl --context "$cloudTestContext" -n loomspan-management create -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loomspan-http-probe
+  labels: {app: loomspan-http-probe}
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: probe
+      image: ${probeImage:?Set probeImage}
+      command: [python, /probe/probe.py]
+      ports: [{containerPort: 8080}]
+      volumeMounts: [{name: probe, mountPath: /probe, readOnly: true}]
+  volumes:
+    - name: probe
+      configMap: {name: loomspan-http-probe}
+YAML
+kubectl --context "$cloudTestContext" -n loomspan-management expose pod loomspan-http-probe --port=8080
+kubectl --context "$cloudTestContext" -n loomspan-management wait --for=condition=Ready --timeout=120s pod/loomspan-http-probe
 ```
 
 - For POST on the exact Publish and Invoke paths, accept `delay` seconds in the query, hold the response and return status 200 with the number of received body bytes. Read both Content-Length and HTTP/1.1 chunked bodies fully. Run Publish with delays 95 and 215 seconds. For a 60s maximum, run Invoke with delays 85 and 95 seconds. For other maximums, test just below and above the configured maximum plus 30s. Use an outer client timeout above each test duration and record the elapsed time, response or disconnect, and transport mode.
@@ -765,17 +792,17 @@ kubectl --context $cloudTestContext -n loomspan-management wait --for=condition=
 
 Remove the temporary route, responder and generated bodies by their exact names when done. Keep the responder off the production hostname.
 
-```powershell
-kubectl --context $cloudTestContext -n loomspan-management delete ingressroute loomspan-http-probe
-kubectl --context $cloudTestContext -n loomspan-management delete service,configmap,pod loomspan-http-probe
+```bash
+kubectl --context "$cloudTestContext" -n loomspan-management delete ingressroute loomspan-http-probe
+kubectl --context "$cloudTestContext" -n loomspan-management delete service,configmap,pod loomspan-http-probe
 ```
 
 ### Local PostgreSQL integration
 
-The Go test suite performs no PostgreSQL network calls by default. For an explicit disposable loopback server, set `LOOMSPAN_TEST_PGPORT`, `LOOMSPAN_TEST_PGUSER`, `LOOMSPAN_TEST_PGDB` (with the `loomspan_test_` prefix), and `LOOMSPAN_TEST_PGPASSWORD_FILE` (an absolute temporary test password file). Give the fixture role permission to create test databases. Then run:
+The Go test suite performs no PostgreSQL network calls by default. For an explicit disposable loopback server, set `LOOMSPAN_TEST_PGPORT`, `LOOMSPAN_TEST_PGUSER`, `LOOMSPAN_TEST_PGDB` (with the `loomspan_test_` prefix), and `LOOMSPAN_TEST_PGPASSWORD_FILE` (an absolute temporary test password file). Give the fixture role permission to create test databases. The row security test also needs `CREATEROLE` on the disposable server to simulate a client with accidental table grants. It rolls back the test role and grants. Keep this privilege out of the deployed backend's requirements.
 
-```powershell
-go test ./internal/cloudbackend -run '^TestPostgresMigrationIntegration$' -count=1 -v
+```bash
+go test ./internal/cloudbackend -run '^TestPostgres(Migration|RowSecurity)Integration$' -count=1 -v
 ```
 
 The test creates and removes dedicated databases, holds the actual PostgreSQL advisory key, interrupts connection through a loopback gate, and checks both committed and failed Goose migrations.

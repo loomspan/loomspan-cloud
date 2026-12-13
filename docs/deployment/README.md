@@ -4,7 +4,7 @@ Deployment documentation covers getting a working installation and verifying it,
 
 | Environment | Documentation status |
 | --- | --- |
-| Development machine | [Local guide outline](local.md); validate Windows/WSL2 before writing executable setup instructions. |
+| Development machine | [Prepare Ubuntu](local.md#ask-your-companion-to-prepare-the-cluster) and [install Full Cloud](local.md#ask-your-companion-to-install-full-cloud) with a companion or Bash. Verified through the sign-in page on single-node WSL2. Native Ubuntu validation is pending. |
 | Internal network | Planned. Environment provisioning and internally operated dependencies are not yet documented end to end. |
 | Cloud provider | Planned. Provider-specific provisioning guides will be added after the shared installation path is established. |
 
