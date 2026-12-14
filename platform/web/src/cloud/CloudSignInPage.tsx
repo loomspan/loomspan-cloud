@@ -1,4 +1,5 @@
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import logo from "../assets/loomspan-logo.png";
 import { CloudAuthProblem } from "./auth";
 import { useCloudSession, type CloudBrowserIdentity } from "./CloudSessionProvider";
 
@@ -34,7 +35,8 @@ export function CloudSignOut() {
 
 export function CloudCard({ title, children }: { title: string; children: ReactNode }) {
   return <div className="auth-shell">
-    <section className="auth-card foundation-card" aria-label={title}>
+    <section className="auth-card" aria-label={title}>
+      <div className="brand"><img src={logo} alt="" width={520} height={134} /></div>
       <h1>{title}</h1>
       {children}
     </section>

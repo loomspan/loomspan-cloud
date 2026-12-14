@@ -1,7 +1,9 @@
-import { createContext, Fragment, useCallback, useContext, useId, useState } from "react";
-import { NavLink, useMatch, useNavigate, useOutlet } from "react-router";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { NavLink, useLocation, useMatch, useNavigate, useOutlet } from "react-router";
+import logo from "../assets/loomspan-logo.png";
+import { BrowserDisconnected } from "../app/browserTransport";
 import {
-  applicationJSON, applicationListPath, browserApplicationPath, type CloudRequest, type DiscoveredApplication,
+  applicationJSON, applicationListPath, browserApplicationPath, createApplication, type CloudRequest, type DiscoveredApplication,
 } from "./applicationApi";
 import { CloudSignInPage, CloudSignOut } from "./CloudSignInPage";
 import { useCloudSession } from "./CloudSessionProvider";
@@ -64,6 +66,8 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
   const navigate = useNavigate();
   const view = useOutlet();
   const picker = useId();
+  const location = useLocation();
+  const welcome = !applicationId && !!discovery.data && !apps.length && !discovery.error;
 
   return <WorkspaceContext.Provider value={{
     request: authenticatedFetch, discovered: selected, discoveryResolved: !!(discovery.data || discovery.error),
@@ -72,17 +76,15 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
   }}>
     <div className="cloud-workspace">
       <header className="foundation-card cloud-workspace-header">
-        <div>
-          <h1>Loomspan Cloud</h1>
-          <p>Signed in as {email}</p>
-        </div>
+        <h1><img src={logo} alt="Loomspan" width={520} height={134} /> Cloud</h1>
+        <p>Signed in as {email}</p>
         <CloudSignOut />
       </header>
       {disconnected && <p role="status" className="foundation-card cloud-connection-notice">Disconnected</p>}
       <section className="foundation-card cloud-application-picker" aria-label="Application picker">
-        <div className="cloud-picker-control">
+        {apps.length > 0 && <div className="cloud-picker-control">
           <label htmlFor={picker}>Application</label>
-          <select id={picker} value={selected?.applicationId ?? ""} disabled={!apps.length}
+          <select id={picker} value={selected?.applicationId ?? ""}
             onChange={(event) => {
               const id = event.target.value;
               void navigate(id ? browserApplicationPath(id, "documentation") : home.to);
@@ -90,15 +92,18 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
             <option value="">Select an application</option>
             {apps.map((app) => <option key={app.applicationId} value={app.applicationId}>{app.namespace}</option>)}
           </select>
-        </div>
+        </div>}
         {selected && <p>{selected.role}</p>}
         {!!discovery.error && <div>
           <p role="alert">{errorMessage(discovery.error)}</p>
           <button type="button" onClick={reloadDiscovery} disabled={disconnected}>Retry applications</button>
         </div>}
         {!disconnected && !discovery.data && !discovery.error && <p role="status">Loading applications…</p>}
-        {discovery.data && !apps.length && <p>No applications available.</p>}
-        <nav aria-label="Cloud applications">
+        {applicationId && discovery.data && !apps.length && <p>No applications available.</p>}
+        <ApplicationCreator key={location.key} welcome={welcome} />
+        {location.state?.existingApplication === applicationId && selected &&
+          <p role="status">You already own {selected.namespace}. Opened the existing application.</p>}
+        {applicationId && <nav aria-label="Cloud applications">
           <NavLink to={home.to} end>{home.label}</NavLink>
           {selected && <NavLink to={browserApplicationPath(selected.applicationId, "documentation")}>Documentation</NavLink>}
           {selected && (selected.role === "Owner" || selected.role === "Manager") &&
@@ -110,11 +115,77 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
               <NavLink to={browserApplicationPath(selected.applicationId, "trace-storage")}>Trace Storage</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "quotas")}>Quota</NavLink>
             </>}
-        </nav>
+        </nav>}
       </section>
       <Fragment key={JSON.stringify([applicationId, selected?.role])}>{view}</Fragment>
     </div>
   </WorkspaceContext.Provider>;
+}
+
+function ApplicationCreator({ welcome }: { welcome: boolean }) {
+  const { request, disconnected, reportLost, reloadDiscovery } = useCloudApplication();
+  const navigate = useNavigate();
+  const hint = useId();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (active.current || disconnected) return;
+    const slug = String(new FormData(event.currentTarget).get("slug"));
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setNotice("");
+    try {
+      const app = await createApplication(request, slug, controller.signal);
+      if (controller.signal.aborted) return;
+      reloadDiscovery();
+      void navigate(browserApplicationPath(app.applicationId, "management"), {
+        state: app.existing ? { existingApplication: app.applicationId } : null,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof BrowserDisconnected) reportLost();
+      setNotice(errorMessage(error));
+    } finally {
+      active.current = null;
+      setPending(false);
+    }
+  }
+
+  if (open) return <form className="cloud-create" onSubmit={(event) => void submit(event)}>
+    <h2>Create application</h2>
+    <label>Application slug
+      <input name="slug" required autoFocus autoCapitalize="none" spellCheck={false} disabled={pending}
+        placeholder="sales-reports" aria-describedby={hint} pattern="[a-z0-9]+(-[a-z0-9]+)*" />
+    </label>
+    <p id={hint}>Use lowercase letters, numbers and single hyphens between words. Loomspan adds your owner prefix
+      to form a namespace like <code>u42-sales-reports</code>. If you already own this slug, we’ll open that application.</p>
+    {notice && <p role="alert">{notice}</p>}
+    <div>
+      <button type="submit" disabled={pending || disconnected}>{pending ? "Creating…" : "Create application"}</button>
+      <button type="button" disabled={pending} onClick={() => { setOpen(false); setNotice(""); }}>Cancel</button>
+    </div>
+  </form>;
+
+  const action = <button type="button" className="cloud-create-action" disabled={disconnected} onClick={() => setOpen(true)}>
+    <span aria-hidden="true">+</span> Create application
+  </button>;
+  if (!welcome) return action;
+  return <div className="cloud-welcome">
+    <svg aria-hidden="true" viewBox="0 0 48 48" width="48" height="48" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+      <path d="M24 5 45 16 24 27 3 16Z" fill="var(--bf-accent-soft)" />
+      <path d="m3 24 21 11 21-11" />
+      <path d="m3 32 21 11 21-11" stroke="var(--bf-violet)" />
+    </svg>
+    <h2>Welcome to Loomspan Cloud</h2>
+    <p>Create your first application to upload a skill pack, configure it and publish it.</p>
+    {action}
+  </div>;
 }
 
 export function errorMessage(error: unknown) {

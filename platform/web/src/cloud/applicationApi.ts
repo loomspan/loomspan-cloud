@@ -70,6 +70,12 @@ export class CloudDisconnected extends BrowserDisconnected {
 
 export const applicationListPath = "/api/cloud/v1/applications";
 
+export function createApplication(request: CloudRequest, slug: string, signal: AbortSignal) {
+  return applicationJSON<{ applicationId: string; namespace: string; existing: boolean }>(request, applicationListPath, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug }), signal,
+  });
+}
+
 function applicationResourcePath(applicationId: string) {
   return applicationListPath + "/" + encodeURIComponent(applicationId);
 }

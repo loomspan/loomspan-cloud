@@ -66,7 +66,7 @@ test("opens Caller application documentation through the Cloud profile", async (
   expect(screen.getByLabelText("Application")).toHaveValue("shared");
   expect(screen.queryByRole("link", { name: "Management" })).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Invoke" })).not.toBeInTheDocument();
-  expect(document.querySelector("main img")).toBeNull();
+  expect(Array.from(document.querySelectorAll("main img"))).toEqual([screen.getByRole("img", { name: "Loomspan" })]);
   expect(requests.mock.calls.filter(([url]) => url === appPath("shared", "/openapi.json"))).toHaveLength(1);
 });
 
@@ -74,6 +74,53 @@ const currentStatus = (status: string, state: "Active" | "Deleting" = "Active") 
   state, servingStatus: status, latestOperation: null, lastConfirmation: null, restoreFailure: null,
 });
 const confirmedAt = "2026-11-30T12:34:00Z";
+
+test.each([false, true])("creates or opens an application and refreshes the picker (existing: %s)", async (existing) => {
+  const owned = app("u42-sales", "Owner");
+  let available = existing;
+  const { router, requests } = mount("/applications", (url, init) => {
+    if (url === "/api/cloud/v1/applications") {
+      if (init?.method === "POST") {
+        available = true;
+        return Response.json({ ...owned, existing }, { status: existing ? 200 : 201 });
+      }
+      return Response.json({ applications: available ? [owned] : [] });
+    }
+    if (url === appPath(owned.namespace, "/status")) return Response.json(currentStatus("Unpublished"));
+    if (url === appPath(owned.namespace, "/packs?includeValidation=true")) return Response.json({ staged: [] });
+  });
+  if (existing) await screen.findByRole("option", { name: owned.namespace });
+  else {
+    await screen.findByRole("heading", { name: "Welcome to Loomspan Cloud" });
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  }
+  const create = () => fireEvent.click(screen.getByRole("button", { name: "Create application" }));
+  create();
+  fireEvent.change(screen.getByLabelText("Application slug"), { target: { value: "sales" } });
+  create();
+  await waitFor(() => expect(screen.getByLabelText("Application")).toHaveValue(owned.namespace));
+  expect(router.state.location.pathname).toBe("/applications/u42-sales/management");
+  expect(!!screen.queryByText(/Opened the existing application/)).toBe(existing);
+  const writes = requests.mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(writes).toHaveLength(1);
+  expect(writes[0][1]?.body).toBe(JSON.stringify({ slug: "sales" }));
+});
+
+test("keeps the slug after a rejected creation and allows cancellation", async () => {
+  mount("/applications", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return init?.method === "POST"
+      ? Response.json({ message: "Application is deleting and its slug is reserved." }, { status: 409 })
+      : Response.json({ applications: [] });
+  });
+  await screen.findByText("Welcome to Loomspan Cloud");
+  fireEvent.click(screen.getByRole("button", { name: "Create application" }));
+  fireEvent.change(screen.getByLabelText("Application slug"), { target: { value: "sales" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create application" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("slug is reserved");
+  expect(screen.getByLabelText("Application slug")).toHaveValue("sales");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByText("Welcome to Loomspan Cloud")).toBeVisible();
+});
 
 function readCount(requests: ReturnType<typeof mount>["requests"], url: string) {
   return requests.mock.calls.filter(([path, init]) => path === url && (!init?.method || init.method === "GET")).length;
