@@ -87,7 +87,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
   const view = useOutlet();
   const picker = useId();
   const location = useLocation();
-  const welcome = !applicationId && !!discovery.data && !apps.length && !discovery.error;
+  const welcome = !!discovery.data && !apps.length && !discovery.error;
 
   return <WorkspaceContext.Provider value={{
     request: authenticatedFetch, discovered: selected, discoveryResolved: !!(discovery.data || discovery.error),
@@ -120,7 +120,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
         </div>}
         {!disconnected && !discovery.data && !discovery.error && <p role="status">Loading applications…</p>}
         {applicationId && discovery.data && !apps.length && <p>No applications available.</p>}
-        <ApplicationCreator key={location.key} welcome={welcome} />
+        {!applicationId && <ApplicationCreator key={location.key} welcome={welcome} />}
         {location.state?.existingApplication === applicationId && selected &&
           <p role="status">You already own {selected.namespace}. Opened the existing application.</p>}
         {applicationId && <nav aria-label="Cloud applications">

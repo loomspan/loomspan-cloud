@@ -100,10 +100,14 @@ test.each([false, true])("creates or opens an application and refreshes the pick
   create();
   await waitFor(() => expect(screen.getByLabelText("Application")).toHaveValue(owned.namespace));
   expect(router.state.location.pathname).toBe("/applications/u42-sales/management");
+  expect(screen.queryByRole("button", { name: "Create application" })).not.toBeInTheDocument();
   expect(!!screen.queryByText(/Opened the existing application/)).toBe(existing);
   const writes = requests.mock.calls.filter(([, init]) => init?.method === "POST");
   expect(writes).toHaveLength(1);
   expect(writes[0][1]?.body).toBe(JSON.stringify({ slug: "sales" }));
+  fireEvent.click(screen.getByRole("link", { name: "Applications" }));
+  expect(await screen.findByRole("button", { name: "Create application" })).toBeVisible();
+  expect(screen.getByLabelText("Application")).toHaveValue("");
 });
 
 test("keeps the slug after a rejected creation and allows cancellation", async () => {
