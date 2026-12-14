@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   applicationJSON, applicationPath, ApplicationProblem, applicationResponse, CloudDisconnected, type StagedPack,
 } from "./applicationApi";
-import { useCloudApplication } from "./CloudApplicationWorkspace";
+import { useCloudApplication, usePackReview } from "./CloudApplicationWorkspace";
 import { useApplicationResource } from "./useApplicationResource";
 
 type VariableList = { variables: { name: string; configured: boolean }[] };
@@ -20,6 +20,7 @@ export function ApplicationVariablesPage() {
 }
 
 function Variables({ applicationId }: { applicationId: string }) {
+  const { review } = usePackReview();
   const { request, disconnected, refresh, reload, reportLost, reloadDiscovery } = useCloudApplication();
   const path = applicationPath(applicationId, "variables");
   const [changes, setChanges] = useState(0);
@@ -40,11 +41,12 @@ function Variables({ applicationId }: { applicationId: string }) {
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (denied) {
+      review(undefined);
       setEdit(undefined);
       setSuccess("");
       reloadDiscovery();
     }
-  }, [denied, reloadDiscovery]);
+  }, [denied, reloadDiscovery, review]);
 
   const configured = new Set(list.data?.variables.filter((item) => item.configured).map((item) => item.name));
   const current = packs.data?.staged.find((pack) => pack.current);

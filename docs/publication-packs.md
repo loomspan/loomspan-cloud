@@ -66,7 +66,15 @@ Use regular files and directories only. Avoid symlinks, traversal paths, and nam
 | Expanded file contents | 10,000,000 bytes |
 | Entries, including explicit directories | 1,000 |
 
-Stage the ZIP, inspect validation feedback, and publish the reviewed revision. Staging leaves the current publication serving. If another revision was staged meanwhile, explicitly confirm publishing the older reviewed revision. Promotion to another application stages the transformed pack for review and uses the destination's own variables and administrative settings.
+## Publish and restart in Full Cloud
+
+As an Owner or Manager, check the application namespace in **Management**, choose the ZIP and select **Upload ZIP**. Staging leaves the current publication serving. Check the reviewed revision and the dated validation report. Follow **Configure variables** for missing names, return to **Management** and select **Rerun validation**. If validation was unavailable, a previous report can still be visible. **Publish** always validates again.
+
+If someone stages another pack, compare the reviewed and current revision IDs. Choose **Review current revision** to switch, or **Publish** and explicitly confirm the older revision. Canceling leaves both unchanged. Publishing the older one keeps the newer work staged. Another change requires fresh confirmation. Promotion to another application stages the transformed pack for review and uses the destination's own variables and administrative settings.
+
+After the first confirmation, use **Restart** to apply saved variables and runtime settings to the confirmed ZIP and version. A failed candidate leaves the previous publication in place. Check the operation outcome separately from serving status.
+
+If a request is interrupted, wait for reconnection and use **Refresh application**. Compare the request ID, if available, with the latest operation and **History** → **Operations** before deciding whether to try again. Another client's success or a serving version cannot establish that an uncertain request succeeded. Reconnecting never repeats the write.
 
 Keep private maintenance material outside the pack. The planned client-only export excludes the top-level `loomspan/` subtree but treats all other contents as distributable companion material; automatic delivery of such packs to invited users remains future work.
 

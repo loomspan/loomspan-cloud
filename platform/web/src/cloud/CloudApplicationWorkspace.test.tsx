@@ -532,6 +532,328 @@ function fillField(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+const confirmation = { operation: "publish", confirmedAt };
+const receipt = (operation: string, status = "succeeded", targetVersion = "version-1") =>
+  ({ operation, status, targetVersion, requestId: "our-request", confirmedAt: status === "succeeded" ? confirmedAt : undefined });
+
+test.each(["Owner", "Manager"])("%s publishes the reviewed first pack and enables restart after confirmation", async (role) => {
+  let uploaded = false;
+  let publish: ((response: Response) => void) | undefined;
+  let confirm!: (response: Response) => void;
+  const { requests } = mount("/applications/shared/management", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", role)] });
+    if (url.endsWith("/status")) return publish ? new Promise<Response>((resolve) => { confirm = resolve; })
+      : Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: uploaded ? [staged("A")] : [] });
+    if (url.endsWith("/staging")) {
+      uploaded = true;
+      return Response.json(staged("A"));
+    }
+    if (url.endsWith("/publish")) return new Promise((resolve) => { publish = resolve; });
+  });
+  await screen.findByText("No pack staged.");
+  fireEvent.change(screen.getByLabelText("Pack ZIP"), { target: { files: [new File(["bytes"], "pack.zip")] } });
+  clickButton("Upload ZIP");
+  await screen.findByText(/Validation passed/);
+  const button = screen.getByRole("button", { name: "Publish" });
+  const restart = () => screen.getByRole("button", { name: "Restart" });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(restart()).toBeDisabled();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(button).toBeDisabled();
+  const writes = requests.mock.calls.filter(([url]) => url.endsWith("/publish"));
+  expect(writes).toHaveLength(1);
+  expect(writes[0][1]).toMatchObject({ method: "POST", body: JSON.stringify({ selectedRevisionId: "A" }) });
+  expect(new Headers(writes[0][1]?.headers).get("Content-Type")).toBe("application/json");
+  await act(async () => publish!(Response.json(receipt("publish"))));
+  expect(screen.getByText(/Publish succeeded/)).toBeVisible();
+  expect(restart()).toBeDisabled();
+  await act(async () => confirm(Response.json({ ...currentStatus("temporarily_unavailable"), lastConfirmation: confirmation })));
+  expect(restart()).toBeEnabled();
+  expect(screen.getByText("Temporarily unavailable")).toBeVisible();
+});
+
+const publishedStatus = { ...currentStatus("serving"), lastConfirmation: confirmation };
+const publishedPack = { publicationVersion: "version-1", current: true };
+
+test("retains the reviewed revision through Variables, revalidates it and requires fresh consent for newer work", async () => {
+  let saved = false;
+  let current = "review-A";
+  const missing = { ...staged("review-A"), validation: {
+    ...report(true, confirmedAt), missingVariables: [{ name: "app.region" }],
+  } };
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({
+      staged: saved ? [staged(current), { ...missing, current: false }] : [missing],
+    });
+    if (url.endsWith("/variables")) {
+      if (init?.method === "PUT") {
+        saved = true;
+        current = "stage-B";
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ variables: saved ? [{ name: "app.region", configured: true }] : [] });
+    }
+    if (url.endsWith("/validate")) return Response.json(staged("review-A", report(true, "2026-12-01T00:00:00Z")));
+    if (url.endsWith("/publish")) return Response.json(receipt("publish"));
+  });
+  fireEvent.click(await screen.findByRole("link", { name: "Configure variables" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Set value" }));
+  fillField("New value", "west");
+  clickButton("Save variable");
+  await screen.findByText("Variable saved.");
+  fireEvent.click(screen.getByRole("link", { name: "Management" }));
+  await screen.findByText("stage-B");
+  expect(screen.getByText("review-A")).toBeVisible();
+  expect(screen.getByText(/Missing at validation/)).toHaveTextContent("app.region");
+  clickButton("Rerun validation");
+  await screen.findByText("2026-12-01T00:00:00Z");
+  clickButton("Publish");
+  clickButton("Publish older revision");
+  await screen.findByText(/Publish succeeded/);
+  expect(requests.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body))))
+    .toEqual([{ stagedRevisionId: "review-A" }, { selectedRevisionId: "review-A", currentStagedRevisionId: "stage-B" }]);
+});
+
+test("requires fresh confirmation after a stale selection and preserves newer staged revisions", async () => {
+  let current = "A";
+  const posts: unknown[] = [];
+  mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Owner")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({
+      staged: current === "A" ? [staged("A")] : [staged(current), { ...staged("A"), current: false }],
+    });
+    if (url.endsWith("/publish")) {
+      posts.push(JSON.parse(String(init?.body)));
+      if (current === "C") return Response.json(receipt("publish"));
+      current = current === "A" ? "B" : "C";
+      return Response.json({ code: "stale_selection", selectedRevisionId: "A", currentStagedRevisionId: current }, { status: 409 });
+    }
+  });
+  await screen.findByText("A");
+  clickButton("Publish");
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent(/revision A.*revision B/);
+  clickButton("Cancel");
+  expect(screen.getByRole("button", { name: "Publish" })).toHaveFocus();
+  clickButton("Publish");
+  fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  clickButton("Publish");
+  clickButton("Refresh application");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled());
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(posts).toEqual([{ selectedRevisionId: "A" }]);
+  clickButton("Publish");
+  clickButton("Publish older revision");
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent(/revision A.*revision C/);
+  expect(posts).toHaveLength(2);
+  clickButton("Publish older revision");
+  await screen.findByText(/Publish succeeded/);
+  expect(posts.slice(1)).toEqual(["B", "C"].map((id) => ({ selectedRevisionId: "A", currentStagedRevisionId: id })));
+  expect(screen.getByText("C")).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Review current revision" })).toBeEnabled());
+  clickButton("Review current revision");
+  expect(screen.queryByText("A")).toBeNull();
+  expect(screen.getByText("C")).toBeVisible();
+});
+
+test("separates failed candidate and pending operation from confirmed pack and restarts without a body", async () => {
+  let latest = receipt("publish", "pending", "version-2");
+  const posts: RequestInit[] = [];
+  mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Owner")] });
+    if (url.endsWith("/status")) return Response.json({ ...publishedStatus, latestOperation: latest });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [staged("B")], published: [publishedPack] });
+    if (init?.method === "POST") {
+      posts.push(init);
+      if (url.endsWith("/publish")) {
+        latest = receipt("publish", "failed", "version-2");
+        return Response.json({ ...latest, message: "Variable app.region requires a value." }, { status: 422 });
+      }
+      return Response.json(receipt("restart"));
+    }
+  });
+  await screen.findByText("B");
+  expect(screen.getByRole("button", { name: "Restart" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
+  latest = receipt("publish");
+  clickButton("Refresh application");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Publish" })).toBeEnabled());
+  clickButton("Publish");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Publish failed.*version-2.*app.region/);
+  expect(screen.getByText("Serving")).toBeVisible();
+  expect(await screen.findByText("version-1", { selector: "code" })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Restart" })).toBeEnabled());
+  clickButton("Restart");
+  await screen.findByText(/Restart succeeded.*version-1/);
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toBeUndefined();
+  expect(screen.getByText("B")).toBeVisible();
+});
+
+test.each(["Publish", "Restart"])("%s keeps uncertain responses separate from unrelated success across reconnects", async (action) => {
+  const operation = action.toLowerCase();
+  const cases = ["receipt", "malformed", "wrong operation", "unconfirmed", "server", "broken", "502", "503", "network"];
+  let attempts = 0;
+  let offline = false;
+  const { requests } = mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/profile") && offline) throw new TypeError("Disconnected");
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/status")) return Response.json({
+      ...publishedStatus, latestOperation: { ...receipt("publish"), requestId: "another-request" },
+    });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [staged("B")] });
+    if (init?.method !== "POST") return;
+    const failure = cases[attempts++];
+    switch (failure) {
+      case "receipt": return Response.json({ ...receipt(operation, "outcome_unknown"), message: "Reply lost." }, { status: 502 });
+      case "malformed": return new Response("{");
+      case "wrong operation": return Response.json(receipt(operation === "publish" ? "restart" : "publish"));
+      case "unconfirmed": return Response.json({ ...receipt(operation), confirmedAt: null });
+      case "server": return Response.json({ message: "Unable to confirm" }, { status: 503 });
+    }
+    offline = true;
+    if (failure === "broken") return new Response(new ReadableStream({ start(controller) { controller.error(new Error("Lost")); } }));
+    if (failure === "network") throw new TypeError("Disconnected");
+    return new Response("Bad gateway", { status: Number(failure) });
+  });
+  await screen.findByText("B");
+  for (const [index, failure] of cases.entries()) {
+    const button = screen.getByRole("button", { name: action });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByText(new RegExp(action + " outcome unknown"));
+    if (["broken", "502", "503", "network"].includes(failure)) {
+      await screen.findByText("Disconnected");
+      offline = false;
+      window.dispatchEvent(new Event("online"));
+    }
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(screen.queryByText("Disconnected")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(action + " outcome unknown");
+    expect(screen.getByRole("alert").textContent?.includes("our-request")).toBe(failure === "receipt");
+    expect(screen.getByText("another-request")).toBeVisible();
+    expect(attempts).toBe(index + 1);
+  }
+  expect(readCount(requests, appPath("shared", "/status"))).toBeGreaterThanOrEqual(cases.length + 1);
+});
+
+test.each([
+  ["Publish", "already_published", "Already published."],
+  ["Publish", "no_staged_revision", "Stage a pack first."],
+  ["Publish", undefined, "Re-upload the selected ZIP."],
+  ["Restart", "publication_in_progress", "In progress."],
+  ["Restart", "not_yet_published", "Publish a pack first."],
+] as const)("displays %s admission response %s without claiming success", async (action, code, message) => {
+  mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(publishedStatus);
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [staged("A")] });
+    if (init?.method === "POST") return Response.json({ code, message, requestId: "busy-request" },
+      { status: code === "already_published" ? 200 : 409 });
+  });
+  await screen.findByText("A");
+  clickButton(action);
+  const notice = await screen.findByRole("alert");
+  expect(notice).toHaveTextContent(message);
+  expect(notice).toHaveTextContent("did not start");
+  if (code === "publication_in_progress") expect(notice).toHaveTextContent("busy-request");
+});
+
+test("keeps the review and uncertain submission when application discovery is temporarily unavailable", async () => {
+  let submitted = false;
+  let unavailable = false;
+  const { requests } = mount("/applications/shared/management", (url) => {
+    if (url.endsWith("/applications")) return unavailable
+      ? Response.json({ message: "Discovery unavailable." }, { status: 503 })
+      : Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({
+      staged: submitted ? [staged("B"), { ...staged("A"), current: false }] : [staged("A")],
+    });
+    if (url.endsWith("/publish")) {
+      submitted = true;
+      unavailable = true;
+      return Response.json({ message: "Cloud stopped." }, { status: 503 });
+    }
+  });
+  await screen.findByText("A");
+  clickButton("Publish");
+  await screen.findByText("Discovery unavailable.");
+  unavailable = false;
+  clickButton("Retry applications");
+  await waitFor(() => expect(screen.queryByText("Discovery unavailable.")).toBeNull());
+  await screen.findByText("B");
+  expect(screen.getByText(/Publish outcome unknown/)).toBeVisible();
+  clickButton("Publish");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(/revision A.*revision B/);
+  expect(requests.mock.calls.filter(([url]) => url.endsWith("/publish"))).toHaveLength(1);
+});
+
+test.each([["403", "Management identity required"], ["422", ""]])(
+  "preserves an engine rejection receipt with HTTP %s", async (status, message) => {
+    mount("/applications/shared/management", (url) => {
+      if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+      if (url.endsWith("/status")) return Response.json(publishedStatus);
+      if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [staged("A")] });
+      if (url.endsWith("/restart")) return Response.json({ ...receipt("restart", "failed"), message }, { status: Number(status) });
+    });
+    await screen.findByText("A");
+    clickButton("Restart");
+    expect(await screen.findByText(/Restart failed.*our-request.*version-1/)).toBeVisible();
+    if (message) expect(screen.getByText(message)).toBeVisible();
+    expect(screen.getByText("A")).toBeVisible();
+  });
+
+test.each([403, 404])("removes publication controls on write denial %s", async (status) => {
+  let denied = false;
+  mount("/applications/shared/management", (url, init) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (init?.method === "POST") denied = true;
+    if (denied && url.includes("/shared/")) return Response.json({ message: "Access lost" }, { status });
+    if (url.endsWith("/status")) return Response.json(publishedStatus);
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [staged("A")] });
+  });
+  await screen.findByText("A");
+  clickButton("Publish");
+  await screen.findByText("Access lost");
+  expect(screen.queryByText("A")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Publish|Restart/ })).toBeNull();
+});
+
+test("blocks publishing on pack read failure or removal and discards late restart on scope change", async () => {
+  let packs = () => Response.json({ staged: [staged("A")] });
+  let finish!: (response: Response) => void;
+  const { router, requests } = mount("/applications/shared/management", (url) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Owner"), app("other", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(publishedStatus);
+    if (url.endsWith("/packs?includeValidation=true")) return packs();
+    if (url.endsWith("/restart")) return new Promise((resolve) => { finish = resolve; });
+  });
+  await screen.findByText("A");
+  packs = () => Response.json({ message: "Pack read failed" }, { status: 503 });
+  clickButton("Refresh application");
+  await screen.findByText("Pack read failed");
+  expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
+  packs = () => Response.json({ staged: [staged("B")] });
+  clickButton("Refresh application");
+  await screen.findByText(/reviewed ZIP is unavailable/);
+  expect(screen.getByRole("button", { name: "Publish" })).toBeDisabled();
+  clickButton("Restart");
+  await screen.findByRole("button", { name: "Restarting…" });
+  await act(() => router.navigate("/applications/other/management"));
+  await screen.findByText("B");
+  expect(requests.mock.calls.find(([url]) => url.endsWith("/restart"))?.[1]?.signal?.aborted).toBe(true);
+  await act(async () => finish(Response.json(receipt("restart"))));
+  expect(screen.queryByText(/our-request/)).toBeNull();
+  expect(screen.queryByText("A")).toBeNull();
+});
+
 test("manages write-only variables before publication and isolates edits by application and session", async () => {
   const name = "App+Region & #1";
   const names = new Set<string>();
@@ -954,7 +1276,9 @@ test("stages the original file and validates its revision after another client s
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", manager ? "Manager" : "Caller")] });
     if (url === appPath("shared", "/status")) return manager ? Response.json(currentStatus("not_yet_published"))
       : Response.json({ message: "Manager access is required." }, { status: 403 });
-    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({ staged: current ? [staged(current)] : [] });
+    if (url === appPath("shared", "/packs?includeValidation=true")) return Response.json({
+      staged: current ? [staged(current), { ...staged("revision-A"), current: false }] : [],
+    });
     if (url === appPath("shared", "/staging")) {
       uploads += 1;
       expect(init?.body).toBe(file);
@@ -982,7 +1306,7 @@ test("stages the original file and validates its revision after another client s
   upload();
   await screen.findByText("revision-A");
   expect(screen.getByText("Not yet published")).toBeVisible();
-  expect(screen.queryByText("revision-B")).not.toBeInTheDocument();
+  expect(await screen.findByText("revision-B")).toBeVisible();
   const validate = async () => {
     const button = screen.getByRole("button", { name: "Rerun validation" });
     await waitFor(() => expect(button).toBeEnabled());

@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { NavLink, useLocation, useMatch, useNavigate, useOutlet } from "react-router";
 import logo from "../assets/loomspan-logo.png";
 import { BrowserDisconnected } from "../app/browserTransport";
@@ -26,6 +26,23 @@ type ApplicationWorkspace = {
 };
 
 const WorkspaceContext = createContext<ApplicationWorkspace | undefined>(undefined);
+
+const ReviewContext = createContext<{
+  revision: string | undefined;
+  review(id: string | undefined): void;
+} | undefined>(undefined);
+
+function ApplicationScope({ children }: { children: ReactNode }) {
+  // Only the ID follows the user to Variables and back. Reports and consent stay local to Management.
+  const [revision, review] = useState<string>();
+  return <ReviewContext.Provider value={{ revision, review }}>{children}</ReviewContext.Provider>;
+}
+
+export function usePackReview() {
+  const value = useContext(ReviewContext);
+  if (!value) throw new Error("Application scope is required");
+  return value;
+}
 
 export function useCloudApplication() {
   const workspace = useContext(WorkspaceContext);
@@ -57,9 +74,12 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
   }, [reload]);
   const { disconnected, reportLost } = useBrowserReachability("cloud", reloadReachableView);
   const onHistory = !!useMatch("/applications/:applicationId/history");
+  const onManagement = !!useMatch("/applications/:applicationId/management");
+  const onVariables = !!useMatch("/applications/:applicationId/variables");
+  // A transient list failure must not reset the role-keyed review or discard a publication outcome.
   const discovery = useApplicationResource(email, discover, !disconnected,
     (signal) => applicationJSON<{ applications: DiscoveredApplication[] }>(authenticatedFetch, applicationListPath, { signal }),
-    reportLost, workspacePollMs, onHistory);
+    reportLost, workspacePollMs, onHistory || onManagement || onVariables);
   const apps = discovery.data?.applications ?? [];
   const applicationId = useMatch("/applications/:applicationId/*")?.params.applicationId;
   const selected = apps.find((app) => app.applicationId === applicationId);
@@ -118,7 +138,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
             </>}
         </nav>}
       </section>
-      <Fragment key={JSON.stringify([applicationId, selected?.role])}>{view}</Fragment>
+      <ApplicationScope key={JSON.stringify([applicationId, selected?.role])}>{view}</ApplicationScope>
     </div>
   </WorkspaceContext.Provider>;
 }
