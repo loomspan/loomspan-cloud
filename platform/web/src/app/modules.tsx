@@ -15,6 +15,7 @@ import { CompanionConsentPage } from "../cloud/CompanionConsentPage";
 import { CloudApplicationWorkspace } from "../cloud/CloudApplicationWorkspace";
 import { InvocationDocumentationPage } from "../cloud/InvocationDocumentationPage";
 import { ApplicationManagementPage } from "../cloud/ApplicationManagementPage";
+import { ApplicationVariablesPage } from "../cloud/ApplicationVariablesPage";
 import { ApplicationHistoryPage } from "../cloud/ApplicationHistoryPage";
 import { CloudActiveExecutionDetail, CloudActiveExecutions, CloudLiveDiagnosticsRoute } from "../cloud/CloudLiveDiagnosticsRoute";
 import { CloudRunHistoryRoute } from "../cloud/CloudRunHistoryRoute";
@@ -135,6 +136,7 @@ export const cloudModules: readonly ConsoleModule[] = [
         children: [
           { path: ":applicationId/documentation", element: <InvocationDocumentationPage /> },
           { path: ":applicationId/management", element: <ApplicationManagementPage /> },
+          { path: ":applicationId/variables", element: <ApplicationVariablesPage /> },
           { path: ":applicationId/history", element: <ApplicationHistoryPage /> },
           {
             path: ":applicationId/active-executions",

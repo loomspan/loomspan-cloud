@@ -109,6 +109,7 @@ function SignedInWorkspace({ email, home }: { email: string; home: WorkspaceHome
           {selected && (selected.role === "Owner" || selected.role === "Manager") &&
             <>
               <NavLink to={browserApplicationPath(selected.applicationId, "management")}>Management</NavLink>
+              <NavLink to={browserApplicationPath(selected.applicationId, "variables")}>Variables</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "history")}>History</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "active-executions")}>Active Executions</NavLink>
               <NavLink to={browserApplicationPath(selected.applicationId, "runs")}>Run History</NavLink>

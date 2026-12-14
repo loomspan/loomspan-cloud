@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -122,6 +123,18 @@ func TestApplicationVariablesREST(t *testing.T) {
 	if !strings.Contains(body, `{"name":"A","configured":true}`) || strings.Contains(body, `"value"`) ||
 		strings.Contains(body, "x+y z") || len(variables) != 6 {
 		t.Fatal("list response did not preserve the configurations-only schema")
+	}
+	// A companion sees exactly the status returned to the browser after REST edits.
+	state.setPublicOrigin(fixtureCloudOrigin)
+	server := httptest.NewServer(backend.servingHandler())
+	t.Cleanup(server.Close)
+	fixture := reviewedPackFixture{ctx: t.Context(), base: server.URL, issuer: issuer}
+	session := fixtureMCP(t, fixture, testissuer.OwnerEmail)
+	list := mcpTool(t, fixture, session, "list_variables", mcpArgs{"applicationId": stageNamespace})
+	var browser map[string]any
+	companion := mcpDecode[map[string]any](t, list)
+	if json.Unmarshal([]byte(body), &browser) != nil || !reflect.DeepEqual(companion, browser) {
+		t.Fatal("MCP and REST variable listings differ")
 	}
 }
 

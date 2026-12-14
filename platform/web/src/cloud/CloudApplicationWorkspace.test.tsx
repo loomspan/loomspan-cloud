@@ -524,6 +524,202 @@ function report(valid: boolean, date: string, message?: string) {
 const staged = (id: string, validation = report(true, confirmedAt)) =>
   ({ stagedRevisionId: id, current: true, stagedBy: "member@example.test", stagedAt: confirmedAt, validation });
 
+function clickButton(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+}
+
+function fillField(label: string, value: string) {
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+test("manages write-only variables before publication and isolates edits by application and session", async () => {
+  const name = "App+Region & #1";
+  const names = new Set<string>();
+  const path = appPath("first", "/variables");
+  const { router, requests } = mount("/applications/first/variables", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("first", "Owner"), app("other", "Manager")] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("other", "/variables")) return Response.json({ variables: [{ name, configured: true }] });
+    if (url === path && init?.method === "PUT") {
+      names.add(JSON.parse(String(init.body)).name);
+      return new Response(null, { status: 204 });
+    }
+    if (url.startsWith(path + "?") && init?.method === "DELETE") {
+      names.delete(new URL(url, location.origin).searchParams.get("name")!);
+      return new Response(null, { status: 204 });
+    }
+    if (url === path) return Response.json({ variables: Array.from(names, (name) => ({ name, configured: true })) });
+    if (url.startsWith(profile.issuer + "/logout")) return new Response(null, { status: 204 });
+    if (url === profile.issuer + "/otp") return Response.json({});
+    if (url === profile.issuer + "/verify") return Response.json(ordinarySession());
+  });
+  await screen.findByText("No variables configured.");
+  expect(screen.getByRole("link", { name: "Variables" })).toHaveAttribute("href", "/applications/first/variables");
+  clickButton("Add variable");
+  fillField("Variable name (case-sensitive)", name);
+  fillField("New value", "initial");
+  clickButton("Save variable");
+  await screen.findByText(name);
+  clickButton("Replace");
+  expect(screen.getByLabelText("New value")).toHaveValue("");
+  fillField("New value", "discard");
+  clickButton("Cancel");
+  clickButton("Replace");
+  expect(screen.getByLabelText("New value")).toHaveValue("");
+  const value = "  {\n  \"sample\": \"literal\" \n}\n ";
+  fillField("New value", value);
+  clickButton("Save variable");
+  await screen.findByText("Variable saved.");
+  await screen.findByRole("button", { name: "Replace" });
+  expect(screen.queryByLabelText("New value")).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("literal");
+  expect(JSON.stringify(localStorage)).not.toContain("literal");
+  clickButton("Remove");
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Remove " + name + " from first?");
+  clickButton("Cancel");
+  expect(requests.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  clickButton("Remove");
+  clickButton("Remove variable");
+  await screen.findByText("No variables configured.");
+  clickButton("Add variable");
+  fillField("New value", "first-only");
+  await act(() => router.navigate("/applications/other/variables"));
+  await screen.findByText(name);
+  clickButton("Replace");
+  expect(screen.getByLabelText("New value")).toHaveValue("");
+  fillField("New value", "other-only");
+  const writes = requests.mock.calls.filter(([, init]) => init?.method && init.method !== "GET");
+  expect(writes.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+    [path, "PUT", JSON.stringify({ name, value: "initial" })],
+    [path, "PUT", JSON.stringify({ name, value })],
+    [path + "?name=App%2BRegion+%26+%231", "DELETE", undefined],
+  ]);
+  clickButton("Sign out");
+  await screen.findByLabelText("Email");
+  fillField("Email", "member@example.test");
+  clickButton("Send code");
+  await screen.findByLabelText("Email code");
+  fillField("Email code", "012345");
+  clickButton("Sign in");
+  await screen.findByText(name);
+  clickButton("Replace");
+  expect(screen.getByLabelText("New value")).toHaveValue("");
+});
+
+test("preserves internal line breaks in names when adding a variable", async () => {
+  const path = appPath("shared", "/variables");
+  let savedName: string | undefined;
+  mount("/applications/shared/variables", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === path && init?.method === "PUT") {
+      savedName = JSON.parse(String(init.body)).name;
+      return new Response(null, { status: 204 });
+    }
+    if (url === path) return Response.json({ variables: [{ name: "AppRegion", configured: true }] });
+  });
+  await screen.findByText("AppRegion");
+  clickButton("Add variable");
+  fillField("Variable name (case-sensitive)", "App\nRegion");
+  fillField("New value", "example");
+  clickButton("Save variable");
+  await screen.findByText("Variable saved.");
+  expect(savedName).toBe("App\nRegion");
+});
+
+test("a Manager can fill a missing name without changing the staged report or publishing", async () => {
+  const pack = staged("revision-a");
+  const validation = { ...pack.validation, missingVariables: [{ name: "Region" }, { name: "Region" }] };
+  const variables = [{ name: "region", configured: true }];
+  const { requests } = mount("/applications/shared/variables", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [{ ...pack, validation }] });
+    if (url === appPath("shared", "/variables")) {
+      if (init?.method !== "PUT") return Response.json({ variables });
+      variables.push({ name: JSON.parse(String(init.body)).name, configured: true });
+      return new Response(null, { status: 204 });
+    }
+  });
+  await screen.findByText("revision-a");
+  expect(screen.getByText("region")).toBeVisible();
+  clickButton("Set value");
+  fillField("New value", "example");
+  clickButton("Save variable");
+  await screen.findByText("Configured now");
+  expect(screen.getAllByText("Region")).toHaveLength(2);
+  expect(screen.getByText("revision-a").parentElement).toHaveTextContent(confirmedAt);
+  expect(screen.queryByText(/Validation passed/)).not.toBeInTheDocument();
+  expect(screen.getByText(/next successful publication or restart/)).toBeVisible();
+  expect(requests.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toHaveLength(1);
+});
+
+test("refuses Caller variable deep links without loading names", async () => {
+  const { requests } = mount("/applications/shared/variables", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller")] });
+  });
+  await screen.findByText("Manager access is required to manage variables.");
+  expect(screen.queryByRole("link", { name: "Variables" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add variable" })).not.toBeInTheDocument();
+  expect(requests.mock.calls.some(([url]) => url.includes("/variables"))).toBe(false);
+});
+
+test("does not echo rejected edits and refreshes after a lost write without repeating it", async () => {
+  let connected = true;
+  let writes = 0;
+  const path = appPath("shared", "/variables");
+  const { requests } = mount("/applications/shared/variables", (url, init) => {
+    if (url === "/api/browser/profile" && !connected) throw new TypeError("Offline");
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === path) {
+      if (init?.method !== "PUT") return Response.json({ variables: writes === 2 ? [{ name: "New", configured: true }] : [] });
+      if (++writes === 1) return Response.json({ message: "rejected input: sample-text" }, { status: 400 });
+      connected = false;
+      throw new TypeError("Lost reply");
+    }
+  });
+  await screen.findByText("No variables configured.");
+  function submit() {
+    clickButton("Add variable");
+    fillField("Variable name (case-sensitive)", "New");
+    fillField("New value", "sample-text");
+    clickButton("Save variable");
+  }
+  submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not change");
+  expect(document.body.textContent).not.toContain("sample-text");
+  submit();
+  await screen.findByText("Disconnected");
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not confirm");
+  connected = true;
+  window.dispatchEvent(new Event("online"));
+  await screen.findByText("New");
+  expect(readCount(requests, path)).toBe(2);
+  expect(writes).toBe(2);
+  expect(screen.queryByLabelText("New value")).not.toBeInTheDocument();
+});
+
+test("clears variable names and edits when a write detects a permission change", async () => {
+  let role = "Manager";
+  mount("/applications/shared/variables", (url, init) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", role)] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [] });
+    if (url === appPath("shared", "/variables")) {
+      if (init?.method !== "PUT") return Response.json({ variables: [{ name: "region", configured: true }] });
+      role = "Caller";
+      return Response.json({ message: quotaDenied }, { status: 403 });
+    }
+  });
+  await screen.findByText("region");
+  clickButton("Replace");
+  fillField("New value", "pending edit");
+  clickButton("Save variable");
+  await screen.findByText("Manager access is required to manage variables.");
+  expect(screen.queryByText("region")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("New value")).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Variables" })).not.toBeInTheDocument();
+});
+
 function openDeleteConfirmation() {
   fireEvent.click(screen.getByRole("button", { name: /^Delete$/ }));
   return within(screen.getByRole("alertdialog", { name: "Confirm application deletion" }));

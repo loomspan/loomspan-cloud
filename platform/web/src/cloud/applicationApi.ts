@@ -32,7 +32,7 @@ type AcceptedApplicationDeletion = {
 type ValidationReport = {
   engineReport: { valid: boolean; issues: unknown[]; skills: unknown[] };
   cloudIssues: unknown[];
-  missingVariables: unknown[];
+  missingVariables: { name: string; source: string; path: string }[];
 };
 
 export type CompletedValidation = ValidationReport & { status: "completed"; completedAt: string };
@@ -88,7 +88,7 @@ export function deleteApplication(request: CloudRequest, applicationId: string, 
   return applicationJSON<AcceptedApplicationDeletion>(request, applicationResourcePath(applicationId), { method: "DELETE", signal });
 }
 
-export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "history" | "trace-storage" | "active-executions" | "runs" | "quotas") {
+export function browserApplicationPath(applicationId: string, page: "documentation" | "management" | "variables" | "history" | "trace-storage" | "active-executions" | "runs" | "quotas") {
   return "/applications/" + encodeURIComponent(applicationId) + "/" + page;
 }
 

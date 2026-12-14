@@ -50,7 +50,9 @@ region: { $var: app.region }
 
 Names are case-sensitive nonblank strings, with no surrounding whitespace, up to 256 UTF-8 bytes. Each resolved value is a literal string. References are recognized within connection and executor settings and the top-level `config` mapping of executor-backed skills; they may occur in keys, values, or sequence elements. Connection names and executor namespace selector keys are not variable references. A mapping containing additional keys alongside `$var` is ordinary data.
 
-Set the required values on the destination application with Manager access. Management reads show names and configuration status, not saved values. Staged validation checks authored content without resolving saved values; publication resolves the destination's values. Saved edits take effect on successful publication or Restart, which requires a first publication.
+In Full Cloud, select the destination application and open **Variables** as an Owner or Manager. Choose **Add variable** before staging, or use **Set value** for a name reported missing when the current staged revision was validated. Paste the literal value, including any line breaks, and save. Choose **Replace** to supply a new value or **Remove** and confirm the name and application to delete one.
+
+The missing names belong to the dated validation report. **Configured now** reflects the saved state. Use **Rerun validation** in **Management** for a fresh result. Management reads show names and configuration status, not saved values. Staged validation checks authored content without resolving saved values; publication resolves the destination's values. Saved edits take effect on successful publication or Restart, which requires a first publication.
 
 For Vertex AI connections, supply service-account JSON through `gemini.credentials-json`, either literally or through an application variable. Do not depend on the engine host's default credentials.
 
