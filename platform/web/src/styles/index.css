@@ -3354,13 +3354,33 @@ input[type="file"]::file-selector-button {
 .cloud-docs pre { background: var(--bf-sunken); }
 .cloud-variables { overflow-wrap: anywhere; }
 .cloud-variables code { white-space: pre-wrap; }
+.cloud-variable-heading, .cloud-variable-validation {
+  margin-top: 1.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--bf-border);
+}
+.cloud-variable-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.cloud-variables h3 { margin: 0; }
+.cloud-variable-heading + p, .cloud-variable-validation p { margin: 0.5rem 0; }
+.cloud-variable-metadata {
+  color: var(--bf-muted);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  margin-block: 0.75rem;
+}
+.cloud-variable-row + .cloud-variable-row { border-top: 1px solid var(--bf-border); }
 .cloud-variable-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem;
   padding-block: 0.625rem;
-  border-bottom: 1px solid var(--bf-border);
 }
 .cloud-variable-row code { margin-right: auto; min-width: 0; }
 .cloud-variable-form {

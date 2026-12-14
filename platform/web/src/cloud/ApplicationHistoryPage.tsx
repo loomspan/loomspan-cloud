@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type FormEvent, type KeyboardEvent } from "react";
+import { formatDateTime } from "../activity/activityPresentation";
 import { useParams } from "react-router";
 import { applicationJSON, applicationPath, ApplicationProblem, type HistoryPage } from "./applicationApi";
 import { CloudAuthProblem } from "./auth";
@@ -211,7 +212,7 @@ function HistoryResults({ path, index, poll, previous, next, onDenial }: {
       <ol key={pageVersion} className="cloud-history-entries">
         {page.entries.map((entry, i) => <li key={i}>
           <strong>{"skill" in entry ? entry.skill : entry.action}</strong>
-          {" · "}<time dateTime={entry.at}>{entry.at}</time>
+          {" · "}<time dateTime={entry.at}>{formatDateTime(entry.at, "milliseconds")}</time>
           {" · "}{"skill" in entry ? entry.email ?? entry.integrationId : entry.actor}
           <details>
             <summary>Details</summary>

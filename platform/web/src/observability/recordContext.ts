@@ -19,7 +19,7 @@ function routeContext(frame: ContextFrame): { skill?: string; phase: string } | 
   return undefined;
 }
 
-export function recordContext(record: TraceRecord, frames: ReadonlyMap<string, ContextFrame>): { label: string; fullPath: string } {
+export function recordContext(record: TraceRecord, frames: ReadonlyMap<string, ContextFrame>, entryNamespace?: string): { label: string; fullPath: string } {
   const labels: string[] = [];
   const visited = new Set<string>();
   let frame: ContextFrame | undefined = record;
@@ -60,7 +60,9 @@ export function recordContext(record: TraceRecord, frames: ReadonlyMap<string, C
   }
   if (skill || phase) labels.unshift([skill || "Skill unavailable", phase ?? missingPhase].filter(Boolean).join(" / "));
   if (labels.length === 0) return { label: "Context unavailable", fullPath: "Context unavailable" };
-  const label = labels[labels.length - 1];
+  const qualifiedLabel = labels[labels.length - 1];
+  const prefix = entryNamespace ? `${entryNamespace}:` : "";
+  const label = prefix && qualifiedLabel.startsWith(prefix) ? qualifiedLabel.slice(prefix.length) : qualifiedLabel;
   if (missingAncestry) labels.unshift("Parent context unavailable");
   return { label, fullPath: labels.join(" → ") };
 }

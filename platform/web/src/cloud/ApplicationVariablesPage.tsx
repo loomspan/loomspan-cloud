@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router";
+import { formatDateTime } from "../activity/activityPresentation";
 import {
-  applicationJSON, applicationPath, ApplicationProblem, applicationResponse, CloudDisconnected, type StagedPack,
+  applicationJSON, applicationPath, browserApplicationPath, ApplicationProblem, applicationResponse, CloudDisconnected, type StagedPack,
 } from "./applicationApi";
 import { useCloudApplication, usePackReview } from "./CloudApplicationWorkspace";
 import { useApplicationResource } from "./useApplicationResource";
@@ -107,10 +109,9 @@ function Variables({ applicationId }: { applicationId: string }) {
   }
 
   return <>
-    <p>Saved values are write-only. Changes take effect on the next successful publication or restart.</p>
+    <p>You can replace saved values, but you cannot view them. Changes take effect on the next successful publication or restart.</p>
     <div className="view-actions">
       <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "save" })}>Add variable</button>
-      <button type="button" disabled={disconnected || pending} onClick={() => { setWriteDenied(false); reload(); }}>Refresh variables</button>
     </div>
     {pending && <p role="status">Saving changes…</p>}
     {failure && <p role="alert">{failure}</p>}
@@ -139,27 +140,37 @@ function Variables({ applicationId }: { applicationId: string }) {
           <button type="button" disabled={!ready} onClick={() => void write(edit.name)}>Remove variable</button>
         </div>
       </div>}
-      {!disconnected && (!list.fresh ? <p role="status">Loading variables…</p>
-        : list.error ? <p role="alert">Could not load variables. Refresh to try again.</p> : <>
-          <h3>Configured names</h3>
-          {!configured.size && <p>No variables configured.</p>}
-          {Array.from(configured, (name) => <div className="cloud-variable-row" key={name}>
-            <code>{name}</code>
-            <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "save", name })}>Replace</button>
-            <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "remove", name })}>Remove</button>
-          </div>)}
-          {packs.fresh && !!packs.error && <p role="alert">Could not load staged validation.</p>}
-          {packs.fresh && current?.validation && missing.size > 0 && <>
-            <h3>Missing at validation</h3>
-            <p>Revision <code>{current.stagedRevisionId}</code> · {current.validation.completedAt}.
-              Saving a variable does not rerun validation.</p>
-            {Array.from(missing, (name) => <div className="cloud-variable-row" key={name}>
-              <code>{name}</code>
-              {configured.has(name) ? <span>Configured now</span>
-                : <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "save", name })}>Set value</button>}
-            </div>)}
-          </>}
-        </>)}
     </>}
+    <div className="cloud-variable-heading">
+      <h3>Configured variables</h3>
+      <button type="button" disabled={disconnected || pending}
+        title="Reload variable names and the saved validation report without rerunning validation"
+        onClick={() => { setWriteDenied(false); reload(); }}>Refresh</button>
+    </div>
+    {!denied && !disconnected && (!list.fresh ? <p role="status">Loading variables…</p>
+      : list.error ? <p role="alert">Could not load variables. Refresh to try again.</p> : <>
+        <p>{configured.size ? "These variables have saved values for this application." : "No variables configured."}</p>
+        {Array.from(configured, (name) => <div className="cloud-variable-row" key={name}>
+          <code>{name}</code>
+          <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "save", name })}>Replace</button>
+          <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "remove", name })}>Remove</button>
+        </div>)}
+        {packs.fresh && !!packs.error && <p role="alert">Could not load staged validation.</p>}
+        {packs.fresh && current?.validation && missing.size > 0 && <section className="cloud-variable-validation">
+          <h3>Missing variables in the staged revision</h3>
+          <p>These variables were missing when the current staged revision was last validated.
+            {" "}After setting their values, <Link to={browserApplicationPath(applicationId, "management")}
+              onClick={() => review(current.stagedRevisionId)}>review this revision in Management</Link> and select Rerun validation.</p>
+          <div className="cloud-variable-metadata">
+            <div>Revision <code>{current.stagedRevisionId}</code></div>
+            <div>Last validated <time dateTime={current.validation.completedAt}>{formatDateTime(current.validation.completedAt)}</time></div>
+          </div>
+          {Array.from(missing, (name) => <div className="cloud-variable-row" key={name}>
+            <code>{name}</code>
+            {configured.has(name) ? <span>Configured now</span>
+              : <button type="button" disabled={!ready || !!edit} onClick={() => begin({ action: "save", name })}>Set value</button>}
+          </div>)}
+        </section>}
+      </>)}
   </>;
 }

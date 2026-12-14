@@ -196,11 +196,12 @@ export function formatTimestamp(iso: string): string {
   });
 }
 
-export function formatDateTime(iso: string): string {
+export function formatDateTime(iso: string, precision: "seconds" | "milliseconds" = "seconds"): string {
   const date = new Date(iso);
   if (isNaN(date.getTime())) return iso;
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const fraction = precision === "milliseconds" ? `.${String(date.getMilliseconds()).padStart(3, "0")}` : "";
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${fraction}`;
 }
 
 export function formatElapsed(startIso: string, endIso: string): string {

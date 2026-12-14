@@ -53,6 +53,19 @@ test("streams the original bytes to the chosen file without buffering a response
   expect(text).not.toHaveBeenCalled();
 });
 
+test("rejects an empty download before committing a file or creating a Blob URL", async () => {
+  const request = async () => new Response(new Uint8Array());
+  const createURL = vi.spyOn(URL, "createObjectURL");
+  await expect(downloadTrace(request, path, filename, signal)).rejects.toThrow("The trace download was empty.");
+  expect(createURL).not.toHaveBeenCalled();
+  const abort = vi.fn();
+  const close = vi.fn();
+  picker({ abort, close });
+  await expect(downloadTrace(request, path, filename, signal)).rejects.toThrow("The trace download was empty.");
+  expect(abort).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+});
+
 test("picker cancellation precedes any authenticated request", async () => {
   const { pick } = picker({});
   pick.mockRejectedValue(new DOMException("User cancelled", "AbortError"));

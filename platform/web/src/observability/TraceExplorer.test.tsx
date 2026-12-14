@@ -34,6 +34,26 @@ beforeEach(() => {
 	targetState.scopeGeneration = 0;
 });
 
+test("Records shortens only the entry namespace and keeps the qualified path in the tooltip", async () => {
+  const page = { source: "RETAINED_RUN", hasMore: false, nextCursor: null };
+  const root = { frameId: "root", frameType: "ROOT_MISSION", route: "u1-demo:sample" };
+  const items = [
+    { sequence: 1, type: "MODEL_REQUEST_SENT", frameId: "model", parentFrameId: "root", frameType: "MODEL_CALL", route: "u1-demo:sample#mission-model" },
+    { sequence: 2, type: "FRAME_OPENED", frameId: "child", parentFrameId: "root", frameType: "SKILL_EXECUTION", route: "u1-demo-other:sample" },
+  ];
+  const analysis = createTraceAnalysisClient(async <T,>(operation: string) => {
+    if (operation === "summary") return { ...page, traceId: "trace", entryNamespace: "u1-demo", outcome: "SUCCEEDED", recordCount: 2, frameCount: 3 } as T;
+    return { ...page, items: operation === "records" ? items : operation === "frames" ? [root] : [] } as T;
+  });
+  render(<MemoryRouter initialEntries={["/?view=records"]}>
+    <PersistentTraceExplorer source="RETAINED_RUN" selectionId="session" namespace="u1-demo" traceId="trace" revision={0} analysis={analysis} />
+  </MemoryRouter>);
+  const label = await screen.findByText("sample / Mission");
+  expect(screen.getByText("u1-demo-other:sample")).toBeInTheDocument();
+  act(() => label.focus());
+  expect(await screen.findByRole("tooltip")).toHaveTextContent("u1-demo:sample / Mission");
+});
+
 test("keeps nested saved upload reads in the selected destination across identical trace IDs", async () => {
   const traceId = "same-trace";
   const saved = { source: "SAVED_UPLOAD", hasMore: false, nextCursor: null };

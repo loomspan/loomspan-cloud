@@ -29,6 +29,7 @@ export async function downloadTrace(request: CloudRequest, path: string, filenam
 
     // Preserve the read error separately from a local write failure.
     const reader = body.getReader();
+    let received = false;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         let chunk: ReadableStreamReadResult<Uint8Array>;
@@ -38,8 +39,13 @@ export async function downloadTrace(request: CloudRequest, path: string, filenam
           controller.error(signal.aborted ? error : new CloudDisconnected());
           return;
         }
-        if (chunk.done) controller.close();
-        else controller.enqueue(chunk.value);
+        if (chunk.done) {
+          if (!received) controller.error(new Error("The trace download was empty."));
+          else controller.close();
+          return;
+        }
+        received ||= chunk.value.byteLength > 0;
+        controller.enqueue(chunk.value);
       },
       cancel: (reason) => reader.cancel(reason),
     });
@@ -60,6 +66,7 @@ export async function downloadTrace(request: CloudRequest, path: string, filenam
     throw new CloudDisconnected();
   }
   signal.throwIfAborted();
+  if (!blob.size) throw new Error("The trace download was empty.");
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

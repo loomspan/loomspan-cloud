@@ -6,6 +6,8 @@ type Fixture = {
   managerToken: string; callerToken: string; originalBytes: string; replacementBytes: string;
 };
 
+test.use({ timezoneId: "UTC" });
+
 const descriptor = process.env.LOOMSPAN_BROWSER_QUOTAS_FIXTURE;
 const engineAt = "2026-11-03T04:00:00.123456789Z";
 const packAt = "2026-11-03T04:01:00.12345679Z";
@@ -42,33 +44,38 @@ test("reads quotas from Go through measurement, reload, restart and revocation",
     expect(response.status()).toBe(204);
   }
   async function readManual(used: string, limit: string) {
-    await expect(manual.nth(0)).toHaveText(used);
+    await expect(manual.nth(0)).toHaveAttribute("title", `${used} bytes`);
+    await expect(manual.nth(0)).toHaveText(used === "0" ? "0 MB" : / MB$/);
     await expect(manual.nth(1)).toHaveText(limit);
+    await expect(manual.nth(2)).toHaveText("On refresh");
   }
-  async function readObservations(engineUsed = "0", measuredAt = engineAt) {
-    await expect(engine.nth(0)).toHaveText(`${engineUsed} (${measuredAt})`);
+  async function readObservations(engineUsed = "0 MB", measuredAt = engineAt) {
+    await expect(engine.nth(0)).toHaveText(engineUsed);
     await expect(engine.locator("time")).toHaveAttribute("datetime", measuredAt);
-    await expect(packs.nth(0)).toHaveText(`9007199254740993 (${packAt})`);
+    await expect(engine.nth(2)).toHaveText(measuredAt === engineAt ? "11/03/2026 04:00:00" : "11/03/2026 04:02:00");
+    await expect(packs.nth(0)).toHaveText("9,007,199.25 GB");
+    await expect(packs.nth(0)).toHaveAttribute("title", "9007199254740993 bytes");
     await expect(packs.locator("time")).toHaveAttribute("datetime", packAt);
+    await expect(packs.nth(2)).toHaveText("11/03/2026 04:01:00");
   }
   await signIn(context, fixture, fixture.managerToken);
   await page.goto(application + "/documentation");
   await quotaLink.click();
   await expect(page.getByRole("heading", { name: "Quota" })).toBeVisible();
-  await readManual("0", "100000000");
-  await expect(engine.nth(1)).toHaveText("100000000");
-  await expect(packs.nth(1)).toHaveText("100000000");
+  await readManual("0", "100 MB");
+  await expect(engine.nth(1)).toHaveText("100 MB");
+  await expect(packs.nth(1)).toHaveText("100 MB");
   await expect(awaiting).toHaveCount(2);
 
   await control("save-and-report");
   await refresh.click();
-  await readManual(fixture.originalBytes, "100000000");
+  await readManual(fixture.originalBytes, "100 MB");
   await readObservations();
   await control("lower-limit");
   await refresh.click();
-  await readManual(fixture.originalBytes, "0");
-  await expect(engine.nth(1)).toHaveText("9223372036854775807");
-  await expect(packs.nth(1)).toHaveText("303");
+  await readManual(fixture.originalBytes, "0 MB");
+  await expect(engine.nth(1)).toHaveText("9,223,372,036.85 GB");
+  await expect(packs.nth(1)).toHaveText("<0.01 MB");
   await readObservations();
 
   await control("invalid");
@@ -78,30 +85,30 @@ test("reads quotas from Go through measurement, reload, restart and revocation",
   await expect(table).toHaveCount(0);
   const other = await context.newPage();
   await other.goto(fixture.origin + "/applications/" + fixture.otherApplication + "/quotas");
-  await expect(other.getByRole("row", { name: "Manual uploads 0 101" })).toBeVisible();
+  await expect(other.getByRole("row", { name: "Manual uploads 0 MB <0.01 MB On refresh" })).toBeVisible();
   await expect(other.getByText("Awaiting first measurement", { exact: true })).toHaveCount(2);
   await other.close();
   await control("correct");
   await page.getByRole("button", { name: "Retry", exact: true }).click();
-  await readManual(fixture.originalBytes, "0");
+  await readManual(fixture.originalBytes, "0 MB");
   await readObservations();
 
   await control("overwrite");
   await refresh.click();
-  await readManual(fixture.replacementBytes, "0");
+  await readManual(fixture.replacementBytes, "0 MB");
   await control("restart");
   await page.reload();
-  await readManual(fixture.replacementBytes, "0");
-  await expect(engine.nth(1)).toHaveText("9223372036854775807");
-  await expect(packs.nth(1)).toHaveText("303");
+  await readManual(fixture.replacementBytes, "0 MB");
+  await expect(engine.nth(1)).toHaveText("9,223,372,036.85 GB");
+  await expect(packs.nth(1)).toHaveText("<0.01 MB");
   await expect(awaiting).toHaveCount(2);
   await control("report-after-restart");
   await refresh.click();
-  await readObservations("42", laterEngineAt);
+  await readObservations("<0.01 MB", laterEngineAt);
   await control("delete-upload");
   await refresh.click();
-  await readManual("0", "0");
-  await readObservations("42", laterEngineAt);
+  await readManual("0", "0 MB");
+  await readObservations("<0.01 MB", laterEngineAt);
 
   await control("downgrade");
   await refresh.click();

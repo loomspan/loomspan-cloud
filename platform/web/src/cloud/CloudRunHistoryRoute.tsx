@@ -90,11 +90,11 @@ function RunDetail({ api, applicationId, sessionId, onError }: {
 }) {
   const { refresh, reportLost, reload, request } = useCloudApplication();
   const inspection = useApplicationResource(sessionId, refresh, true, (signal) => api.inspect(sessionId, signal), reportLost);
-  if (!inspection.fresh) return <p role="status">Opening retained run…</p>;
-  const detail = inspection.data;
+  const detail = inspection.fresh ? inspection.data : undefined;
   const code = retainedProblemCode(inspection.error);
   return <>
-    {inspection.error !== undefined && <>
+    {!inspection.fresh && <p role="status">Opening retained run…</p>}
+    {inspection.fresh && inspection.error !== undefined && <>
       <p role={code === "RUN_HISTORY_LOADING" ? "status" : "alert"}>{errorMessage(inspection.error)}</p>
       <button type="button" onClick={reload}>Retry</button>
     </>}
@@ -104,14 +104,17 @@ function RunDetail({ api, applicationId, sessionId, onError }: {
       <div><dt>Entry skill</dt><dd>{detail.entrySkill}</dd></div>
       <div><dt>Elapsed time</dt><dd>{detail.elapsedMillis} ms</dd></div>
     </dl>}
-    {(detail || code === "trace_unreadable" || code === "TRACE_NO_LONGER_AVAILABLE") &&
-      <RunDownload key={`download-${refresh}`} onError={onError} download={(signal) => downloadTrace(request, api.rawURL(sessionId), "trace.ndjson", signal)} />}
+    {/* Returning from the save picker refreshes inspection. Keep the transfer scoped to the run. */}
+    {(inspection.data || code === "trace_unreadable" || code === "TRACE_NO_LONGER_AVAILABLE") &&
+      <RunDownload key={inspection.data?.traceId} refreshing={!inspection.fresh} onError={onError} download={(signal) => downloadTrace(request, api.rawURL(sessionId), "trace.ndjson", signal)} />}
     {detail && <RunAnalysis key={`analysis-${refresh}`} api={api} applicationId={applicationId} sessionId={sessionId}
       traceId={detail.traceId} revision={refresh} onError={onError} />}
   </>;
 }
 
-function RunDownload({ download, onError }: { download(signal: AbortSignal): Promise<void>; onError(error: unknown): void }) {
+function RunDownload({ download, onError, refreshing }: {
+  download(signal: AbortSignal): Promise<void>; onError(error: unknown): void; refreshing: boolean;
+}) {
   const active = useRef<AbortController | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -133,6 +136,7 @@ function RunDownload({ download, onError }: { download(signal: AbortSignal): Pro
       if (!controller.signal.aborted) setBusy(false);
     }
   }
+  if (refreshing) return null;
   return <div className="target-actions">
     <button type="button" disabled={busy} onClick={() => void run()}>Download original</button>
     {message && <p role="alert">{message}</p>}

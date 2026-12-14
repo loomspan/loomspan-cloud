@@ -10,7 +10,7 @@ import { TraceAttemptDiagnostics } from "./TraceAttemptDiagnostics";
 import { formatDuration } from "../duration";
 import { recordContext } from "./recordContext";
 
-type Props = { traceId?: string; source?: TraceSource; scopeGeneration?: number; verifyScope?: (response: TraceRange) => Promise<TraceRange>; records: TraceRecord[]; frames?: TraceFrame[]; failures: TraceFailure[]; selectedRecordSequence?: number; selectedFailureId?: string; activeContentRecordSequence?: number; contentRange?: TraceRange; contentPending?: boolean; contentError?: string; onSelectRecord: (record: TraceRecord) => void; onSelectFailure: (failureId: string) => void; onSelectPlan?: (planId: string, transitionSequence?: number) => void; onContent: (contentRef: string, recordSequence: number) => void; onNextContent?: () => void; onClearContent?: () => void; onArtifactUnavailable?: (error: unknown) => void };
+type Props = { entryNamespace?: string; traceId?: string; source?: TraceSource; scopeGeneration?: number; verifyScope?: (response: TraceRange) => Promise<TraceRange>; records: TraceRecord[]; frames?: TraceFrame[]; failures: TraceFailure[]; selectedRecordSequence?: number; selectedFailureId?: string; activeContentRecordSequence?: number; contentRange?: TraceRange; contentPending?: boolean; contentError?: string; onSelectRecord: (record: TraceRecord) => void; onSelectFailure: (failureId: string) => void; onSelectPlan?: (planId: string, transitionSequence?: number) => void; onContent: (contentRef: string, recordSequence: number) => void; onNextContent?: () => void; onClearContent?: () => void; onArtifactUnavailable?: (error: unknown) => void };
 
 type ModelCall = { id: string | null; name: string | null; arguments: string | null };
 type ModelToolResponse = { id: string | null; name: string | null; content: string | null };
@@ -951,7 +951,7 @@ function RecordDetailView({ detail, onOpenRelated, onSelectFailure }: { detail: 
 
 type RecordAnalysis = { getRawRecordRange: typeof getRawRecordRange; getTraceRecords: typeof getTraceRecords };
 
-export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, verifyScope, records, frames = [], failures, selectedRecordSequence, selectedFailureId, activeContentRecordSequence, contentRange, contentPending = false, contentError, onSelectRecord, onSelectFailure, onSelectPlan, onContent, onNextContent = () => {}, onClearContent = () => {}, onArtifactUnavailable }: Props) {
+export function TraceRecords({ entryNamespace, traceId, source = "TARGET", scopeGeneration = 0, verifyScope, records, frames = [], failures, selectedRecordSequence, selectedFailureId, activeContentRecordSequence, contentRange, contentPending = false, contentError, onSelectRecord, onSelectFailure, onSelectPlan, onContent, onNextContent = () => {}, onClearContent = () => {}, onArtifactUnavailable }: Props) {
   const scopedAnalysis = useContext(TraceAnalysisContext);
   const readRange = scopedAnalysis?.getContentRange ?? getContentRange;
   const api = useMemo(() => ({
@@ -1138,7 +1138,7 @@ export function TraceRecords({ traceId, source = "TARGET", scopeGeneration = 0, 
 
   return <div aria-label="Trace records">
     <h4>Records</h4><div className="trace-table-region" role="region" aria-label="Record list" tabIndex={0}><table className="trace-records-table"><thead><tr><th className="trace-numeric">Sequence</th><th>Type</th><th>Context</th><th className="trace-numeric">Frame duration</th><th>Actions</th></tr></thead><tbody>{records.map((record) => {
-      const context = recordContext(record, contextFrames);
+      const context = recordContext(record, contextFrames, entryNamespace);
       const isModelRequest = record.type === "MODEL_REQUEST_SENT";
       const isModelResponse = record.type === "MODEL_RESPONSE_RECEIVED";
       const isModelRecord = isModelRequest || isModelResponse;

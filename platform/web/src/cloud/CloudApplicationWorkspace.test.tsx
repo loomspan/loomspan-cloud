@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
+import { formatDateTime } from "../activity/activityPresentation";
 import { cloudMemoryRouter } from "../app/routes";
 import { consoleOnlyModules } from "../app/modules";
 import { cloudAuthClient, type CloudProfile } from "./auth";
@@ -50,6 +51,28 @@ function mount(path: string, handler: FixtureHandler, signedIn = true) {
   render(<CloudSessionProvider client={client} profile={profile}><RouterProvider router={router} /></CloudSessionProvider>);
   return { router, requests };
 }
+
+test("the save picker returning focus keeps the same run download alive", async () => {
+  const path = appPath("shared", "/runs/session");
+  const raw = new TextEncoder().encode('{"traceId":"trace"}\n');
+  const write = vi.fn();
+  const createWritable = vi.fn(async () => new WritableStream({ write }));
+  let choose!: (file: { createWritable: typeof createWritable }) => void;
+  const picker = new Promise<{ createWritable: typeof createWritable }>((resolve) => { choose = resolve; });
+  vi.stubGlobal("showSaveFilePicker", () => picker);
+  const { requests } = mount("/applications/shared/runs/session", (url) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (url === path) return Response.json({ code: "trace_unreadable", message: "Analysis unavailable" }, { status: 422 });
+    if (url === path + "/raw") return new Response(raw);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Download original" }));
+  fireEvent(window, new Event("focus"));
+  await waitFor(() => expect(readCount(requests, path)).toBe(2));
+  await act(async () => choose({ createWritable }));
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0]?.[0]).toEqual(raw);
+  expect(readCount(requests, path + "/raw")).toBe(1);
+});
 
 const publishedDoc = { openapi: "3.1.0", info: { description: "<img src=x onerror=alert(1)>" },
   paths: { "/invoke": {} }, "x-loomspan-publication-version": "published-v1" };
@@ -229,7 +252,7 @@ function quotaResponse(used: string, observed = false) {
   });
 }
 
-test.each(["Manager", "Owner"])("opens and refreshes exact quota rows for a %s", async (role) => {
+test.each(["Manager", "Owner"])("opens and refreshes formatted quota rows for a %s", async (role) => {
   let load = () => Promise.resolve(quotaResponse("123456"));
   const { requests } = mount("/applications/shared/quotas", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", role)] });
@@ -238,18 +261,20 @@ test.each(["Manager", "Owner"])("opens and refreshes exact quota rows for a %s",
   expect(await screen.findByRole("link", { name: "Quota" })).toHaveAttribute("href", "/applications/shared/quotas");
   await screen.findByRole("table");
   expect(screen.getAllByText("Awaiting first measurement")).toHaveLength(2);
-  expect(screen.getByText("123456", { exact: true })).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Usage" })).toBeVisible();
+  expect(screen.getByRole("columnheader", { name: "Effective limit" })).toBeVisible();
+  expect(screen.getByRole("row", { name: "Manual uploads 0.12 MB 100 MB On refresh" })).toBeVisible();
   let finish!: (response: Response) => void;
   load = () => new Promise((resolve) => { finish = resolve; });
   fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   expect(screen.getByText("Loading quotas…")).toBeVisible();
   await act(async () => finish(quotaResponse("654321", true)));
-  expect(screen.getByText("9007199254740993", { exact: false, selector: "td" })).toBeVisible();
-  expect(screen.getByText("9223372036854775807", { exact: true })).toBeVisible();
-  expect(screen.getByText(quotaMeasuredAt)).toHaveAttribute("dateTime", quotaMeasuredAt);
-  expect(screen.getByText(quotaPackAt)).toHaveAttribute("dateTime", quotaPackAt);
-  expect(screen.getByRole("row", { name: /Retained engine traces 0/ })).toBeVisible();
+  expect(screen.getByText("9,007,199.25 GB")).toHaveAttribute("title", "9007199254740993 bytes");
+  expect(screen.getByText("9,223,372,036.85 GB")).toHaveAttribute("title", "9223372036854775807 bytes");
+  expect(screen.getByText(formatDateTime(quotaMeasuredAt))).toHaveAttribute("dateTime", quotaMeasuredAt);
+  expect(screen.getByText(formatDateTime(quotaPackAt))).toHaveAttribute("dateTime", quotaPackAt);
+  expect(screen.getByRole("row", { name: /Retained engine traces 0 MB/ })).toBeVisible();
   load = () => Promise.resolve(Response.json({ message: quotaUnavailable }, { status: 503 }));
   fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(quotaUnavailable);
@@ -257,7 +282,7 @@ test.each(["Manager", "Owner"])("opens and refreshes exact quota rows for a %s",
   expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
   load = () => Promise.resolve(quotaResponse("789123"));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("789123", { exact: true })).toBeVisible();
+  expect(await screen.findByText("0.79 MB")).toBeVisible();
   expect(readCount(requests, appPath("shared", "/quotas"))).toBe(4);
 });
 
@@ -289,10 +314,10 @@ test("discards delayed quota results when selection or access changes", async ()
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(pending).toHaveLength(1);
     await act(() => router.navigate("/applications/second/quotas"));
-    expect(screen.getByText("20202")).toBeVisible();
+    expect(screen.getByText("0.02 MB")).toBeVisible();
     expect(pending[0]?.signal?.aborted).toBe(true);
     await act(async () => pending[0]?.finish(quotaResponse("10101")));
-    expect(screen.queryByText("10101")).not.toBeInTheDocument();
+    expect(screen.queryByText("0.01 MB")).not.toBeInTheDocument();
     holdSecond = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
     await act(() => vi.advanceTimersByTimeAsync(0));
@@ -303,12 +328,12 @@ test("discards delayed quota results when selection or access changes", async ()
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(pending[1]?.signal?.aborted).toBe(true);
     await act(async () => pending[1]?.finish(quotaResponse("30303")));
-    expect(screen.queryByText("30303")).not.toBeInTheDocument();
+    expect(screen.queryByText("0.03 MB")).not.toBeInTheDocument();
     expect(readCount(requests, appPath("second", "/quotas"))).toBe(2);
     role = "Manager";
     holdSecond = false;
     await act(() => vi.advanceTimersByTimeAsync(15_000));
-    expect(screen.getByText("20202")).toBeVisible();
+    expect(screen.getByText("0.02 MB")).toBeVisible();
     expect(readCount(requests, appPath("second", "/quotas"))).toBe(3);
   } finally {
     vi.useRealTimers();
@@ -317,21 +342,21 @@ test("discards delayed quota results when selection or access changes", async ()
 
 test("reissues the selected quota read when the Cloud connection recovers", async () => {
   let connected = true;
-  let used = "10101";
+  let used = "1";
   const { requests } = mount("/applications/shared/quotas", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
     if (!connected) throw new TypeError("Network disconnected");
     if (url === appPath("shared", "/quotas")) return quotaResponse(used);
   });
-  await screen.findByText("10101");
+  await screen.findByText("<0.01 MB");
   connected = false;
   fireEvent.click(screen.getByRole("button", { name: "Refresh quotas" }));
   await screen.findByText("Disconnected");
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
   connected = true;
-  used = "20202";
+  used = "1000000000";
   window.dispatchEvent(new Event("online"));
-  expect(await screen.findByText("20202")).toBeVisible();
+  expect(await screen.findByText("1 GB")).toBeVisible();
   expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
   expect(readCount(requests, appPath("shared", "/quotas"))).toBe(3);
 });
@@ -341,9 +366,10 @@ test.each(["invocations", "operations"] as const)("searches %s and refreshes onl
   const filters = tab === "invocations" ? "?skill=invoice&interface=MCP" : "?action=publish&status=succeeded";
   const pageOne = historyRoute + filters;
   const pageTwo = pageOne + "&cursor=older";
+  const at = "2026-11-30T12:34:56.007123456Z";
   const record = (label: string) => tab === "invocations" ? {
-    skill: label, at: confirmedAt, email: "caller@example.test", arguments: {}, files: [], interface: "MCP", routingDecision: "Engine selected",
-  } : { action: label, at: confirmedAt, actor: "actor@example.test", requestId: "operation", status: "succeeded" };
+    skill: label, at, email: "caller@example.test", arguments: {}, files: [], interface: "MCP", routingDecision: "Engine selected",
+  } : { action: label, at, actor: "actor@example.test", requestId: "operation", status: "succeeded" };
   let response: "first" | "new" | "unavailable" | "denied" = "first";
   const { requests } = mount("/applications/shared/history", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Manager")] });
@@ -369,6 +395,8 @@ test.each(["invocations", "operations"] as const)("searches %s and refreshes onl
   }
   fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
   await screen.findByText("first-record");
+  expect(screen.getByText(`${formatDateTime(at)}.007`, { selector: "time" })).toHaveAttribute("datetime", at);
+  expect(screen.getByText("Details").nextElementSibling?.textContent).toBe(JSON.stringify(record("first-record"), null, 2));
   const auto = screen.getByLabelText("Auto-refresh");
   expect(auto).not.toBeChecked();
   const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -705,6 +733,27 @@ test("retains the reviewed revision through Variables, revalidates it and requir
   await screen.findByText(/Publish succeeded/);
   expect(requests.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body))))
     .toEqual([{ stagedRevisionId: "review-A" }, { selectedRevisionId: "review-A", currentStagedRevisionId: "stage-B" }]);
+});
+
+test("opens the revision shown in Variables without submitting validation or publication", async () => {
+  let revision = "review-A";
+  const { requests } = mount("/applications/shared/management", (url) => {
+    if (url.endsWith("/applications")) return Response.json({ applications: [app("shared", "Manager")] });
+    if (url.endsWith("/status")) return Response.json(currentStatus("not_yet_published"));
+    if (url.endsWith("/variables")) return Response.json({ variables: [] });
+    if (url.endsWith("/packs?includeValidation=true")) return Response.json({ staged: [{
+      ...staged(revision), validation: { ...report(true, confirmedAt), missingVariables: [{ name: "app.region" }] },
+    }] });
+  });
+  fireEvent.click(await screen.findByRole("link", { name: "Configure variables" }));
+  await screen.findByText("review-A");
+  revision = "stage-B";
+  clickButton("Refresh");
+  await screen.findByText("stage-B");
+  fireEvent.click(screen.getByRole("link", { name: "review this revision in Management" }));
+  expect(await screen.findByText("stage-B", { selector: "dd" })).toBeVisible();
+  expect(screen.queryByText("review-A")).not.toBeInTheDocument();
+  expect(requests.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
 });
 
 test("requires fresh confirmation after a stale selection and preserves newer staged revisions", async () => {
@@ -1058,7 +1107,10 @@ test("a Manager can fill a missing name without changing the staged report or pu
   clickButton("Save variable");
   await screen.findByText("Configured now");
   expect(screen.getAllByText("Region")).toHaveLength(2);
-  expect(screen.getByText("revision-a").parentElement).toHaveTextContent(confirmedAt);
+  expect(screen.getByText(formatDateTime(confirmedAt), { selector: "time" })).toHaveAttribute("dateTime", confirmedAt);
+  expect(screen.getByRole("heading", { name: "Configured variables" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Missing variables in the staged revision" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "review this revision in Management" })).toHaveAttribute("href", "/applications/shared/management");
   expect(screen.queryByText(/Validation passed/)).not.toBeInTheDocument();
   expect(screen.getByText(/next successful publication or restart/)).toBeVisible();
   expect(requests.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toHaveLength(1);

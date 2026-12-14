@@ -1,3 +1,4 @@
+import { formatDateTime } from "../activity/activityPresentation";
 import { useParams } from "react-router";
 import { getApplicationQuotas, type ApplicationQuotaView } from "./applicationApi";
 import { errorMessage, useCloudApplication } from "./CloudApplicationWorkspace";
@@ -36,8 +37,9 @@ function QuotaTable({ quotas }: { quotas: ApplicationQuotaView }) {
     <table className="observability-table">
       <thead><tr>
         <th scope="col">Storage</th>
-        <th scope="col">Usage (bytes)</th>
-        <th scope="col">Effective limit (bytes)</th>
+        <th scope="col">Usage</th>
+        <th scope="col">Effective limit</th>
+        <th scope="col">Last measured (local time)</th>
       </tr></thead>
       <tbody>
         <QuotaRow label="Manual uploads" {...quotas.manualUploads} />
@@ -48,15 +50,27 @@ function QuotaTable({ quotas }: { quotas: ApplicationQuotaView }) {
   </div>;
 }
 
+const quotaNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
+function quotaSize(bytes: string) {
+  const value = Number(bytes);
+  if (value > 0 && value < 10_000) return "<0.01 MB";
+  return value >= 1_000_000_000
+    ? `${quotaNumber.format(value / 1_000_000_000)} GB`
+    : `${quotaNumber.format(value / 1_000_000)} MB`;
+}
+
 function QuotaRow({ label, usedBytes, effectiveLimitBytes, measuredAt }: {
   label: string; usedBytes: string | null; effectiveLimitBytes: string; measuredAt?: string | null;
 }) {
   return <tr>
     <th scope="row">{label}</th>
-    <td>
-      {usedBytes ?? "Awaiting first measurement"}
-      {measuredAt && <> (<time dateTime={measuredAt}>{measuredAt}</time>)</>}
+    <td title={usedBytes === null ? undefined : `${usedBytes} bytes`}>
+      {usedBytes === null ? "Awaiting first measurement" : quotaSize(usedBytes)}
     </td>
-    <td>{effectiveLimitBytes}</td>
+    <td title={`${effectiveLimitBytes} bytes`}>{quotaSize(effectiveLimitBytes)}</td>
+    <td>{measuredAt === undefined ? "On refresh" : measuredAt
+      ? <time dateTime={measuredAt}>{formatDateTime(measuredAt)}</time>
+      : "\u2014"}</td>
   </tr>;
 }
