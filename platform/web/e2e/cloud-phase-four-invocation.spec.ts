@@ -85,6 +85,8 @@ test("opens the signed Caller and Manager workspace", async ({ browser, context,
   await expect(picker.locator("option")).toHaveText(["Select an application", fixture.application]);
   await expect(picker.locator(`option[value="${fixture.privateApplication}"]`)).toHaveCount(0);
   await expect(page).toHaveURL(application + "/documentation");
+  await expect(page.getByRole("heading", { name: "echo", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Raw OpenAPI" }).click();
   const doc = page.getByLabel("OpenAPI document");
   await expect(doc).toContainText(fixture.version);
   await expect(doc).toContainText('"echo"');
@@ -101,7 +103,8 @@ test("opens the signed Caller and Manager workspace", async ({ browser, context,
     await signIn(manager, fixture, fixture.managerToken);
     const runs = await manager.newPage();
     await runs.goto(application + "/documentation");
-    await expect(runs.getByLabel("OpenAPI document")).toContainText(fixture.version);
+    await expect(runs.getByRole("heading", { name: "echo", exact: true })).toBeVisible();
+    await expect(runs.getByText(fixture.version, { exact: true })).toBeVisible();
     await runs.getByRole("link", { name: "Run History", exact: true }).click();
     await runs.getByRole("textbox", { name: "Root session ID" }).fill(fixture.selectedRoot);
     await runs.getByRole("button", { name: "Open run" }).click();

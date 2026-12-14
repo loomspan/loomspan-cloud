@@ -54,6 +54,90 @@ function mount(path: string, handler: FixtureHandler, signedIn = true) {
 const publishedDoc = { openapi: "3.1.0", info: { description: "<img src=x onerror=alert(1)>" },
   paths: { "/invoke": {} }, "x-loomspan-publication-version": "published-v1" };
 
+function documentedSkill(name: string, input: unknown, policy = [{ kind: "UNRESTRICTED", roles: [] as string[] }]) {
+  return {
+    type: "object", required: ["skill", "input"], description: "<img src=x onerror=alert(1)>",
+    properties: { skill: { type: "string", const: name }, input },
+    "x-loomspan-access-policy": { allOf: policy },
+  };
+}
+
+test("summarizes published skills, preserves original bytes and drops the document on application changes", async () => {
+  const upload = { description: "Send one JSON request part and up to 25 binary file parts. The complete multipart body limit is 20,971,520 bytes.",
+    properties: { request: { properties: { files: { type: "array", items: { type: "object",
+      required: ["path", "part"], properties: { path: { type: "string", description: "JSON Pointer relative to input." },
+        part: { type: "string" } } } } } } } };
+  const post = {
+    requestBody: { content: {
+      "application/json": { schema: { oneOf: [
+        documentedSkill("sample", { type: "object", additionalProperties: true }),
+        { ...documentedSkill("complex", { type: "object", required: ["user"], properties: {
+          user: { type: "object", required: ["name"], properties: {
+            name: { type: "string", description: "Customer name" },
+            items: { type: "array", items: { type: "object", properties: { quantity: { type: "integer" } } } },
+          } },
+        } }, [{ kind: "ROLES", roles: ["editor", "writer"] }, { kind: "ROLES", roles: ["staff"] }]),
+          "x-loomspan-output-schema": { type: "boolean", description: "Is complete" } },
+        documentedSkill("unknown", { $ref: "https://example.test/external" }, [{ kind: "DENIED", roles: [] }]),
+        documentedSkill("incomplete", { type: "object", required: ["missing"] }, []),
+        documentedSkill("lookup", { type: "object", properties: {
+          groups: { type: "object", additionalProperties: { type: ["null", "array"], items: {
+            type: "object", properties: { label: { type: "string" } }, required: ["label"],
+          } } },
+        } }, [{ kind: "ROLES", roles: [] }]),
+      ] } },
+      "multipart/form-data": { schema: upload },
+    } },
+    responses: { "200": { description: "The result.", content: { "application/json": { schema: {
+      type: "object", required: ["result"], properties: { result: { type: "string" } },
+    } } } }, default: { description: "Failure details." } },
+  };
+  const raw = "  " + JSON.stringify({ ...publishedDoc, paths: { "/shared/invoke": { post } }, "x-new": "untouched" }, null, 3) + "\n";
+  const { requests } = mount("/applications/shared/documentation", (url) => {
+    if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller"), app("other", "Owner")] });
+    if (url === appPath("shared", "/openapi.json")) return new Response(raw);
+    if (url === appPath("other", "/openapi.json")) return Response.json({ ...publishedDoc, paths: {}, "x-loomspan-publication-version": "v2" });
+  });
+  const [sample, complex, unknown, incomplete, lookup] = (await screen.findAllByRole("article")).map((element) => within(element));
+  expect(sample.getByText("sample")).toBeVisible();
+  expect(sample.getByText(/Open object/)).toBeVisible();
+  expect(sample.getByText(/Unrestricted/)).toBeVisible();
+  expect(sample.getByText(publishedDoc.info.description)).toBeVisible();
+  expect(document.querySelector('img[src="x"]')).toBeNull();
+  expect(complex.getByText("user").parentElement).toHaveTextContent(/Required object.*name Required string.*Customer name.*items Optional array.*Array item object.*quantity Optional integer/);
+  expect(complex.getByText("Is complete")).toBeVisible();
+  expect(complex.getByText(/All conditions/)).toBeVisible();
+  for (const role of ["staff", "editor", "writer"]) expect(complex.getByText(role)).toBeVisible();
+  expect(JSON.parse(complex.getByLabelText("JSON request").textContent!)).toEqual({ skill: "complex", input: { user: { name: "example" } } });
+  expect(unknown.getByText(/Denied/)).toBeVisible();
+  expect(lookup.getByText("groups").parentElement).toHaveTextContent(/Additional property value null or array.*Array item object.*label Required string/);
+  expect(lookup.getByText(/No skill roles are listed/)).toBeVisible();
+  for (const skill of [unknown, incomplete]) {
+    expect(skill.getByText(/No reliable example/)).toBeVisible();
+    expect(skill.queryByText("Copy request")).toBeNull();
+  }
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { userAgent: navigator.userAgent, platform: navigator.platform, clipboard: { writeText } });
+  fireEvent.click(sample.getByText("Copy request"));
+  await sample.findByText("Copied.");
+  expect(JSON.parse(writeText.mock.calls[0][0])).toEqual({ skill: "sample", input: {} });
+  fireEvent.click(screen.getByText("API Reference"));
+  for (const text of ["POST /shared/invoke", "caller.subject", "caller.roles", "request.files", upload.description,
+    "JSON Pointer relative to input.", "The result.", "Failure details."]) expect(screen.getByText(text)).toBeVisible();
+  fireEvent.click(screen.getByText("Raw OpenAPI"));
+  expect(screen.getByLabelText("OpenAPI document").textContent).toBe(raw);
+  fireEvent.click(screen.getByText("Copy OpenAPI"));
+  await screen.findByText("Copied.");
+  expect(writeText).toHaveBeenLastCalledWith(raw);
+  fireEvent.change(screen.getByLabelText("Application"), { target: { value: "other" } });
+  await screen.findByText("No callable skills");
+  expect(screen.getByText("v2")).toBeVisible();
+  fireEvent.click(screen.getByText("Raw OpenAPI"));
+  expect(screen.getByLabelText("OpenAPI document")).not.toHaveTextContent("untouched");
+  expect(requests.mock.calls.every(([url, init]) => !url.includes("invoke") && !url.startsWith("https://") &&
+    (!init?.method || init.method === "GET"))).toBe(true);
+});
+
 test("opens Caller application documentation through the Cloud profile", async () => {
   const { requests } = mount("/applications", (url) => {
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("owned", "Owner"), app("shared", "Caller")] });
@@ -394,7 +478,7 @@ test("preserves signed-out direct link through verified sign-in and isolates con
   fireEvent.click(screen.getByRole("button", { name: "Send code" }));
   fireEvent.change(await screen.findByLabelText("Email code"), { target: { value: "012345" } });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByLabelText("OpenAPI document");
+  await screen.findByRole("button", { name: "Skills", pressed: true });
   expect(router.state.location.pathname).toBe("/applications/shared/documentation");
   expect(screen.getByLabelText("Application")).toHaveValue("shared");
   const applicationReads = readCount(requests, "/api/cloud/v1/applications");
@@ -421,6 +505,7 @@ test("uses empty documents and discards old catalog bytes after unavailability o
   });
   await screen.findByText("No published skills");
   expect(screen.getByText(description)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Raw OpenAPI" }));
   expect(JSON.parse(screen.getByLabelText("OpenAPI document").textContent!)).toEqual(unpublishedDoc);
   result = "published";
   fireEvent.click(screen.getByRole("button", { name: "Refresh documentation" }));
@@ -507,7 +592,7 @@ test("uses Manager admission for direct routes and responds to engine loss, down
   expect(screen.queryByLabelText("Pack ZIP")).not.toBeInTheDocument();
   expect(screen.queryByText("request-B")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "Documentation" }));
-  await screen.findByLabelText("OpenAPI document");
+  await screen.findByRole("button", { name: "Skills", pressed: true });
   expect(screen.getByLabelText("Application")).toHaveValue("shared");
   await act(() => router.navigate("/applications/shared/management"));
   await screen.findByText("Manager access is required.");
@@ -1416,7 +1501,7 @@ test("recognizes a gateway 503 on the profile probe and waits through Go startup
     if (url === "/api/cloud/v1/applications") return Response.json({ applications: [app("shared", "Caller")] });
     if (url === appPath("shared", "/openapi.json")) return Response.json(publishedDoc);
   });
-  await screen.findByLabelText("OpenAPI document");
+  await screen.findByRole("button", { name: "Skills", pressed: true });
   gatewayMode = "gateway";
   window.dispatchEvent(new Event("online"));
   await screen.findByText("Disconnected");

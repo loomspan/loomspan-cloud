@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { expect, test } from "./fixtures/consoleProcess";
 
 test("keeps Cloud tabs independent and reconnects without replaying an interrupted upload", async ({
@@ -26,6 +27,18 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
   let privateProbes = 0;
   let packReads = 0;
   const writes: string[] = [];
+  const longName = "skill_" + "x".repeat(180);
+  const raw = "  " + JSON.stringify({
+    openapi: "3.1.0", info: { description: "Catalog for shared" }, "x-loomspan-publication-version": "serving-v1",
+    "x-new": "retained", paths: { [sharedPath + "/invoke"]: { post: { requestBody: { content: {
+      "application/json": { schema: { oneOf: [{
+        type: "object", required: ["skill", "input"], description: "<b>Plain text</b>",
+        properties: { skill: { type: "string", const: longName }, input: { type: "object",
+          properties: { [longName]: { type: "string" } }, required: [longName] } },
+        "x-loomspan-access-policy": { allOf: [{ kind: "UNRESTRICTED", roles: [] }] },
+      }] } },
+    } } } } },
+  }, null, 3) + "\n";
 
   await context.addInitScript(({ storageOrigin, issuerURL, accessToken }) => {
     if (window.location.origin !== storageOrigin) return;
@@ -100,9 +113,11 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
         }] : [],
         published: [],
       } });
-    } else if (pathname === ownedPath + "/openapi.json" || pathname === sharedPath + "/openapi.json") {
+    } else if (pathname === sharedPath + "/openapi.json") {
+      await route.fulfill({ body: raw, contentType: "application/json" });
+    } else if (pathname === ownedPath + "/openapi.json") {
       await route.fulfill({ json: {
-        openapi: "3.1.0", info: { description: "Catalog for " + (pathname === ownedPath + "/openapi.json" ? "owned" : "shared") },
+        openapi: "3.1.0", info: { description: "Catalog for owned" },
         paths: { "/invoke": {} }, "x-loomspan-publication-version": "serving-v1",
       } });
     } else {
@@ -115,7 +130,26 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
   await page.getByRole("combobox", { name: /^Application\b/ }).selectOption("owned");
   await second.getByRole("combobox", { name: /^Application\b/ }).selectOption("shared");
   await expect(second).toHaveURL(origin + documentation);
+  await expect(second.getByRole("heading", { name: longName })).toBeVisible();
+  await expect(second.getByText("<b>Plain text</b>")).toBeVisible();
+  for (const width of [1280, 320]) {
+    await second.setViewportSize({ width, height: 800 });
+    const button = (name: string) => second.getByRole("button", { name, exact: true });
+    await button("Refresh documentation").focus();
+    for (const name of ["Skills", "API Reference", "Raw OpenAPI"]) {
+      await second.keyboard.press("Tab");
+      await expect(button(name)).toBeFocused();
+      await second.keyboard.press("Enter");
+      await expect(button(name)).toHaveAttribute("aria-pressed", "true");
+      expect(await second.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  }
   await expect(second.getByLabel("OpenAPI document")).toContainText("Catalog for shared");
+  const downloading = second.waitForEvent("download");
+  await second.getByRole("button", { name: "Download OpenAPI" }).press("Enter");
+  const file = await downloading;
+  expect(file.suggestedFilename()).toBe("openapi.json");
+  expect(fs.readFileSync(await file.path(), "utf8")).toBe(raw);
   await expect(second.getByRole("link", { name: "Management" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "Management" }).click();
@@ -129,6 +163,7 @@ test("keeps Cloud tabs independent and reconnects without replaying an interrupt
 
   const direct = await context.newPage();
   await direct.goto(origin + documentation);
+  await direct.getByRole("button", { name: "Raw OpenAPI" }).click();
   await expect(direct.getByLabel("OpenAPI document")).toContainText("Catalog for shared");
   await direct.close();
   await expect(page.getByRole("combobox", { name: /^Application\b/ })).toHaveValue("owned");

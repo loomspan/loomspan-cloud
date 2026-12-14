@@ -9,6 +9,12 @@ Start with the task you want to accomplish:
 
 A developer running Full Cloud locally follows both paths: first establish a working installation, then use the development workflow.
 
+## Prepare a skill request
+
+Select the application and open **Documentation**. Caller access is enough to read it. In **Skills**, check the published name, skill roles and required input fields. Copy a signed-in example when available and replace the example values with your arguments. Copying a request does not run it.
+
+Use **API Reference** for authentication, uploads and responses. Use **Raw OpenAPI** to inspect constraints or download the original document. After a publication, choose **Refresh documentation** and check the version before reusing a request.
+
 ## Available today
 
 - [K3s runbook](runbook-k3s.md): install Full Cloud into an existing cluster with the required infrastructure.
