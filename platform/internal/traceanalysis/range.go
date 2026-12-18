@@ -178,8 +178,7 @@ func (service *Service) readRawRecordRange(ctx context.Context, lease *artifact.
 }
 
 // readRawArtifactRange reads a bounded byte range from the raw NDJSON artifact
-// starting at an absolute byte offset. This is the internal bounded raw-range
-// primitive retained for PR 18's raw-artifact MCP adapter.
+// starting at an absolute byte offset.
 func (service *Service) readRawArtifactRange(ctx context.Context, lease *artifact.Lease, scopeID evidence.Reference, handle artifact.Handle, req RangeRequest, totalLength int64, fingerprint string) (ByteRangeResult, *consolecore.Error) {
 	if e := ctx.Err(); e != nil {
 		return ByteRangeResult{}, canceledError(e)

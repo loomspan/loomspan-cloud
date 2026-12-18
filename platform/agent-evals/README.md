@@ -1,6 +1,6 @@
 # Current-contract agent evaluations
 
-This directory contains the narrow PR 53 tools-only and skill-assisted matrix.
+This directory contains the tools-only and skill-assisted matrix.
 Cases point at canonical repository fixtures by path and SHA-256; they do not
 copy trace authority. Recent-import ambiguity is a stopping case: it must ask
 for clarification without opening either candidate. The separate explicitly

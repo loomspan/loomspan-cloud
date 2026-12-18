@@ -22,7 +22,11 @@ Follow the [K3s runbook](../../docs/runbook-k3s.md) for Initialize, Reconcile an
 
 ## Release obligations
 
-Cloud owns the following stable requirements. See [verification follow-up](../../docs/development/verification-follow-up.md#extension-security-before-v1) for outstanding evidence. Use representative cases across distinct enforcement paths and trust boundaries. No need to repeat every combination.
+All six gates remain open and block V1 release. Offline fixtures and installer preflight cannot qualify a deployment. Cloud defines the outcomes and rationale. The [integration suite](../../docs/development/verification-follow-up.md) records evidence by requirement ID. Use representative cases across distinct enforcement paths and trust boundaries without repeating every combination.
+
+For each gate record build, architecture, K3s and runtime versions, topology, enabled families, controller state, paths, expected and observed control and receiver behavior, sanitized logs and gaps. Use authorized designated installations and synthetic fixtures with explicit permission for fault injection. Stop on customer-reachable private access. Keep missing evidence unverified.
+
+Cover Linux amd64 and arm64, IPv4 clusters including IPv6-enabled hosts, normal and unavailable policy controller, single-node and multi-node installations and replacement-cluster recovery with freshly verified nodes. Single-node evidence cannot establish cross-node behavior. Qualify callbacks on publicly reachable HTTPS ingress.
 
 ### CLOUD-OUT-1
 

@@ -97,24 +97,13 @@ rm -- "$config"
 
 ### Check and Prepare from a Cloud checkout
 
-Complete [mandatory engine network protection](../../../docs/runbook-k3s.md#mandatory-engine-network-protection) first, including on single-node development clusters. Export LOOMSPAN_NETWORK_PROFILE to the reviewed JSON path in the installer shell for every operation. Use the matching node bundle and compiler target. Keep probe and workload images in a trusted registry with immutable references. Check before Prepare reports a missing RuntimeClass on fresh clusters.
+Follow [mandatory engine network protection](../../../docs/runbook-k3s.md#mandatory-engine-network-protection) and [candidate verification and labeling](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs) even on single-node clusters. For a checkout with configured kubectl, run from `platform/` and substitute `go run ./cmd/loomspan-installer` for `./loomspan-installer`. Keep the reviewed absolute profile path exported in that shell through all commands. For the local sudo wrapper use the explicit profile flag from the source guide.
 
-From `platform` on a Linux administration host or inside WSL2, use the existing kubeconfig and kubectl. Replace `CONTEXT` and `ISSUER` with the target context and designated cert-manager ClusterIssuer.
-
-```sh
-go run ./cmd/loomspan-installer check --context CONTEXT --cluster-issuer ISSUER
-go run ./cmd/loomspan-installer prepare --context CONTEXT
-go run ./cmd/loomspan-installer verify-nodes --context CONTEXT
-# Apply the printed eligibility label to each verified node after checking its UID.
-```
-
-`check` is optional and can run before either namespace exists. It reads named Kubernetes resources and reports `verified` for observed API evidence, `missing` for absent prerequisites or capabilities, and `unverified` for failed inspections or prerequisites that need a live observation. Missing prerequisites and failed API inspections produce a nonzero exit. Verify cross-node locking and atomic rename using the [live storage probe](#shared-trace-visibility-rename-and-locking).
-
-`prepare` applies the guarded RuntimeClass and two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
+If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after node promotion using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
 
 ### Initialize from a Cloud checkout
 
-After Prepare and Secret provisioning, run the Go initializer from `platform` on Linux or inside WSL2. Use candidate backend and engine references that the eligible cluster nodes can pull. Create `cloud.yaml` from [the example](cloud.example.yaml).
+After node promotion and Secret provisioning, run the Go initializer from `platform` on Linux or inside WSL2. Use candidate backend and engine references that the eligible cluster nodes can pull. Create `cloud.yaml` from [the example](cloud.example.yaml).
 
 ```sh
 go run ./cmd/loomspan-installer initialize --context CONTEXT --cluster-issuer ISSUER \
@@ -685,7 +674,7 @@ kubectl --context "$cloudTestContext" -n loomspan-management get pods -l 'app.ku
 kubectl --context "$cloudTestContext" -n loomspan-management port-forward "pod/$goPod" 18080:8080
 ```
 
-Record `$goPod` from the listing. Exercise malformed YAML and invalid/HTTP issuer values while the process starts, then atomically replace the config with an offline but valid HTTPS issuer. Also start a fresh Go process with the authorized Postgres fixture offline, record the original pod/container identities, run `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/readyz`, restore Postgres, and repeat until status switches from 503 to 200. Verify identity and restart count are unchanged. Observe the Go Service after readiness with `kubectl --context $cloudTestContext -n loomspan-management get endpointslice -l kubernetes.io/service-name=loomspan-cloud`. Check `curl -i "https://$cloudHostname/"` with normal certificate validation and confirm upstream routing to the Go Service from the fixture's Traefik access log. At this checkpoint the empty Cloud router returns 404. `/readyz` is observable through the port-forward and will never be routed through the public IngressRoute.
+Record `$goPod` from the listing. Exercise malformed YAML and invalid/HTTP issuer values while the process starts, then atomically replace the config with an offline but valid HTTPS issuer. Also start a fresh Go process with the authorized Postgres fixture offline, record the original pod/container identities, run `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/readyz`, restore Postgres, and repeat until status switches from 503 to 200. Verify identity and restart count are unchanged. Observe the Go Service after readiness with `kubectl --context $cloudTestContext -n loomspan-management get endpointslice -l kubernetes.io/service-name=loomspan-cloud`. Check `curl -i "https://$cloudHostname/"` with normal certificate validation and confirm upstream routing to the Go Service from the fixture's Traefik access log. Expect HTTP 200 and the Console sign-in page in a fresh browser session. `/readyz` is observable through the port-forward and will never be routed through the public IngressRoute.
 
 Write a unique pack marker through a scoped probe using `printf '%s'` to write a known value. Record the filename in `$packMarker` and the value in `$packMarkerValue`. Replace only `$goPod` in the designated test installation and wait for the new Go pod to become ready. Verify that the pod UID changed and the replacement pod reads the same bytes:
 
@@ -693,7 +682,7 @@ Write a unique pack marker through a scoped probe using `printf '%s'` to write a
 kubectl --context "$cloudTestContext" -n loomspan-management exec "$newGoPod" -- sh -ec 'printf "%s" "$2" | cmp -s - "$1"' sh "/var/lib/loomspan/packs/$packMarker" "$packMarkerValue"
 ```
 
-Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks Go startup, record the missing mount evidence with the affected check and rerun after PR 2.1.3 issues it.
+Repeat the HTTPS check and clean up the marker. If the engine TLS Secret blocks Go startup, record the missing mount evidence with the affected check and rerun after cert-manager issues it.
 
 ### Ingress response and body verification
 
@@ -792,7 +781,7 @@ kubectl --context "$cloudTestContext" -n loomspan-management wait --for=conditio
 
 - For POST on the exact Publish and Invoke paths, accept `delay` seconds in the query, hold the response and return status 200 with the number of received body bytes. Read both Content-Length and HTTP/1.1 chunked bodies fully. Run Publish with delays 95 and 215 seconds. For a 60s maximum, run Invoke with delays 85 and 95 seconds. For other maximums, test just below and above the configured maximum plus 30s. Use an outer client timeout above each test duration and record the elapsed time, response or disconnect, and transport mode.
 - For an ordinary stream, flush one chunk promptly and another after 215 seconds. Confirm separate received timestamps with `curl --no-buffer` and an outer timeout over 215s.
-- Create files of exactly 20,971,520 and 20,971,521 bytes. Send each to the Invoke fixture with `curl --http1.1 --data-binary "@$bodyPath" "https://$probeHostname/api/cloud/v1/applications/u42-probe/invoke"`. Repeat with `-H 'Transfer-Encoding: chunked'`. Verify that the responder reports the exact count in all four cases. For a 60s maximum, repeat one full-size upload with `--limit-rate 300K --max-time 100`. Expect the complete byte count after roughly 68 seconds, within the 90s Invoke budget. The route overrides Traefik's default 60s request read timeout. PR 2.1.7 owns the real Go Invoke rejection above 20 MiB. PR 2.1.5 owns the exact 1,000,000 original ZIP-byte Stage boundary. PR 2.1.6 owns a real Publish completed after 90 seconds.
+- Create files of exactly 20,971,520 and 20,971,521 bytes. Send each to the Invoke fixture with `curl --http1.1 --data-binary "@$bodyPath" "https://$probeHostname/api/cloud/v1/applications/u42-probe/invoke"`. Repeat with `-H 'Transfer-Encoding: chunked'`. Verify that the responder reports the exact count in all four cases. For a 60s maximum, repeat one full-size upload with `--limit-rate 300K --max-time 100`. Expect the complete byte count after roughly 68 seconds, within the 90s Invoke budget. The route overrides Traefik's default 60s request read timeout. Separately verify actual Go Invoke rejection above 20 MiB, the Stage limit of 1,000,000 original ZIP bytes and a real Publish completed after 90 seconds.
 
 Remove the temporary route, responder and generated bodies by their exact names when done. Keep the responder off the production hostname.
 

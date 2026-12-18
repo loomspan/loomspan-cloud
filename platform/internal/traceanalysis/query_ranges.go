@@ -304,8 +304,7 @@ func findRecordRowInIndex(lease *artifact.Lease, sequence int64) (recordIndexRow
 }
 
 // ReadRawArtifactRange reads a bounded byte range from the raw NDJSON artifact
-// starting at an absolute byte offset. This is the bounded raw-range primitive
-// retained for PR 18's raw-artifact MCP adapter.
+// starting at an absolute byte offset.
 func (service *Service) ReadRawArtifactRange(ctx context.Context, scopeID evidence.Reference, req RangeRequest) (ByteRangeResult, *consolecore.Error) {
 	if domain := validateRangeRequestShape(scopeID, req, RangeSourceRawArtifact); domain != nil {
 		return ByteRangeResult{}, domain

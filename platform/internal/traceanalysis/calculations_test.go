@@ -1032,8 +1032,7 @@ func TestUsageKeepsUnframedAttributedAndTerminalRemainderSeparate(t *testing.T) 
 }
 
 // TestUsageReconcilesPromptCompletionAndTotalIndependently proves prompt,
-// completion, and total units are summed and reconciled independently. The plan
-// does not require total = prompt + completion; each component is reconciled
+// completion, and total units are summed and reconciled independently. Each component is reconciled
 // separately against the terminal snapshot. A trace where total != prompt +
 // completion for individual responses but the per-component sums reconcile is
 // accepted.

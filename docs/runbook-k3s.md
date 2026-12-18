@@ -1,6 +1,6 @@
 # Run Loomspan Full Cloud on K3s
 
-The installer deploys the Go backend, Java execution engine, and scheduled trace retention into an existing K3s cluster. The browser, REST, and MCP interfaces share one public HTTPS hostname. The engine stays internal.
+The installer deploys the Go backend, Java execution engine, and scheduled trace retention into an existing K3s cluster. The browser, REST, and MCP interfaces share one client-facing HTTPS hostname. The engine stays internal.
 
 Before v1, use disposable test data. An upgrade between beta releases can require a fresh installation. For a compatible installation, follow Reconcile or Recover to preserve its data and credentials.
 
@@ -8,7 +8,7 @@ Before v1, use disposable test data. An upgrade between beta releases can requir
 
 Choose the Linux bundle matching the administration host. Use `linux-amd64` for x86-64 or `linux-arm64` for AArch64. On Windows, use the bundle matching your WSL2 distribution and run the installer and kubectl from that shell. The administration host and the K3s nodes can use different architectures.
 
-In a directory containing the archive and its checksum sidecar, substitute your release version and administration-host architecture:
+Authenticate the release checksum independently before unpacking or executing anything. In a directory containing the archive and its checksum sidecar, substitute your release version and administration-host architecture:
 
 ```sh
 archive=loomspan-installer-VERSION-linux-amd64.tar.gz
@@ -18,7 +18,7 @@ sha256sum -c "$archive.sha256" &&
   ./loomspan-installer --version
 ```
 
-The bundle root contains this executable and `workload-images.json`, which lists its two default multi-platform image references. Inspect the embedded YAML copies under `platform/deploy/k3s/manifests/`. Only Linux and access to the target cluster through kubectl are needed to run the installer.
+The bundle root contains this executable and `workload-images.json`, which lists its two default multi-platform image references. Inspect the embedded YAML copies under `platform/deploy/k3s/manifests/`. Select the intended kubectl context (`context=my-k3s-context`) before inventory.
 
 | You provide | What the installation needs |
 | --- | --- |
@@ -42,10 +42,10 @@ Copy [network.example.json](../platform/deploy/k3s/network.example.json) to a pr
 - Only for an otherwise excluded public address shared with ingress, set Ingress to that IPv4 address after proving TCP 443 exclusively reaches public Traefik. Never map an allowed address or DNS tuple to a private listener. Confirm Traefik targets 8443. Local client names such as cloud.loomspan.localhost cannot receive engine callbacks. Public HTTPS callbacks require ordinary authorization.
 - Map every candidate node name to its current UID in Nodes. Set Private and NFS to authorized, continuously reachable private TCP fixtures on a non-2049 port and on 2049 respectively. Use an independent public DNS hostname accepting HTTPS HEAD on port 443 for PublicHost. Its IPv4 answers must be outside the excluded ranges, including any shared ingress address. Set ProbeImage to the installer release's trusted backend image by digest. Use no credentials. Keep this file separate from the Cloud configuration.
 
-Verify the installer archive against an independently authenticated checksum. On each quarantined Linux amd64 or arm64 node, use the matching architecture bundle unpacked in a root-owned directory. Require real root-owned files at /usr/bin/ip, /usr/bin/nsenter and /usr/sbin/nft, standard /var/lib/rancher/k3s paths and a root-only profile. Use the following as administrator.
+On each quarantined Linux amd64 or arm64 node, use the matching architecture bundle unpacked in a root-owned directory. Require real root-owned files at /usr/bin/ip, /usr/bin/nsenter and /usr/sbin/nft, standard /var/lib/rancher/k3s paths and a root-only profile. Use the following as administrator.
 
 ```sh
-sha256sum -c loomspan-guard.sha256
+sha256sum -c loomspan-guard.sha256 &&
 ./loomspan-guard prepare /etc/loomspan/network.json "$(cut -d' ' -f1 loomspan-guard.sha256)"
 ```
 
@@ -53,10 +53,9 @@ Compare printed revisions across nodes. Resolve template conflicts manually and 
 
 ## 2. Prepare the namespaces and inputs
 
-Run the rest of the examples from the unpacked bundle root. The context must resolve in the same shell. For a first installation, choose a designated non-production context.
+Run the rest of the examples from the unpacked bundle root on the administration host. Stop on any failure. Set the absolute path to the reviewed profile in the actual installer environment for all cluster commands except `prepare`. Across sudo, pass `--network-profile /absolute/path/network.json` after each applicable subcommand instead of relying on inherited variables. The context must resolve in the same shell. For a first installation, choose a designated non-production context.
 
 ```sh
-context=my-k3s-context
 issuer=my-internal-issuer
 hostname=cloud.example.com
 ingress_secret=loomspan-ingress-tls
@@ -64,22 +63,26 @@ postgres_secret=loomspan-postgres
 config=/path/to/installation/cloud.yaml
 
 kubectl --context "$context" get nodes
-export LOOMSPAN_NETWORK_PROFILE=/path/to/installation/network.json
+export LOOMSPAN_NETWORK_PROFILE=/etc/loomspan/network.json
 ./loomspan-installer prepare --context "$context"
 ./loomspan-installer check --context "$context" --cluster-issuer "$issuer"
 ./loomspan-installer verify-nodes --context "$context"
 ```
 
-`check` is optional and read-only. Review missing prerequisites and the items it could not verify. `prepare` requires administrator authority and creates both namespaces and the cluster RuntimeClass. After verify-nodes succeeds, confirm the node UIDs have not changed and apply the exact printed label to each verified candidate using `kubectl --context "$context" label node NODE KEY=VALUE`. Never copy it to a replacement. Keep the profile exported for Initialize, Reconcile and Recover. Use your Secret provisioning process to create both inputs in `loomspan-management` after Prepare succeeds:
+Prepare applies both namespaces and the guarded RuntimeClass. The optional read-only check fails on missing prerequisites or failed inspections, including an absent RuntimeClass before Prepare. Its informational unverified lines identify separate live checks even on success.
+
+`verify-nodes` runs control and guarded pods on each candidate. On failure or inconclusive evidence leave candidates ineligible and investigate. After success, recheck each UID against the profile and apply only the printed eligibility label with `kubectl --context "$context" label node NODE KEY=VALUE`. Never copy it to a replacement. Keep the profile available through Initialize, Reconcile and Recover.
+
+After promotion, use your Secret provisioning process to create both inputs in `loomspan-management`:
 
 - A `kubernetes.io/tls` Secret named by `ingress_secret`, with the public hostname certificate and matching private key.
 - A Secret named by `postgres_secret`, with the exact password bytes under `password`. Use `--postgres-password-key` if you select another key. If a CA is needed, add its PEM to the Secret, select its key with `--postgres-ca-key`, and set the corresponding CA file path in the YAML.
 
-Copy [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml) to your installation YAML path and fill in the project and database settings from the [Supabase runbook](runbook-supabase.md#4-prepare-the-database-connection-for-k3s). Use the public hostname you configured in Supabase. Save a Longhorn volume passphrase securely outside the cluster for the installer's hidden prompt.
+Copy [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml) to your installation YAML path and fill in the project and database settings from the [Supabase runbook](runbook-supabase.md#4-prepare-the-database-connection-for-k3s). Use the client-facing hostname you configured in Supabase. Save a Longhorn volume passphrase securely outside the cluster for the installer's hidden prompt.
 
 ## Network maintenance
 
-Each operation repeats control and guarded probes before prompting or changing installation state. Check the identified node, sandbox events, fingerprint, DNS and fixture availability on failure. A failed control is inconclusive. Remove eligibility before altering a node. Stop affected workloads and prevent replacements during incompatible updates. Preserve direct NFS denial. For an intentional policy revision, inspect `./loomspan-installer render-egress --context "$context" > egress.json` and update the existing policy in place with `kubectl --context "$context" apply --server-side -f egress.json` under stopped service. Keep its UID. Resolve field ownership conflicts with the original administrator. Never delete the policy to clear drift.
+Initialize, Reconcile and Recover repeat control and guarded probes before prompting or changing installation state. Check the identified node, sandbox events, fingerprint, DNS and fixture availability on failure. A failed control is inconclusive. Remove eligibility before altering a node. Stop affected workloads and prevent replacements during incompatible updates. Preserve direct NFS denial. For an intentional policy revision, inspect `./loomspan-installer render-egress --context "$context" > egress.json` and update the existing policy in place with `kubectl --context "$context" apply --server-side -f egress.json` under stopped service. Keep its UID. Resolve field ownership conflicts with the original administrator. Never delete the policy to clear drift.
 
 Recheck routes, node identity, translations and DNS before making changes routable. Repeat preparation and verification before restoring eligibility, including after K3s upgrades. Reconcile and recreate the engine pod for new rules. Roll back using the matching previous files, policy, probe revision and engine image through the same procedure. Running pods keep their sandbox rules. The marker verifies startup only. V1 trusts host networking and administrators throughout operation. Rebuild replacement clusters with a fresh local inventory before recovery.
 
@@ -102,9 +105,9 @@ For a local image rehearsal, add the two flags below to the same command. Supply
   --backend-image "$backend_image" --engine-image "$engine_image"
 ```
 
-To update or finish a compatible installation, use `./loomspan-installer reconcile --context "$context"` with the same image overrides if needed. The initial YAML seeds storage once. Use the [mounted settings procedure](../platform/deploy/k3s/README.md#mounted-settings-and-engine-interface) to change it and retain the recorded volumes and credentials for retries.
+After interrupted bootstrap, [retry Initialize with identical inputs](../platform/deploy/k3s/README.md#initialize-from-a-cloud-checkout). For a compatible installation with completed bootstrap, use `./loomspan-installer reconcile --context "$context"` with the same image overrides if needed. The initial YAML seeds storage once. Use the [mounted settings procedure](../platform/deploy/k3s/README.md#mounted-settings-and-engine-interface) to change it and retain the recorded volumes and credentials for retries.
 
-For a replacement cluster, restore the matching PostgreSQL and encrypted Longhorn backups. Keep the original volume passphrase and the protected application-variable key in the restored shared filesystem. Complete Prepare and provision fresh operator Secrets. Recover requests fresh internal TLS certificates and a new Console key for the replacement cluster. Follow the [recovery procedure](../platform/deploy/k3s/README.md#failure-and-volume-recovery) before running the command below.
+For a replacement cluster, restore the matching PostgreSQL and encrypted Longhorn backups. Keep the original volume passphrase and the protected application-variable key in the restored shared filesystem. Repeat [node protection](#mandatory-engine-network-protection) and [verification and labeling](#2-prepare-the-namespaces-and-inputs) with fresh inventory and provision fresh operator Secrets. Recover requests fresh internal TLS certificates and a new Console key for the replacement cluster. Follow the [recovery procedure](../platform/deploy/k3s/README.md#failure-and-volume-recovery) before running the command below.
 
 ```sh
 ./loomspan-installer recover --context "$context" --cluster-issuer "$issuer" \

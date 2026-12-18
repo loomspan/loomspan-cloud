@@ -16,11 +16,9 @@ Use Linux as the primary environment for Full Cloud development, source builds, 
 
 Development, QA, and production use K3s. Full Cloud exposes one HTTPS hostname for browser, REST, and MCP; the Java engine stays internal. Internal engine transport and Console access are authenticated. A local deployment is not necessarily offline or entirely self-hosted.
 
-Only extensions that Loomspan vets and explicitly enables may run in Full Cloud. Customers can configure those extensions but cannot deploy their own extension code. Treat skills, configuration, variables, caller inputs and model-selected destinations as untrusted. Vetted extensions must keep platform credentials out of application-directed requests.
+Only extensions that Loomspan vets and explicitly enables may run in Full Cloud. Customers can configure those extensions but cannot deploy their own extension code. Follow the [trust model](../ai/security/trust-model.md) and [extension review requirements](../ai/security/extension-security.md) for customer-directed behavior.
 
-Restrict inbound access to the intended callers for each service. Give application-directed connections the same access to public Internet services as an external client, including public Loomspan and Supabase endpoints. Keep K3s policy independent of individual providers. Block access to private infrastructure, including direct NFS access from engine workloads.
-
-Preserve the engine's authenticated HTTPS readiness check over loopback, independent of the management backend. Extensions may reach that listener. Local origin grants no authority. Require the existing client identity and authorization checks, and limit the readiness identity to the local instance snapshot.
+Restrict inbound access to intended callers. Application-directed connections get ordinary public Internet access without provider-specific K3s policy. Apply [network isolation](../ai/security/network-isolation.md) to keep private infrastructure unreachable and preserve [independent authenticated readiness](../ai/security/credentials.md#listener-authority).
 
 The operator supplies a dedicated Supabase Auth issuer and PostgreSQL endpoint. Hosted and operator-managed services are valid arrangements; internally operated authentication includes email-code delivery. Keep the database's native connection separate from browser authentication.
 
@@ -38,7 +36,7 @@ Removing membership clears its skill-role grants; re-adding the member does not 
 
 Ordinary operations check access when admitted and may finish after access changes; subsequent requests check again. Live subscriptions periodically recheck permission and close if access cannot be verified. A namespace subscription may continue across deletion and recreation if those checks pass. Inaccessible and nonexistent applications are indistinguishable to an otherwise authenticated user.
 
-Integration keys authorize a calling backend to invoke one application's skills through REST and assert its end-user identity and skill roles. They do not authorize management, documentation, pack access, or MCP. This is an intentional credential boundary, not a general exception to interface parity. Tenant Vertex connections must supply their own effective service-account credentials rather than use the shared engine's Application Default Credentials.
+Integration keys authorize a calling backend to invoke one application's skills through REST and assert its end-user identity and skill roles. They do not authorize management, documentation, pack access, or MCP. This is an intentional credential boundary, not a general exception to interface parity. Applications supply their own [credentials for Vertex](../ai/security/credentials.md).
 
 ## Publication and execution
 
@@ -82,4 +80,4 @@ The following deliberately simple V1 tradeoffs remain intentional:
 
 ## Scope boundaries
 
-The old plans mentioned ownership transfer, a browser invocation playground, multi-runtime Console support, continuous engine availability, capacity controls, durable queues, automatic deletion repair, upgrade/rollback orchestration, client-only packs for invited users, visual authoring, billing, and richer dashboards. These are not commitments to implement them in this documentation cleanup. Establish a concrete requirement before opening a new workstream.
+Ownership transfer, multi-runtime Console support, capacity controls, upgrade/rollback orchestration, client-only packs for invited users, visual authoring, billing and richer dashboards require separate product decisions.

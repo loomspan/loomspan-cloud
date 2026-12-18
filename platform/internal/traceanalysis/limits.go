@@ -1,8 +1,7 @@
 package traceanalysis
 
 // Fixed operational bounds for the current-release trace parser. These are
-// internal correctness/response-framing constants, not configuration. See the
-// PR 13 plan's "Fixed Operational Bounds" section: requests outside an accepted
+// internal correctness/response-framing constants, not configuration. Requests outside an accepted
 // per-call range return LIMIT_EXCEEDED, and structural violations return
 // INVALID_ARTIFACT.
 const (

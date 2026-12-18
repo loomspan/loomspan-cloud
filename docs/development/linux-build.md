@@ -2,7 +2,7 @@
 
 Run these commands in Bash from the Cloud checkout on the Ubuntu K3s node. On WSL2, keep the checkout in the Linux filesystem, for example under `~/src`. Use the same working tree for editing, building and packaging. A separate Windows checkout will not pick up changes automatically.
 
-This workflow builds from source and imports images directly into one node. It needs network access for source dependencies and base images. It requires neither Docker Desktop nor a registry to publish the resulting images. The build and offline image checks passed on WSL2 amd64. Native Ubuntu and application startup still need verification.
+This workflow builds from source and imports images directly into one node. It needs network access for source dependencies and base images. It requires neither Docker Desktop nor a registry to publish the resulting images. The build and offline image checks passed on WSL2 amd64. Native Ubuntu and startup with mandatory network protection still need verification.
 
 ## Check the tools
 
@@ -50,15 +50,4 @@ cat "$HOME/.config/loomspan/linux-images.env"
 
 Expect `backend_image` and `engine_image` values containing `@sha256:`. If packaging fails, stop before using any previously saved file. These images exist only in this node's cache. Repeat the import if K3s removes them.
 
-## Run preflight
-
-The [installer wrapper](../../platform/scripts/local-installer.sh) selects the local K3s kubeconfig and bundled kubectl even if Docker Desktop supplies another kubectl on PATH. Confirm the context before running the read-only check.
-
-```bash
-sudo k3s kubectl config current-context
-sudo bash platform/scripts/local-installer.sh check --context default --cluster-issuer loomspan-local
-```
-
-Continue with [local installation](../deployment/local.md#3-install-and-verify-full-cloud). Stay at the checkout root for the [K3s runbook](../runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Use `sudo k3s kubectl` for standalone `kubectl` commands and `sudo bash platform/scripts/local-installer.sh` in place of `./loomspan-installer`. This keeps both commands on the local cluster even if Docker Desktop manages the default context.
-
-Load the two references with `source "$HOME/.config/loomspan/linux-images.env"` and pass `--backend-image "$backend_image" --engine-image "$engine_image"` when initializing or reconciling. The source-built installer has no bundled image defaults. Include `--postgres-ca-key ca.crt` when the database Secret provides that CA.
+Return to [local installation](../deployment/local.md#3-install-and-verify-full-cloud) before preflight. The build supplies the installer and workload images. Node protection also requires a trusted matching guard bundle.

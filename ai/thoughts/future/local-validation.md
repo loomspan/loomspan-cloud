@@ -1,0 +1,6 @@
+# Local validation still pending
+
+- On the December WSL2 host renew the local HTTPS leaf and replace Secret and trust entries before 2027-06-10 04:33 UTC. Check the forwarding socket destination and default client trust. Rotate the temporary SMTP key and retest delivery. Project-scoped Supabase database tools were unverified.
+- Repeat [local setup](../../../docs/deployment/local.md) from a fresh disposable machine under mandatory protection, independently on WSL2 and native Ubuntu. Record OS, kernel, tool and cluster versions, topology, source and digests, dependencies, resource use including backing disk, commands, expected and observed outcomes and gaps without secrets.
+- Verify new and returning sign-in, consent, callback, refresh, REST/MCP token separation and live Data API denial under [suite ownership](../../../docs/development/verification-follow-up.md). Create, stage, validate, publish, invoke and inspect diagnostics before application Restart.
+- Measure edit/build/redeploy and check debugging access, workload replacement and host reboot with durable settings, publications, traces and histories. Define retained and deleted data before an authorized disposable reset and clean reinstall. Track cross-node evidence separately.

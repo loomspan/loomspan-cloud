@@ -225,7 +225,7 @@ func Run(parent context.Context, options Options, dependencies Dependencies) (re
 		return err
 	}
 	// Wire the artifact service back into the trace-analysis service so
-	// adapter-facing query methods (PR 14 browser, PR 18 MCP) can acquire
+	// browser and MCP query methods can acquire
 	// leases by handle.
 	traceAnalysisService.SetArtifactService(artifactService)
 	savedUploads := localSavedUploads{

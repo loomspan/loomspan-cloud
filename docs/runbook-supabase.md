@@ -8,7 +8,7 @@ End users sign in to Loomspan through Supabase Auth. They need no Supabase dashb
 
 ## 1. Choose the installation hostname and create the project
 
-Choose the public HTTPS hostname you will pass to the K3s installer. The examples below use `cloud.example.com`. Substitute your actual hostname in all three places.
+Choose the client-facing HTTPS hostname you will pass to the K3s installer. The examples below use `cloud.example.com`. Substitute your actual hostname in all three places.
 
 | Setting | Example value |
 | --- | --- |
@@ -45,22 +45,14 @@ Supabase Auth generates and verifies the codes. Brevo delivers the messages. Onl
 
 If delivery fails, compare **Supabase → Logs → Auth** with Brevo's transactional logs at the request time. For `525 5.7.1 Unauthorized IP address`, match Brevo's blocked SMTP event to the project key and test time. Follow [Brevo's IP authorization guide](https://help.brevo.com/hc/en-us/articles/5740111683858-Authorize-and-block-IP-addresses-for-API-and-SMTP-security) to authorize only the verified Supabase sending IP, then retry. The SMTP connection originates from hosted Supabase, so adding your development machine's IP won't help.
 
-#### Ask your companion to walk you through Brevo
-
-```text
-Help me set up sign-in email for my Loomspan development project using the optional Brevo section of the Supabase runbook. First check whether I already have an SMTP provider and confirm the target Supabase project. If I need a provider, offer Brevo and wait for my choice.
-
-Walk me through one step at a time. Use Supabase MCP where supported and the dashboard for the remaining settings. Guide me through Brevo signup, account activation, sender verification and any required DNS records. Let me complete verification and enter the dedicated SMTP key directly in Supabase. Never ask me to paste credentials or verification codes into chat.
-
-Configure and recheck the six-digit OTP setting and both email templates. Confirm the test address with me before sending. Explain that a first request may create an Auth user. Check delivery without revealing the code. If Brevo blocks an IP, help me identify the matching event before I authorize it. Keep IP restrictions enabled. Report which signup and returning-user checks passed and which still need the running Console.
-```
+Keep IP restrictions enabled. The operator should complete account and sender verification, enter the key privately and approve any IP authorization. Confirm the project, provider choice and test mailbox with the operator before setup or sending. Keep codes out of chat and report signup and returning-user results separately.
 
 ## 3. Configure companion OAuth and consent
 
 Dynamic registration lets a companion obtain its own OAuth client ID and register a callback without an operator provisioning each client. Registration alone grants no application access. Anyone can register a convincing client name, so approve only connections you initiated and recognize. [Supabase OAuth token security](https://supabase.com/docs/guides/auth/oauth-server/token-security)
 
 1. Enable **OAuth Server** and **dynamic client registration**. Set the authorization path to `/oauth/consent`. The Cloud UI serves that page. Dedicate this project's OAuth server to this installation's MCP endpoint. [Supabase OAuth setup](https://supabase.com/docs/guides/auth/oauth-server/getting-started)
-2. In the [Loomspan auth SQL](../platform/deploy/k3s/supabase-cloud-auth.sql), replace the example audience literal with the exact public MCP URL from step 1 for this execution. Run the complete script as the project operator through Supabase MCP or the project's SQL Editor. It creates the access-token hook and the function that looks up the companion name for a pending consent request.
+2. In the [Loomspan auth SQL](../platform/deploy/k3s/supabase-cloud-auth.sql), replace the example audience literal with the exact client-facing MCP URL from step 1 for this execution. Run the complete script as the project operator through Supabase MCP or the project's SQL Editor. It creates the access-token hook and the function that looks up the companion name for a pending consent request.
 3. In **Authentication → Auth Hooks**, add the **Customize Access Token (JWT) Claims** hook (also called **Custom Access Token**). Choose **Postgres**, schema `loomspan_auth`, function `custom_access_token_hook`. Save and reopen the hook to confirm it is enabled. This assigns the MCP audience to companion tokens on issue and refresh, while preserving ordinary browser sessions.
 4. Enable the Data API. Keep the consent function in the exposed `public` schema, reachable with the publishable key at `/rest/v1/rpc/loomspan_pending_companion_name`. Keep `auth` and `loomspan_auth` outside the exposed schemas. Before Cloud first starts, turn off **Automatically expose new tables** if enabled and check the migration user's default grants so browser roles cannot read or write Loomspan's application tables directly. [Loomspan auth contract and test](../platform/deploy/k3s/README.md#cloud-sign-in-and-companion-oauth) · [Supabase Data API permissions](https://supabase.com/docs/guides/api/securing-your-api)
 
@@ -70,7 +62,7 @@ Check each new project once and repeat affected checks when its settings, creden
 
 ### Verify default privileges before migration
 
-Turning off automatic table exposure can leave sequence privileges in place. Defaults depend on the role creating each object. If the check below finds unwanted grants, run these statements as the backend migration role in the dedicated project and repeat the check. Omitting `FOR ROLE` targets the current role.
+Turning off automatic table exposure can leave table and sequence grants, including sequence UPDATE after table grants are revoked. Defaults depend on the role creating each object. If the check below finds unwanted grants, run these statements as the backend migration role in the dedicated project and repeat the check. Omitting `FOR ROLE` targets the current role.
 
 ```sql
 alter default privileges in schema public
@@ -141,6 +133,8 @@ grant usage, create on schema public to loomspan_backend;
 
 Use this same role for the first migration and subsequent backend access. On an existing installation, check object ownership before changing logins.
 
+A direct host can resolve from a pod without a usable IPv6 route. In one installation the IPv4 session pooler required the project CA even with system roots installed. Test from K3s.
+
 In **Connect**, choose the direct PostgreSQL endpoint if reachable from the cluster, or the **session pooler** for IPv4 connectivity. Use the listed host, database and port. For a direct connection use `loomspan_backend`. For the hosted session pooler use `loomspan_backend.<project-ref>` on port 5432, preserving the project suffix shown in **Connect**. PostgreSQL reports the unqualified role as `current_user`. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
 Make an installation-specific copy of [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml). Fill in `startup.issuer`, `startup.supabase-publishable-key`, and the `startup.postgres` connection fields. Keep TLS mode `verify-full` and use the endpoint hostname from **Connect**. When a CA file is needed, obtain the database CA, set `root-ca-file` to `/etc/loomspan/postgres/ca.crt`, and pass its Secret key name with `--postgres-ca-key`. Keep `password-file` pointing to `/etc/loomspan/postgres/password` and supply the password through the Secret selected by `--postgres-secret`.
@@ -150,7 +144,7 @@ After the [K3s namespace and Secret setup](runbook-k3s.md#2-prepare-the-namespac
 ## Verify after Cloud starts
 
 - Open the Cloud Site URL, request an email code, enter it and confirm that the signed-in application picker appears. An empty list is expected for a new user without applications.
-- Connect an MCP companion to the public `/mcp` URL. Check the companion name on the consent screen, approve, and call `list_applications`. A successful call exercises the OAuth settings and the hook as well as Cloud authentication.
+- Connect an MCP companion to the installed `/mcp` URL. Check the companion name on the consent screen, approve, and call `list_applications`. A successful call exercises the OAuth settings and the hook as well as Cloud authentication.
 - On first migration or after permission changes, check the migrated tables for RLS and review table and sequence grants.
 - For release or authorization testing, repeat the call after token refresh. With a disposable application visible through Loomspan, verify that neither the signed-in user nor the companion can read or change its records directly through the Supabase Data API. Keep tokens out of reports.
 - If browser sign-in works but the companion receives 401, compare the SQL audience with the installed MCP URL and check that the hook is active. The [issuer verification procedure](../platform/deploy/k3s/README.md#cloud-sign-in-and-companion-oauth) also exercises token refresh.

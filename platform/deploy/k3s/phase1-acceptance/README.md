@@ -70,8 +70,7 @@ Java. It records the saved and active timeouts around Restart, shows how the
 old generation finishes an admitted request, and checks both namespaces
 after an installation restart under a lower maximum. It also verifies
 reviewed selection, lost caller and Java replies, disabled admission,
-operations history, and exact offline downloads. See the
-[Phase 2 evidence](../../../../ai/thoughts/implementation/PR-2.2.12-verify-phase-two-lifecycle.md).
+operations history, and exact offline downloads.
 
 For the worked variable pack, this mode imports a test executor and inspects
 the real OpenAI connection prepared in each Java generation. It binds the
@@ -132,8 +131,7 @@ trace observation records the digest from both mounts and again after
 replacement. The runner verifies all assertions and removes its node,
 storage, network, generated credentials and fixture image tags on exit.
 
-The operator-designated Phase 1 checks are recorded in the
-[readiness](../../../../ai/thoughts/implementation/PR-2.1.2-backend-readiness.md#pending-authorized-environment-verification)
-and [engine observation](../../../../ai/thoughts/implementation/PR-2.1.3-engine-observation.md#pending-designated-environment-verification)
-handoffs. They cover the installed Longhorn, cert-manager, topology, recovery
-and ingress obligations.
+Local PVs and a disposable node cannot establish installed Longhorn, cert-manager,
+topology, recovery or ingress behavior. Use the
+[designated installation checks](../README.md#verification-on-the-designated-fixture)
+and [release obligations](../../../../docs/development/verification-follow-up.md).

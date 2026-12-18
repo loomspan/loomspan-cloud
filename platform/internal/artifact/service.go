@@ -44,8 +44,7 @@ type Dependencies struct {
 // workspace, and owns its opaque handle, aggregate capacity charge, idle
 // lifetime, active-use pinning, and removal.
 //
-// Browser calls and future MCP calls use the same service. The service is
-// transport-neutral; PR 12 exposes browser adapters in Phase 3.
+// Browser and MCP calls share this service.
 type Service struct {
 	mu             sync.Mutex
 	lifetime       context.Context
@@ -275,7 +274,7 @@ func (service *Service) Acquire(ctx context.Context, scope target.Scope, traceID
 
 // Use issues a lease for an installed artifact, incrementing its pin count.
 // The lease provides read access to the installed file without exposing the
-// path. This seam is ready for PR 13's streaming/parser work.
+// path.
 func (service *Service) Use(ref evidence.Reference, handle Handle) (*Lease, *consolecore.Error) {
 	service.mu.Lock()
 	defer service.mu.Unlock()

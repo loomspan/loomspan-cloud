@@ -16,7 +16,7 @@ import (
 
 // Service is the transport-neutral trace-analysis query service. It is both
 // the artifact.Processor (injected into artifact.Service) and the adapter-
-// facing query service consumed by PR 14 (browser) and PR 18 (MCP). One
+// facing query service used by browser and MCP adapters. One
 // instance is constructed by the console composition root and retained for
 // the process lifetime.
 //

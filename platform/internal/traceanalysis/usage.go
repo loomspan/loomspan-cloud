@@ -33,8 +33,7 @@ func isNullRaw(raw json.RawMessage) bool {
 
 // validateUsageComponents validates one response usage value. When complete, each
 // normalized total must be nonnegative and at least each provided component.
-// Negative components are always invalid. The plan does not require
-// total = prompt + completion.
+// Negative components are always invalid. Total need not equal prompt plus completion.
 func validateUsageComponents(u Usage, complete bool) bool {
 	if u.PromptUnits < 0 || u.CompletionUnits < 0 || u.TotalUnits < 0 {
 		return false
