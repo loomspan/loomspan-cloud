@@ -8,4 +8,6 @@ Full Cloud application capabilities belong across REST, MCP, and the browser thr
 
 Resolve routine implementation details using existing code conventions. Ask for a product decision when a requirement conflicts with preserved intent or when plausible interpretations would produce materially different user outcomes. Do not reopen settled decisions without a concrete reason.
 
-Keep documentation focused on tasks and lasting intent. Do not recreate route, DTO, or internal-call specifications that duplicate code and tests. Update relevant task guidance when behavior changes.
+Keep only concise, high-value engineering guidance. Exclude progress history, speculative plans, generic explanations and information readily recoverable from code, tests or authoritative guidance. Update affected guidance when behavior changes.
+
+Everything under `ai/thoughts/` is transient. Permanent files must never cite or depend on its contents. Extract lasting knowledge before cleanup. Workflow instructions may reference the directory structure.

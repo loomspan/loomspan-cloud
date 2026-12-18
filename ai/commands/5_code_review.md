@@ -88,6 +88,7 @@ For affected external or environment-dependent boundaries:
 - Look for concrete unbounded work, resource growth, repeated expensive operations, or amplification on a realistic path.
 - Verify failures are diagnosable without leaking sensitive data and that operational behavior remains understandable.
 - Check user-facing documentation, examples, configuration guidance, and migration notes when the change requires users or operators to act differently.
+- Check changed permanent documentation for unnecessary content, duplicated authority, dependencies on transient artifacts and loss of consequential knowledge.
 
 ### 8. Evaluate tests and verification
 
