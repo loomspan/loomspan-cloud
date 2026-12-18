@@ -2,9 +2,11 @@ package k3s
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/loomspan/loomspan-cloud/platform/internal/engineguard"
 	"io"
 	"os"
 	"regexp"
@@ -23,7 +25,9 @@ const usage = `Usage:
   loomspan-installer recover --context CONTEXT --help
 
 check inspects cluster prerequisites.
-prepare applies the Loomspan namespaces.
+prepare applies namespaces and the guarded RuntimeClass.
+render-egress prints the desired engine policy for planned maintenance.
+verify-nodes probes the candidates in --network-profile before administrator labeling.
 initialize bootstraps and deploys Full Cloud, then waits for both workloads.
 reconcile updates an existing Full Cloud installation and waits for both workloads.
 recover attaches restored Full Cloud storage and waits for both workloads.
@@ -60,7 +64,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 		}
 		fmt.Fprintln(stdout, release.ProductVersion())
 		return 0
-	case "check", "prepare", "initialize", "reconcile", "recover":
+	case "render-egress", "verify-nodes", "check", "prepare", "initialize", "reconcile", "recover":
 	default:
 		fmt.Fprintf(stderr, "Unknown command %q.\n%s", name, usage)
 		return 2
@@ -72,6 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 		fmt.Fprintf(flags.Output(), "Usage of loomspan-installer %s:\n", name)
 		flags.PrintDefaults()
 	}
+	network := flags.String("network-profile", os.Getenv("LOOMSPAN_NETWORK_PROFILE"), "administrator network profile JSON")
 	clusterContext := flags.String("context", "", "kubectl context (required)")
 	var issuer string
 	requiresIssuer := name == "check" || name == "initialize" || name == "recover"
@@ -135,8 +140,37 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, defaults 
 		}
 	}
 
-	fmt.Fprintf(stdout, "Context: %s\n", *clusterContext)
+	if name != "render-egress" {
+		fmt.Fprintf(stdout, "Context: %s\n", *clusterContext)
+	}
 	kube := kubectl{contextName: *clusterContext}
+	if name != "prepare" {
+		profile, e := engineguard.Read(*network)
+		if e != nil {
+			fmt.Fprintln(stderr, "--network-profile:", e)
+			return 1
+		}
+		kube.profile = profile
+	}
+	if name == "render-egress" {
+		policy, err := engineEgressManifest(kube.profile)
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(policy)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if name == "verify-nodes" {
+		if e := networkPreflight(ctx, kube, true); e != nil {
+			fmt.Fprintln(stderr, e)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Verified candidates. Administrator eligibility label %s=%s\n", engineguard.Label, kube.profile.Selector())
+		return 0
+	}
 	if name == "check" {
 		return check(ctx, kube, issuer, stdout)
 	}

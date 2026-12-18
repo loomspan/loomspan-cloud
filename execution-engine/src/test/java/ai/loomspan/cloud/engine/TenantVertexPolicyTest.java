@@ -143,6 +143,16 @@ class TenantVertexPolicyTest {
     }
 
     @Test
+    void mountedCredentialPathsAreNotServiceAccountJson() {
+        for (String value : List.of("file:///var/run/loomspan/engine-readiness/tls.key",
+                "/var/run/loomspan/engine-transport/tls.key", "${LOOMSPAN_CONSOLE_API_KEY}")) {
+            var selected = vertex("        credentials-json: { $var: credential }\n");
+            assertThatThrownBy(() -> POLICY.requireEffective("milestone", selected, Map.of("credential", value)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining(value);
+        }
+    }
+
+    @Test
     void rejectsFileAndUriCredentialsIncludingSubstitutedFieldNames() {
         for (String option : List.of("credentials-file", "credentials-uri")) {
             var authored = vertex("        " + option + ": not-consulted\n");

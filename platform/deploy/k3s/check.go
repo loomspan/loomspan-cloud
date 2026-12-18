@@ -29,6 +29,23 @@ func check(ctx context.Context, kube kubectl, issuer string, out io.Writer) int 
 		fmt.Fprintf(out, "%s  %s (%s) — %s\n", item.status, item.name, item.resource, item.detail)
 		blocked = blocked || item.status != verified
 	}
+	if err := guardRuntime(ctx, kube); err != nil {
+		status := unverified
+		if strings.HasSuffix(err.Error(), " is missing") {
+			status = missing
+		}
+		fmt.Fprintln(out, string(status)+"  Guard RuntimeClass", err)
+		blocked = true
+	} else {
+		fmt.Fprintln(out, "verified  Guard RuntimeClass")
+	}
+	if err := guardInventory(ctx, kube, true); err != nil {
+		fmt.Fprintln(out, "unverified  IPv4 inventory", err)
+		blocked = true
+	} else {
+		fmt.Fprintln(out, "verified  IPv4 inventory")
+	}
+	fmt.Fprintln(out, "unverified  Live firewall and public connectivity require verify-nodes.")
 	fmt.Fprintln(out, "unverified  Cross-node RWX locking and atomic rename — requires a live two-node probe.")
 	fmt.Fprintln(out, "unverified  End-to-end ingress — validate DNS, routing, body limits, timeouts and streaming across all hops.")
 	fmt.Fprintln(out, "unverified  Node and storage behavior — validate NFSv4.1, encryption, CSI mounts, IPv4 share access and NetworkPolicy enforcement.")

@@ -4,6 +4,7 @@
 !src/main/
 !src/main/docker/
 !src/main/docker/snapshot-readiness.sh
+!src/main/docker/guard-launch.sh
 !target/
 target/*
 !target/loomspan-cloud-execution-engine-0.1.0-SNAPSHOT.jar

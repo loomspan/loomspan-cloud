@@ -97,16 +97,20 @@ rm -- "$config"
 
 ### Check and Prepare from a Cloud checkout
 
+Complete [mandatory engine network protection](../../../docs/runbook-k3s.md#mandatory-engine-network-protection) first, including on single-node development clusters. Export LOOMSPAN_NETWORK_PROFILE to the reviewed JSON path in the installer shell for every operation. Use the matching node bundle and compiler target. Keep probe and workload images in a trusted registry with immutable references. Check before Prepare reports a missing RuntimeClass on fresh clusters.
+
 From `platform` on a Linux administration host or inside WSL2, use the existing kubeconfig and kubectl. Replace `CONTEXT` and `ISSUER` with the target context and designated cert-manager ClusterIssuer.
 
 ```sh
 go run ./cmd/loomspan-installer check --context CONTEXT --cluster-issuer ISSUER
 go run ./cmd/loomspan-installer prepare --context CONTEXT
+go run ./cmd/loomspan-installer verify-nodes --context CONTEXT
+# Apply the printed eligibility label to each verified node after checking its UID.
 ```
 
 `check` is optional and can run before either namespace exists. It reads named Kubernetes resources and reports `verified` for observed API evidence, `missing` for absent prerequisites or capabilities, and `unverified` for failed inspections or prerequisites that need a live observation. Missing prerequisites and failed API inspections produce a nonzero exit. Verify cross-node locking and atomic rename using the [live storage probe](#shared-trace-visibility-rename-and-locking).
 
-`prepare` applies the two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
+`prepare` applies the guarded RuntimeClass and two Loomspan namespaces and verifies the returned engine namespace has restricted Pod Security enforcement. If a namespace is terminating, wait for deletion to finish and rerun Prepare. If namespace admission changes the engine's enforce label, correct the admission policy and rerun Prepare. Create the ingress TLS and database Secrets in `loomspan-management` after Prepare succeeds using the [operator input procedure](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs). Repeat Prepare as needed to reconcile the namespace declarations. Storage, credentials and workloads follow in the [installation procedure](#first-installation-and-ordinary-updates).
 
 ### Initialize from a Cloud checkout
 
@@ -355,7 +359,7 @@ Use Longhorn's recovery procedure to reattach the surviving encrypted volumes or
 
 ### Recover from a Cloud checkout
 
-Run from `platform` on Linux or inside WSL2 after Prepare. Use the matching Postgres backup with its original variable-key check value, the restored Longhorn handles, the original volume passphrase, and fresh operator Secrets for the replacement cluster.
+Repeat [network qualification and promotion](../../../docs/runbook-k3s.md#2-prepare-the-namespaces-and-inputs) against replacement node UIDs and routes before restoring workload service. Run from `platform` on Linux or inside WSL2 after Prepare. Use the matching Postgres backup with its original variable-key check value, the restored Longhorn handles, the original volume passphrase, and fresh operator Secrets for the replacement cluster.
 
 ```sh
 go run ./cmd/loomspan-installer recover --context CONTEXT --cluster-issuer ISSUER \

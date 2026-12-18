@@ -8,11 +8,40 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/loomspan/loomspan-cloud/platform/internal/cloudconfig"
 )
+
+type retentionRequestContext struct{}
+
+type retentionDial func(context.Context, string, string) (net.Conn, error)
+
+func retryRetentionDial(dial retentionDial) retentionDial {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		// net/http detaches the dial context from request cancellation. A
+		// connection here belongs to one exchange, so retain its deadline.
+		if request, ok := ctx.Value(retentionRequestContext{}).(context.Context); ok {
+			ctx = request
+		}
+		for attempt := 0; ; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			conn, err := dial(ctx, network, address)
+			if err == nil || attempt == 2 {
+				return conn, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(250 * time.Millisecond << attempt):
+			}
+		}
+	}
+}
 
 type retentionPeer interface {
 	snapshot(context.Context) (retentionSnapshot, error)
@@ -36,6 +65,7 @@ func newRetentionClient(base, tlsDirectory string) (retentionClient, error) {
 		// A fresh connection prevents Transport from retrying a failed exchange.
 		// No proxy is selected from the worker's environment.
 		DisableKeepAlives: true,
+		DialContext:       retryRetentionDial((&net.Dialer{Timeout: 2 * time.Second}).DialContext),
 		TLSClientConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{cert},
@@ -60,6 +90,7 @@ func (client retentionClient) call(ctx context.Context, method, step string, inp
 		}
 		body = bytes.NewReader(encoded)
 	}
+	ctx = context.WithValue(ctx, retentionRequestContext{}, ctx)
 	request, err := http.NewRequestWithContext(ctx, method, client.base+retentionPrefix+"/"+step, body)
 	if err != nil {
 		return err

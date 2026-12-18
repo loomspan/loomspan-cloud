@@ -275,7 +275,12 @@ ENTRYPOINT ["/bin/sleep", "infinity"]
         self.stage = "fixture TLS, ingress and workloads"
         self.make_certs()
         for manifest in (MANIFESTS / "namespaces.yaml", MANIFESTS / "identity.yaml", self.args.crds, self.args.rbac):
-            self.apply(manifest.read_text(encoding="utf-8"))
+            contents = manifest.read_text(encoding="utf-8")
+            if manifest.name == "identity.yaml":
+                # Keep direct NFS denial in this isolated, synthetic provider fixture.
+                contents = (contents.replace("__EXCLUSIONS__", '["192.0.2.0/24"]')
+                            .replace("__DNS__", "10.43.0.10").replace("__INGRESS_RULE__", ""))
+            self.apply(contents)
         self.kube("wait", "--for=condition=Established", "crd/ingressroutes.traefik.io", "--timeout=90s")
         self.deploy_traefik()
         self.cert_secret(MANAGEMENT, "phase1-ingress", "ingress", "kubernetes.io/tls")
@@ -463,7 +468,13 @@ reloadable: {{}}
         c_spec["containers"][0]["env"].append({"name": "SSL_CERT_FILE", "value": "/etc/loomspan/issuer/ca.pem"})
         c_spec["containers"][0]["volumeMounts"].append({"name": "issuer", "mountPath": "/etc/loomspan/issuer", "readOnly": True})
         c_spec["volumes"].append({"name": "issuer", "configMap": {"name": "phase1-issuer-ca"}})
-        java = engine_deploy["spec"]["template"]["spec"]["containers"][0]
+        # Disposable lifecycle fixture with its own Java entrypoint, no network qualification.
+        spec = engine_deploy["spec"]["template"]["spec"]
+        for key in ("runtimeClassName", "nodeSelector", "dnsPolicy", "dnsConfig"):
+            spec.pop(key)
+        java = spec["containers"][0]
+        java.pop("command")
+        java["env"] = [entry for entry in java["env"] if entry["name"] != "LOOMSPAN_GUARD"]
         java["imagePullPolicy"] = "Never"
         java["env"][0]["value"] = "k3s,milestone-fixture"
         java["env"].append({"name": "SPRING_MAIN_SOURCES",

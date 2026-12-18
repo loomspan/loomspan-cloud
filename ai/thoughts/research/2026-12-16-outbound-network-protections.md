@@ -1,5 +1,6 @@
 ---
 date: 2026-12-16
+updated: 2026-12-18
 repository: loomspan-cloud
 branch: main
 commit: 5450c18297ac831560aa1ec1872a605b6ff61947
@@ -8,6 +9,10 @@ tags: [k3s, egress, execution-engine, readiness, wireguard, cilium]
 ---
 
 # Outbound network protections research
+
+For the current ticket scope and source verification, see the
+[pipeline follow-up](#pipeline-follow-up-2026-12-18). Earlier comparisons
+and migration discussion are historical.
 
 ## Research question
 
@@ -1218,4 +1223,39 @@ writes disposable node files directly and must not be used on an operator
 cluster. The [reproduction wrapper](2026-12-16-outbound-network-protections/k3s/installer_trial.sh)
 collects the individually exercised phases with the guard prerequisites.
 The full packaged installer was not run against a production-style cluster.
+
+## Pipeline follow-up 2026-12-18
+
+### Repository state and scope
+
+At 2026-12-18T02:07:14-08:00, loomspan-cloud main was at
+`c1d699d10116cad54038df1d393cf3ae838bfa40`, one commit ahead of origin/main.
+The ticket and unrelated `ai/thoughts/future/data-extension.md` had pre-existing
+unstaged edits. Both were left intact. Relative to the original research
+commit, only `docs/product-intent.md` and
+`docs/development/verification-follow-up.md` changed outside `ai/`.
+The current ticket governs the six gates. It adopts the guarded runtime,
+retains authenticated loopback for all processes, and excludes legacy
+migration, live drift repair and per-provider release qualification.
+`docs/product-intent.md:19-25` records the extension and credential boundary.
+
+### Current behavior and gaps by gate
+
+Paths below use K3s and engine directories identified above. Source checks
+and prior experiments are distinct. No live trial was repeated in this step.
+All six release gates remain open.
+
+| Gate | Evidence at this checkout |
+| --- | --- |
+| 1. Private isolation | `manifests/identity.yaml:32-53` still has no destination constraint. The experiment's `k3s/guard.nft:4-10` filters pod OUTPUT, permits reply direction and selected DNS and loopback, and embeds lab addresses. Its destination check precedes any subsequent node translation. The matrix does not establish the final destination of an allowed public address forwarded by a host, nor exercise IPv6-enabled hosts. |
+| 2. Public access | The guard experiment allowed a documentation subnet and a DNS-port echo fixture. Neither establishes real name resolution or public IPv4 TCP and UDP exchange. The current Deployment in `manifests/engine.yaml:17-78` uses inherited pod DNS settings. |
+| 3. Platform | `platform/internal/cloudbackend/retention_client.go:30-70` disables connection reuse, pins the TLS peer, refuses redirects and performs one HTTP exchange under a timeout. There is no bounded startup dial retry. The worker race above involved synthetic clients. Actual CronJob mTLS, Longhorn remounts and public callback authorization from both caller locations remain unverified together with protection. |
+| 4. Inputs and credentials | `execution-engine/pom.xml:17-26` pins the beta.10 starter. In the engine tests, `TenantVertexPolicyTest.java:90-193` exercises effective credentials, variable resolution, file/URI alternatives and ambient credentials. `InvocationCutoverTest.java:74-83` publishes and invokes against a fixture. These tests do not demonstrate credential isolation for every loaded client, changing DNS answers, redirection or post-translation routing. The Console key and TLS mounts remain available to the engine process (`manifests/engine.yaml:40-57`). |
+| 5. Startup | `execution-engine/Dockerfile:7-9` starts Java directly as UID 10001. `manifests/engine.yaml:17-35` has no runtime selection or verified-node constraint. The experiment's `k3s/guard.go.txt:34-74` matches a namespace substring delimited by semicolons, opens a supplied namespace path, compares it to the current network namespace, and on CHECK only lists the chain. Its alias hashes input bytes. It does not establish artifact ownership or prove that the namespace belongs to the intended sandbox. The lab executor deliberately performed initialization I/O, so its blocked connections cannot establish network-free initialization in enabled extensions. |
+| 6. Operations | `initialize.go:34`, `reconcile.go:81` and `recover.go:82` enter `initializePreflight` (`initialize.go:365-406`). Policy validation at lines 407-439 iterates existing engine policies only. It checks neither management policies nor actual connections. `check.go:34` explicitly reports enforcement unverified. `platform/internal/buildtool/installer_bundles.go:225-249` enumerates packaged manifests. The simulated installer results leave packaged node preparation, both architectures, supported topology checks, real upgrade/rollback and replacement-cluster recovery unverified. |
+
+The previous migration mismatch is immaterial for disposable pre-v1 state.
+The live tests above used disposable Docker nodes, not designated release
+installations. No release evidence for a production public endpoint or
+independent public preflight target was supplied with the ticket.
 The three nodes, networks and generated image were removed after testing.

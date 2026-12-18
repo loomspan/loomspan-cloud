@@ -25,6 +25,24 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		r := object.resource()
 		switch args[2] {
 		case "create":
+			if r.kind == "pod" && strings.HasPrefix(r.name, "loomspan-probe-") {
+				if slices.Contains(args, "--dry-run=server") {
+					return true, json.NewEncoder(os.Stdout).Encode(object)
+				}
+				object.object("metadata")["uid"] = r.name + "-uid"
+				message := r.name
+				phase := "Succeeded"
+				if path, ok := strings.CutPrefix(f.Fail, "probe:"); ok {
+					message = path
+					phase = "Failed"
+				}
+				object["status"] = document{"phase": phase, "containerStatuses": []document{{"name": "probe", "state": document{"terminated": document{"message": message}}}}}
+				f.Objects[fixtureResourceKey(r)] = object
+				if err := writeFixture(dir, *f); err != nil {
+					return true, err
+				}
+				return true, json.NewEncoder(os.Stdout).Encode(object)
+			}
 			if r.kind != "pod" || !strings.HasPrefix(r.name, inspectorPrefix) {
 				return false, nil
 			}
@@ -40,6 +58,9 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		if f.Fail == "runtime:"+key ||
 			(f.Fail == "ingress-dry-run" && r.kind == "ingressroute" && slices.Contains(args, "--dry-run=server")) {
 			return true, errors.New("Forbidden")
+		}
+		if f.Fail == "pin:"+key {
+			object.object("spec", "template", "spec")["nodeName"] = "unverified-worker"
 		}
 		if f.Fail == "admit:"+key {
 			if r.kind == "deployment" {
@@ -60,6 +81,10 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 			object.object("spec")["externalIPs"] = []string{"192.0.2.40"}
 		}
 		if slices.Contains(args, "--dry-run=server") {
+			if replicas := object.value("spec", "replicas"); replicas != nil && f.ScaleOwnsReplicas[key] &&
+				replicas != kubeObject(f.Objects[key]).value("spec", "replicas") {
+				return true, errors.New("Conflict: replica field is owned by the scale subresource")
+			}
 			return true, json.NewEncoder(os.Stdout).Encode(object)
 		}
 		meta := object.object("metadata")
@@ -125,6 +150,15 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 		_, err := fmt.Fprintln(os.Stdout, budgets)
 		return true, err
 	case "delete":
+		if len(args) > 4 && strings.Contains(args[4], "/pods/loomspan-probe-") {
+			parts := strings.Split(args[4], "/")
+			key := "pod/" + parts[4] + "/" + parts[6]
+			if kubeObject(event.Documents[0]).string("preconditions", "uid") != kubeObject(f.Objects[key]).uid() {
+				return true, errors.New("Conflict")
+			}
+			delete(f.Objects, key)
+			return true, writeFixture(dir, *f)
+		}
 		if len(args) >= 5 && strings.HasPrefix(args[4], "/api/v1/namespaces/"+managementNS+"/services/") {
 			if args[3] != "--raw" || len(event.Documents) != 1 {
 				return true, errors.New("expected UID-guarded service cleanup")
@@ -189,6 +223,12 @@ func runFakeDeployment(dir string, f *fixture, event kubeEvent) (bool, error) {
 				namespace := args[slices.Index(args, "-n")+1]
 				key := "deployment/" + namespace + "/" + name
 				items := []document{}
+				dep := kubeObject(f.Objects[key])
+				if name == "execution-engine" && dep.value("spec", "replicas") == float64(1) {
+					spec := dep.object("spec", "template", "spec")
+					spec["nodeName"] = "worker"
+					items = append(items, document{"metadata": document{"name": "execution-engine-one", "namespace": namespace}, "spec": spec, "status": document{"phase": "Running"}})
+				}
 				if f.DrainPodReads[key] > 0 {
 					f.DrainPodReads[key]--
 					if err := writeFixture(dir, *f); err != nil {

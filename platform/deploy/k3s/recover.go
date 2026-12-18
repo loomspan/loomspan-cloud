@@ -113,7 +113,7 @@ func recoverCluster(ctx context.Context, kube kubectl, options initializeOptions
 	if !source.valid(inputs) || state != nil && !reflect.DeepEqual(state.record.Inputs, inputs) {
 		return recoveryFault(stateResource.String(), "recorded namespace, recovery inputs or volume identities changed")
 	}
-	egress, err := engineEgressManifest()
+	egress, err := engineEgressManifest(kube.profile)
 	if err != nil {
 		return err
 	}

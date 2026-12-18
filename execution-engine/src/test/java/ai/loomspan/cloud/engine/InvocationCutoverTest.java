@@ -94,6 +94,38 @@ class InvocationCutoverTest {
         }
     }
 
+    @org.junit.jupiter.api.Test
+    void publicationAndRestoreDeferCustomerIO(@TempDir Path directory) throws Exception {
+        var tls = EngineClientIdentityTest.authorizedFixture(directory);
+        try (var listener = new java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(300);
+            byte[] original = pack(listener.getLocalPort(), "{$var: release}");
+            for (int generation = 0; generation < 2; generation++) {
+                try (var engine = new InvocationTestEngine(tls)) {
+                    engine.publish("first", original, "60s", Map.of("release", "first"));
+                    assertThatThrownBy(listener::accept).isInstanceOf(java.net.SocketTimeoutException.class);
+                    if (generation == 1) {
+                        listener.setSoTimeout(10000);
+                        var payload = invocation("parent", "{\"text\":\"ping\"}", CALLER, false);
+                        var request = engine.client.sendAsync(engine.invokeRequest(HttpRequest.BodyPublishers.ofString(payload)),
+                                HttpResponse.BodyHandlers.ofString());
+                        try (var socket = listener.accept()) {
+                            socket.setSoTimeout(5000);
+                            var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                                    socket.getInputStream(), StandardCharsets.US_ASCII));
+                            var headers = reader.lines().takeWhile(line -> !line.isEmpty()).map(String::toLowerCase).toList();
+                            assertThat(headers).contains("authorization: bearer fixture");
+                            assertThat(headers).noneMatch(line -> line.startsWith("x-loomspan-api-key:"));
+                            socket.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                                    .getBytes(StandardCharsets.US_ASCII));
+                        }
+                        request.get(10, TimeUnit.SECONDS);
+                    }
+                }
+            }
+        }
+    }
+
     private static byte[] pack(int port, String release) throws Exception {
         String parent = """
                 name: parent

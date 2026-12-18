@@ -388,6 +388,8 @@ func verifyCandidateInstaller(paths projectPaths, directory, version, arch strin
 		modes[file.name] = file.mode
 	}
 	modes[installerCommand] = 0o755
+	modes["loomspan-guard"] = 0755
+	modes["loomspan-guard.sha256"] = 0644
 	stage, err := os.MkdirTemp("", "loomspan-approved-installer-")
 	if err != nil {
 		return err
@@ -410,6 +412,18 @@ func verifyCandidateInstaller(paths projectPaths, directory, version, arch strin
 		if !bytes.Contains(binary, []byte(value)) {
 			return fmt.Errorf("installer executable does not contain its approved workload reference %s", value)
 		}
+	}
+	guard, err := os.ReadFile(filepath.Join(stage, top, "loomspan-guard"))
+	if err != nil {
+		return err
+	}
+	sum, err := os.ReadFile(filepath.Join(stage, top, "loomspan-guard.sha256"))
+	if err != nil || string(sum) != fmt.Sprintf("%x  loomspan-guard\n", sha256.Sum256(guard)) {
+		return errors.New("guard checksum mismatch")
+	}
+	info, err := buildinfo.Read(bytes.NewReader(guard))
+	if err != nil || info.Path != "github.com/loomspan/loomspan-cloud/platform/cmd/loomspan-guard" || validateLinuxELF(bytes.NewReader(guard), arch) != nil {
+		return errors.New("unexpected guard executable")
 	}
 	return inspectInstallerBinary(binary, arch)
 }

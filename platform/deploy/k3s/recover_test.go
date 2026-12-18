@@ -191,6 +191,9 @@ func assertRecoveryUnchangedBeforePrompt(t *testing.T, test *initializedFixture,
 		t.Fatal("refused recovery read the passphrase")
 	}
 	for _, event := range readEvents(t, test.dir)[offset:] {
+		if guardProbeEvent(event) {
+			continue
+		}
 		if event.Args[2] != "get" && !(event.Args[2] == "apply" && slices.Contains(event.Args, "--dry-run=server")) {
 			t.Fatalf("refused recovery made a live %s request", event.Args[2])
 		}
@@ -360,6 +363,9 @@ func assertRecoveryPodsClean(t *testing.T, test *initializedFixture, wantClean b
 	events := readEvents(t, test.dir)
 	pods, cleanup := 0, 0
 	for _, event := range events {
+		if guardProbeEvent(event) {
+			continue
+		}
 		if event.Args[2] == "create" && slices.ContainsFunc(event.Documents, func(obj document) bool {
 			name := kubeObject(obj).resource().name
 			return strings.HasPrefix(name, "loomspan-variable-key-recovery-") || strings.HasPrefix(name, "loomspan-recovery-key-check-")

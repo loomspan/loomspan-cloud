@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/loomspan/loomspan-cloud/platform/internal/engineguard"
 	"io"
 	"os/exec"
 	"regexp"
@@ -18,6 +19,7 @@ var kubeErrorCategory = regexp.MustCompile(`(?i)\b(forbidden|unauthorized|notfou
 
 type kubectl struct {
 	contextName string
+	profile     engineguard.Profile
 }
 
 func (k kubectl) run(ctx context.Context, stdin io.Reader, args ...string) ([]byte, error) {

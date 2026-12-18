@@ -296,6 +296,15 @@ func runFakeKube(dir string, args []string) error {
 	switch action {
 	case "get":
 		kind, name, namespace := args[3], "", ""
+		if kind == "services" && slices.Contains(args, "--all-namespaces") {
+			var items []document
+			for key, svc := range f.Objects {
+				if strings.HasPrefix(key, "service/") {
+					items = append(items, svc)
+				}
+			}
+			return json.NewEncoder(os.Stdout).Encode(document{"items": items})
+		}
 		if kind == "pods" {
 			kind = "pod"
 		}
@@ -425,6 +434,10 @@ func runFakeKube(dir string, args []string) error {
 		if !slices.Contains(args, "--dry-run=server") {
 			var appliedNamespaces []document
 			for _, obj := range event.Documents {
+				if obj["kind"] == "RuntimeClass" {
+					appliedNamespaces = append(appliedNamespaces, obj)
+					continue
+				}
 				if obj["kind"] == "Namespace" {
 					meta := child(obj, "metadata")
 					key := fmt.Sprintf("namespace//%s", meta["name"])

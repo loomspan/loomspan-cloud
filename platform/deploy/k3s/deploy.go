@@ -216,8 +216,12 @@ func namedContainer(pod kubeObject, name string) kubeObject {
 	return nil
 }
 
+func engineManifest(kube kubectl, image string) ([]kubeObject, error) {
+	return renderManifest("engine", "__DNS__", kube.profile.DNS.String(), "__SELECTOR__", kube.profile.Selector(), "__REVISION__", kube.profile.Revision(), "__ENGINE_IMAGE__", "'"+image+"'")
+}
+
 func planRuntime(ctx context.Context, kube kubectl, options initializeOptions, budgets invokeBudgets) (runtimePlan, error) {
-	egress, err := engineEgressManifest()
+	egress, err := engineEgressManifest(kube.profile)
 	if err != nil {
 		return runtimePlan{}, err
 	}
@@ -246,7 +250,7 @@ func planRuntime(ctx context.Context, kube kubectl, options initializeOptions, b
 	if err != nil {
 		return runtimePlan{}, err
 	}
-	identity, err := renderManifest("identity")
+	identity, err := identityManifest(kube.profile)
 	if err != nil {
 		return runtimePlan{}, err
 	}
@@ -259,7 +263,7 @@ func planRuntime(ctx context.Context, kube kubectl, options initializeOptions, b
 	if err != nil {
 		return runtimePlan{}, err
 	}
-	engine, err := renderManifest("engine", "__ENGINE_IMAGE__", "'"+options.EngineImage+"'")
+	engine, err := engineManifest(kube, options.EngineImage)
 	if err != nil {
 		return runtimePlan{}, err
 	}
@@ -297,6 +301,11 @@ func validateRuntimeObject(applied, desired kubeObject, dryRun bool) error {
 func matchesRuntimeBoundary(applied, desired kubeObject) bool {
 	switch desired.string("kind") {
 	case "Deployment":
+		// A fixed nodeName bypasses scheduling. Only the running engine Pod
+		// may have one, after placement on a verified node.
+		if desired.resource() == engineDeployment && applied.string("spec", "template", "spec", "nodeName") != "" {
+			return false
+		}
 		return reflect.DeepEqual(applied.value("spec", "selector"), desired.value("spec", "selector")) &&
 			matchesBootstrapWorkload(applied, desired) && usesPodLocalReadiness(applied)
 	case "CronJob":

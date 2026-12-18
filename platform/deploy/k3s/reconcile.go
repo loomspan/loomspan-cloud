@@ -15,11 +15,11 @@ import (
 var engineDeployment = kubeResource{kind: "deployment", namespace: engineNamespace, name: "execution-engine"}
 
 func reconcile(ctx context.Context, kube kubectl, requested initializeOptions) (string, error) {
-	options, err := verifyInstallation(ctx, kube)
+	options, err := verifyInstallation(ctx, kube, requested.EngineImage)
 	if err != nil {
 		return "", err
 	}
-	options.Image, options.EngineImage, options.RolloutTimeout = requested.Image, requested.EngineImage, requested.RolloutTimeout
+	options.Image, options.RolloutTimeout = requested.Image, requested.RolloutTimeout
 	budgets, err := inspectInvokeBudgets(ctx, kube, options.Image)
 	if err != nil {
 		return "", err
@@ -41,7 +41,7 @@ func reconcile(ctx context.Context, kube kubectl, requested initializeOptions) (
 	return options.Hostname, runtime.deploy(ctx, kube, options.RolloutTimeout, stopped)
 }
 
-func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, error) {
+func verifyInstallation(ctx context.Context, kube kubectl, engineImage string) (initializeOptions, error) {
 	obj, err := getObject(ctx, kube, stateResource)
 	if err != nil {
 		return initializeOptions{}, err
@@ -61,7 +61,8 @@ func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, e
 	}
 	inputs := state.record.Inputs
 	options := initializeOptions{
-		Issuer: inputs.Issuer, Hostname: inputs.Hostname, Image: inputs.Image, IngressSecret: inputs.IngressSecret,
+		EngineImage: engineImage,
+		Issuer:      inputs.Issuer, Hostname: inputs.Hostname, Image: inputs.Image, IngressSecret: inputs.IngressSecret,
 		PostgresSecret: inputs.PostgresSecret, PasswordKey: inputs.PasswordKey, CAKey: inputs.CAKey,
 		Capacity: inputs.Capacity, HistoryCapacity: inputs.HistoryCapacity,
 	}
@@ -90,7 +91,7 @@ func verifyInstallation(ctx context.Context, kube kubectl) (initializeOptions, e
 	if len(inputs.Namespaces) != len(namespaces) {
 		return initializeOptions{}, recoveryFault(stateResource.String(), "invalid recorded namespace identities")
 	}
-	egress, err := engineEgressManifest()
+	egress, err := engineEgressManifest(kube.profile)
 	if err != nil {
 		return initializeOptions{}, err
 	}

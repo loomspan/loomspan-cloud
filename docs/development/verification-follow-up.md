@@ -29,6 +29,10 @@ For integration coverage, publish the same variable names with different values 
 
 ## Extension security before v1
 
+All six [outbound release gates](../../ai/thoughts/plans/2026-12-16-outbound-network-protections-testing.md#installer-preflight-and-release-qualification) remain open. For each designated topology record versions, architecture, enabled families, controller state, positive control and receiver evidence, and gaps. Repeat the recovery procedure with freshly verified nodes. Installer probes cover only minimum paths.
+
+The beta.10 starter's SpringAiProviderIntegration constructs OpenAI Responses and Anthropic clients using the supplied API keys, and Gemini using an API key or Vertex service-account JSON. TenantVertexPolicy checks resolved Vertex settings before preparation. Keep ambient SDK variables, provider profiles and application-default credentials out of the engine image and pod. For each enabled client, verify variable-selected endpoints, invalid settings and credential canaries through construction, validation, publication, restoration and explicit invocation. Review any new factories, connection pools, SDK defaults or startup hooks before enabling them. Require zero customer-directed connections before invocation and only application credentials at the fixture.
+
 Exercise vetted extensions with untrusted destinations. Verify that public Loomspan callbacks have only the caller's authority, private infrastructure is unreachable, and requests to the engine's loopback listener cannot inherit platform credentials or gain authority from local origin. Confirm that the authenticated readiness probe still works and that [new providers require no K3s policy changes](../product-intent.md#deployment-and-durable-state).
 
 ## Public release verification

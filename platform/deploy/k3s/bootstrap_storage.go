@@ -327,6 +327,12 @@ func matchesPodSpec(actual, expected kubeObject) bool {
 	if !hasFields(map[string]any(actual), map[string]any(expected)) {
 		return false
 	}
+	if actual.value("runtimeClassName") != expected.value("runtimeClassName") {
+		return false
+	}
+	if expected.value("runtimeClassName") != nil && (!reflect.DeepEqual(actual.value("dnsConfig"), expected.value("dnsConfig")) || !reflect.DeepEqual(actual.value("nodeSelector"), expected.value("nodeSelector"))) {
+		return false
+	}
 	if actual.value("hostNetwork") == true || actual.value("hostPID") == true || actual.value("hostIPC") == true ||
 		lenList(actual.value("initContainers")) != 0 || lenList(actual.value("ephemeralContainers")) != 0 {
 		return false
@@ -340,7 +346,7 @@ func matchesPodSpec(actual, expected kubeObject) bool {
 		config, _ := item.(map[string]any)
 		expectedConfig, _ := expectedContainers[i].(map[string]any)
 		current, expected := kubeObject(config), kubeObject(expectedConfig)
-		if current.value("securityContext", "privileged") == true || lenList(current.value("envFrom")) != 0 ||
+		if current.value("lifecycle") != nil || !reflect.DeepEqual(current.value("env"), expected.value("env")) || current.value("securityContext", "privileged") == true || lenList(current.value("envFrom")) != 0 ||
 			!reflect.DeepEqual(current.value("securityContext", "capabilities", "add"),
 				expected.value("securityContext", "capabilities", "add")) ||
 			lenList(current.value("command")) != lenList(expected.value("command")) ||

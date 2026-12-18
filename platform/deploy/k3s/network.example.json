@@ -1,0 +1,9 @@
+{
+ "Version":1,
+ "Pods":"10.42.0.0/16","Services":"10.43.0.0/16","DNS":"10.43.0.10",
+ "Routes":["192.168.1.0/24"],"Translations":[],
+ "Nodes":{"worker":"replace-node-uid"},
+ "Private":"192.168.1.2:443","NFS":"192.168.1.3:2049",
+ "PublicHost":"probe.example.org",
+ "ProbeImage":"registry.example.org/backend@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

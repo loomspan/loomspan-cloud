@@ -14,6 +14,30 @@ import (
 )
 
 const initialFixtureYAML = "# initial seed\r\nmissionTimeouts: {}\r\n"
+
+func TestEngineEgressHasNoUnrestrictedDestination(t *testing.T) {
+	policy, err := engineEgressManifest(fixtureProfile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := policy.value("spec", "egress").([]any)
+	if len(rules) == 0 {
+		t.Fatal("missing public access")
+	}
+	for _, rule := range rules {
+		peers, _ := rule.(map[string]any)["to"].([]any)
+		if len(peers) == 0 {
+			t.Fatal("unrestricted destination")
+		}
+		for _, raw := range peers {
+			peer := kubeObject(raw.(map[string]any))
+			if len(peer) == 0 || (peer.string("ipBlock", "cidr") == "0.0.0.0/0" && peer.value("ipBlock", "except") == nil) {
+				t.Fatal("unrestricted peer")
+			}
+		}
+	}
+}
+
 const fixtureBackend = "registry.fixture.invalid/cloud:bootstrap"
 const fixtureEngine = "registry.fixture.invalid/engine:fixture"
 
@@ -113,9 +137,15 @@ func (test *initializedFixture) edit(t *testing.T, apply func(*fixture)) {
 	test.write(t, f)
 }
 
+func guardProbeEvent(event kubeEvent) bool {
+	return event.Args[2] == "delete" && strings.Contains(strings.Join(event.Args, " "), "/pods/loomspan-probe-") || event.Args[2] == "create" && len(event.Documents) == 1 && kubeObject(event.Documents[0]).resource().kind == "pod" && strings.HasPrefix(kubeObject(event.Documents[0]).resource().name, "loomspan-probe-")
+}
 func bootstrapWrites(events []kubeEvent) []kubeEvent {
 	var writes []kubeEvent
 	for _, event := range events {
+		if guardProbeEvent(event) {
+			continue
+		}
 		switch event.Args[2] {
 		case "create", "replace", "delete", "apply":
 			if !slices.Contains(event.Args, "--dry-run=server") {
@@ -261,7 +291,7 @@ func TestGoInstallerInitializeStorage(t *testing.T) {
 	if err != nil || len(certificates) != 5 {
 		t.Fatal("expected all five certificate requests")
 	}
-	egress, err := engineEgressManifest()
+	egress, err := engineEgressManifest(fixtureProfile(t))
 	if err != nil || key(egress.resource()) == nil {
 		t.Fatal("engine egress protection was not established")
 	}

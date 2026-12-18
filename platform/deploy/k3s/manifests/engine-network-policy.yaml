@@ -19,3 +19,26 @@ spec:
       ports:
         - protocol: TCP
           port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loomspan-management-default-deny, namespace: loomspan-management}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: loomspan-backend-ingress, namespace: loomspan-management}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: loomspan-cloud}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{protocol: TCP, port: 8080}]
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: loomspan-management}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: loomspan-retention}}
+      ports: [{protocol: TCP, port: 8081}]

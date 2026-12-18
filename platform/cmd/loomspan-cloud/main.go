@@ -23,6 +23,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--network-probe" {
+		result := networkProbe(os.Args[2:])
+		if os.WriteFile("/dev/termination-log", []byte(result), 0600) != nil || len(os.Args) != 10 || result != os.Args[2] {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--run-retention-pass" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		err := runScheduledRetention(ctx, time.Now, time.Sleep, cloudbackend.RunRetentionPass)

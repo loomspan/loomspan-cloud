@@ -3,6 +3,7 @@ package k3s
 import (
 	"bytes"
 	"context"
+	"github.com/loomspan/loomspan-cloud/platform/internal/engineguard"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,9 +16,28 @@ import (
 
 const fixtureIssuer = "fixture-issuer"
 
+func fixtureProfile(t *testing.T) engineguard.Profile {
+	p, e := engineguard.Read("network.example.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	return p
+}
 func setupGoInstaller(t *testing.T) installerFixture {
 	t.Helper()
 	test := setupKubectlFixture(t)
+	path, err := filepath.Abs("network.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOOMSPAN_NETWORK_PROFILE", path)
+	f := test.fixture(t)
+	p := fixtureProfile(t)
+	f.Objects["runtimeclass//loomspan-guard"] = document{"kind": "RuntimeClass", "apiVersion": "node.k8s.io/v1", "metadata": document{"name": "loomspan-guard", "uid": "runtime"}, "handler": "loomspan-guard"}
+	f.Objects["node//worker"] = document{"kind": "Node", "metadata": document{"name": "worker", "uid": "replace-node-uid", "labels": document{engineguard.Label: p.Selector()}}, "spec": document{"podCIDR": "10.42.0.0/24", "podCIDRs": []string{"10.42.0.0/24"}}, "status": document{"addresses": []document{{"type": "InternalIP", "address": "192.168.1.2"}}, "conditions": []document{{"type": "Ready", "status": "True"}}}}
+	f.Objects["servicecidrs.networking.k8s.io//kubernetes"] = document{"metadata": document{"name": "kubernetes"}, "spec": document{"cidrs": []string{"10.43.0.0/16"}}}
+	f.Objects["service/kube-system/kube-dns"] = document{"apiVersion": "v1", "kind": "Service", "metadata": document{"namespace": "kube-system", "name": "kube-dns", "uid": "dns"}, "spec": document{"clusterIP": "10.43.0.10", "selector": document{"k8s-app": "kube-dns"}}}
+	test.write(t, f)
 	t.Setenv("LOOMSPAN_KUBE_FIXTURE", test.dir)
 	t.Setenv("KUBECONFIG", filepath.Join(test.dir, "never-read-kubeconfig"))
 	t.Setenv("PATH", test.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -404,7 +424,8 @@ func assertPrepareEvent(t *testing.T, event kubeEvent) {
 		t.Errorf("prepare called kubectl with %v, want %v", event.Args, want)
 	}
 	expected := map[string]document{
-		managementNS: {"apiVersion": "v1", "kind": "Namespace", "metadata": document{"name": managementNS}},
+		"loomspan-guard": {"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": document{"name": "loomspan-guard"}, "handler": "loomspan-guard"},
+		managementNS:     {"apiVersion": "v1", "kind": "Namespace", "metadata": document{"name": managementNS}},
 		engineNS: {"apiVersion": "v1", "kind": "Namespace", "metadata": document{
 			"name": engineNS, "labels": document{"pod-security.kubernetes.io/enforce": "restricted"},
 		}},
@@ -431,6 +452,7 @@ func assertCheckEvents(t *testing.T, events []kubeEvent) {
 		{"daemonset", "longhorn-manager", "--ignore-not-found", "-n", longhornNS},
 		{"crd", "certificates.cert-manager.io", "--ignore-not-found"},
 		{"clusterissuer", fixtureIssuer, "--ignore-not-found"},
+		{"runtimeclass", "loomspan-guard", "--ignore-not-found"}, {"service", "kube-dns", "--ignore-not-found", "-n", "kube-system"}, {"servicecidrs.networking.k8s.io"}, {"services", "--all-namespaces"}, {"node"},
 	}
 	if len(events) != len(expected) {
 		t.Fatalf("got %d kubectl calls, want %d named reads", len(events), len(expected))

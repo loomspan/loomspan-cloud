@@ -234,6 +234,9 @@ func TestGoInstallerReconcileRejectsIncompatibleState(t *testing.T) {
 					}
 					t.Fatal("incompatible record allowed live apply")
 				case "create", "replace", "delete", "scale":
+					if guardProbeEvent(event) {
+						continue
+					}
 					t.Fatalf("incompatible record allowed %s", event.Args[2])
 				}
 			}

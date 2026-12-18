@@ -32,6 +32,25 @@ The bundle root contains this executable and `workload-images.json`, which lists
 
 Check upstream proxies and load balancers too. Publish and Restart need 210 seconds, Invoke needs the configured maximum plus 30 seconds, and live diagnostics need streaming. Allow the 32 MiB MCP envelope through each hop. See [cluster prerequisites](../platform/deploy/k3s/README.md#cluster-and-database-prerequisites) and [ingress verification](../platform/deploy/k3s/README.md#ingress-response-and-body-verification).
 
+## Mandatory engine network protection
+
+Use the same guard on local and public installations. Require IPv4-only K3s with the ServiceCIDR API, Flannel CNI 1.0.0, containerd v3 configuration, runc and enforced NetworkPolicy. Keep NodeRestriction and node authorization enabled. Reserve Node labels, trusted workload labels, DNS, Service addresses, route and firewall changes, admission, engine images and both installation namespaces for trusted administrators. Prevent admission injectors or other users from changing these pods. Customer code deployment is unsupported.
+
+Copy [network.example.json](../platform/deploy/k3s/network.example.json) to a private installation directory. Replace all examples. Collect the union of IPv4 routes and aliases from every node with `ip -j -4 route show table all` and `ip -j -4 address`. Compare `kubectl --context "$context" get nodes,servicecidrs -o yaml` and `kubectl --context "$context" get services -A -o yaml` with K3s server and upstream NAT configuration.
+
+- Set Pods and Services to the configured CIDRs and DNS to the kube-dns Service IP. Put all connected and private infrastructure ranges, including globally numbered networks and host aliases, in Routes. Include original addresses of private DNAT, external IP and load balancer mappings in Translations, using /32 for individual addresses. Use an empty array only after verifying none exist. The helper sees destinations before host translation. Reject any unresolved mapping.
+- Only for an otherwise excluded public address shared with ingress, set Ingress to that IPv4 address after proving TCP 443 exclusively reaches public Traefik. Never map an allowed address or DNS tuple to a private listener. Confirm Traefik targets 8443. Local client names such as cloud.loomspan.localhost cannot receive engine callbacks. Public HTTPS callbacks require ordinary authorization.
+- Map every candidate node name to its current UID in Nodes. Set Private and NFS to authorized, continuously reachable private TCP fixtures on a non-2049 port and on 2049 respectively. Use an independent public DNS hostname accepting HTTPS HEAD on port 443 for PublicHost. Its IPv4 answers must be outside the excluded ranges, including any shared ingress address. Set ProbeImage to the installer release's trusted backend image by digest. Use no credentials. Keep this file separate from the Cloud configuration.
+
+Verify the installer archive against an independently authenticated checksum. On each quarantined Linux amd64 or arm64 node, use the matching architecture bundle unpacked in a root-owned directory. Require real root-owned files at /usr/bin/ip, /usr/bin/nsenter and /usr/sbin/nft, standard /var/lib/rancher/k3s paths and a root-only profile. Use the following as administrator.
+
+```sh
+sha256sum -c loomspan-guard.sha256
+./loomspan-guard prepare /etc/loomspan/network.json "$(cut -d' ' -f1 loomspan-guard.sha256)"
+```
+
+Compare printed revisions across nodes. Resolve template conflicts manually and retry the same operation after interruption. Preserve the original template backup and previous trusted bundle and profile. Restart k3s or k3s-agent after preparation or changes to CNI, runtime or template. Verify the generated configuration uses the guarded handler with the host's cgroup mode. Repeat preparation whenever Flannel configuration changes.
+
 ## 2. Prepare the namespaces and inputs
 
 Run the rest of the examples from the unpacked bundle root. The context must resolve in the same shell. For a first installation, choose a designated non-production context.
@@ -45,16 +64,24 @@ postgres_secret=loomspan-postgres
 config=/path/to/installation/cloud.yaml
 
 kubectl --context "$context" get nodes
-./loomspan-installer check --context "$context" --cluster-issuer "$issuer"
+export LOOMSPAN_NETWORK_PROFILE=/path/to/installation/network.json
 ./loomspan-installer prepare --context "$context"
+./loomspan-installer check --context "$context" --cluster-issuer "$issuer"
+./loomspan-installer verify-nodes --context "$context"
 ```
 
-`check` is optional and read-only. Review missing prerequisites and the items it could not verify. `prepare` creates the installation namespaces. Use your Secret provisioning process to create both inputs in `loomspan-management` after Prepare succeeds:
+`check` is optional and read-only. Review missing prerequisites and the items it could not verify. `prepare` requires administrator authority and creates both namespaces and the cluster RuntimeClass. After verify-nodes succeeds, confirm the node UIDs have not changed and apply the exact printed label to each verified candidate using `kubectl --context "$context" label node NODE KEY=VALUE`. Never copy it to a replacement. Keep the profile exported for Initialize, Reconcile and Recover. Use your Secret provisioning process to create both inputs in `loomspan-management` after Prepare succeeds:
 
 - A `kubernetes.io/tls` Secret named by `ingress_secret`, with the public hostname certificate and matching private key.
 - A Secret named by `postgres_secret`, with the exact password bytes under `password`. Use `--postgres-password-key` if you select another key. If a CA is needed, add its PEM to the Secret, select its key with `--postgres-ca-key`, and set the corresponding CA file path in the YAML.
 
 Copy [cloud.example.yaml](../platform/deploy/k3s/cloud.example.yaml) to your installation YAML path and fill in the project and database settings from the [Supabase runbook](runbook-supabase.md#4-prepare-the-database-connection-for-k3s). Use the public hostname you configured in Supabase. Save a Longhorn volume passphrase securely outside the cluster for the installer's hidden prompt.
+
+## Network maintenance
+
+Each operation repeats control and guarded probes before prompting or changing installation state. Check the identified node, sandbox events, fingerprint, DNS and fixture availability on failure. A failed control is inconclusive. Remove eligibility before altering a node. Stop affected workloads and prevent replacements during incompatible updates. Preserve direct NFS denial. For an intentional policy revision, inspect `./loomspan-installer render-egress --context "$context" > egress.json` and update the existing policy in place with `kubectl --context "$context" apply --server-side -f egress.json` under stopped service. Keep its UID. Resolve field ownership conflicts with the original administrator. Never delete the policy to clear drift.
+
+Recheck routes, node identity, translations and DNS before making changes routable. Repeat preparation and verification before restoring eligibility, including after K3s upgrades. Reconcile and recreate the engine pod for new rules. Roll back using the matching previous files, policy, probe revision and engine image through the same procedure. Running pods keep their sandbox rules. The marker verifies startup only. V1 trusts host networking and administrators throughout operation. Rebuild replacement clusters with a fresh local inventory before recovery.
 
 ## 3. Initialize, update, and recover
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"debug/buildinfo"
 	"encoding/json"
 	"errors"
@@ -242,7 +243,7 @@ func installerPayload(repository string, references installerReferences) ([]pack
 		}
 	}
 	names := []string{
-		"LICENSE", "docs/runbook-k3s.md", "docs/runbook-supabase.md",
+		installerK3sDir + "/network.example.json", "LICENSE", "docs/runbook-k3s.md", "docs/runbook-supabase.md",
 		installerK3sDir + "/README.md", installerK3sDir + "/cloud.example.yaml", installerK3sDir + "/supabase-cloud-auth.sql",
 	}
 	for _, name := range installerManifestNames {
@@ -267,6 +268,9 @@ func installerPayload(repository string, references installerReferences) ([]pack
 func linkInstaller(context pipelineContext, architecture, binary string, references installerReferences) error {
 	flags := releaseLinkFlags(context) + " -X=main.defaultBackendImage=" + references.Backend +
 		" -X=main.defaultEngineImage=" + references.Engine
+	if err := buildLinkedExecutable(context.paths.module, "loomspan-guard", filepath.Join(filepath.Dir(binary), "loomspan-guard"), "-s -w", linuxBuildEnvironment(architecture)); err != nil {
+		return err
+	}
 	return buildLinkedExecutable(context.paths.module, installerCommand, binary, flags, linuxBuildEnvironment(architecture))
 }
 
@@ -304,7 +308,16 @@ func archiveInstaller(directory, version, architecture, binary string, common []
 	if err := inspectInstallerBinary(executable.contents, architecture); err != nil {
 		return fmt.Errorf("inspect %s installer: %w", architecture, err)
 	}
-	files := append(slices.Clone(common), executable)
+	guard := packageFile{name: "loomspan-guard", source: filepath.Join(filepath.Dir(binary), "loomspan-guard"), mode: 0755}
+	if err := guard.load(); err != nil {
+		return err
+	}
+	info, err := buildinfo.Read(bytes.NewReader(guard.contents))
+	if err != nil || info.Path != "github.com/loomspan/loomspan-cloud/platform/cmd/loomspan-guard" || validateLinuxELF(bytes.NewReader(guard.contents), architecture) != nil {
+		return errors.New("wrong guard binary")
+	}
+	sum := packageFile{name: "loomspan-guard.sha256", mode: 0644, contents: fmt.Appendf(nil, "%x  loomspan-guard\n", sha256.Sum256(guard.contents))}
+	files := append(slices.Clone(common), executable, guard, sum)
 	slices.SortFunc(files, func(a, b packageFile) int { return strings.Compare(a.name, b.name) })
 	top := installerArchiveTop(version, architecture)
 	archive := filepath.Join(directory, top+".tar.gz")

@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/loomspan/loomspan-cloud/platform/internal/engineguard"
 	"io"
 	"os"
 	"reflect"
@@ -35,7 +37,7 @@ func initialize(ctx context.Context, kube kubectl, options initializeOptions, pr
 	if err != nil {
 		return result, err
 	}
-	egress, err := engineEgressManifest()
+	egress, err := engineEgressManifest(kube.profile)
 	if err != nil {
 		return result, err
 	}
@@ -166,8 +168,16 @@ func (b bootstrapRun) complete(ctx context.Context) error {
 	return nil
 }
 
-func engineEgressManifest() (kubeObject, error) {
-	objects, err := renderManifest("identity")
+func identityManifest(p engineguard.Profile) ([]kubeObject, error) {
+	exclusions, _ := json.Marshal(p.Exclusions())
+	ingress := ""
+	if p.Ingress.IsValid() {
+		ingress = fmt.Sprintf("    - to: [{ipBlock: {cidr: %s/32}}]\n      ports: [{protocol: TCP, port: 443}]", p.Ingress)
+	}
+	return renderManifest("identity", "__EXCLUSIONS__", string(exclusions), "__DNS__", p.DNS.String(), "__INGRESS_RULE__", ingress)
+}
+func engineEgressManifest(p engineguard.Profile) (kubeObject, error) {
+	objects, err := identityManifest(p)
 	if err != nil {
 		return nil, err
 	}
@@ -401,39 +411,64 @@ func initializePreflight(ctx context.Context, kube kubectl, o initializeOptions)
 			return nil, nil, fmt.Errorf("%s admission changed the certificate request", certificate.resource())
 		}
 	}
+	if strings.EqualFold(kube.profile.PublicHost, o.Hostname) {
+		return nil, nil, errors.New("public probe must be independent of installation hostname")
+	}
+	if err := networkPreflight(ctx, kube, false); err != nil {
+		return nil, nil, err
+	}
+	engine, err := engineManifest(kube, o.EngineImage)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Verify admission before bootstrap or repairs. The scale subresource
+	// may own replicas during maintenance or after an interrupted drain.
+	for _, object := range engine {
+		delete(object.object("spec"), "replicas")
+		if _, err := applyRuntimeObject(ctx, kube, object, "--dry-run=server"); err != nil {
+			return nil, nil, err
+		}
+	}
 	return namespaces, certificates, nil
 }
 
 func checkEnginePolicies(ctx context.Context, kube kubectl) error {
-	policies, err := listObjects(ctx, kube, "networkpolicy", engineNamespace)
-	if err != nil {
-		return err
-	}
-	expected := map[string]kubeObject{}
-	for _, manifest := range []string{"identity", "engine-network-policy"} {
-		objects, err := renderManifest(manifest)
+	for _, ns := range []string{engineNamespace, managementNamespace} {
+		policies, err := listObjects(ctx, kube, "networkpolicy", ns)
 		if err != nil {
 			return err
 		}
-		for _, object := range objects {
-			if object.string("kind") == "NetworkPolicy" && object.resource().namespace == engineNamespace {
-				expected[object.resource().name] = object.object("spec")
+		expected := map[string]kubeObject{}
+		for _, manifest := range []string{"identity", "engine-network-policy"} {
+			var objects []kubeObject
+			if manifest == "identity" {
+				objects, err = identityManifest(kube.profile)
+			} else {
+				objects, err = renderManifest(manifest)
+			}
+			if err != nil {
+				return err
+			}
+			for _, object := range objects {
+				if object.string("kind") == "NetworkPolicy" && object.resource().namespace == ns {
+					expected[object.resource().name] = object.object("spec")
+				}
 			}
 		}
-	}
-	for _, policy := range policies {
-		name := policy.string("metadata", "name")
-		spec := policy.object("spec")
-		if maintained := expected[name]; maintained != nil {
-			if !reflect.DeepEqual(spec, maintained) {
-				return fmt.Errorf("networkpolicy/%s differs from the maintained engine boundary", name)
+		for _, policy := range policies {
+			name := policy.string("metadata", "name")
+			spec := policy.object("spec")
+			if maintained := expected[name]; maintained != nil {
+				if !reflect.DeepEqual(spec, maintained) {
+					return fmt.Errorf("networkpolicy/%s differs from the maintained engine boundary", name)
+				}
+				continue
 			}
-			continue
-		}
-		ingress, _ := spec["ingress"].([]any)
-		egress, _ := spec["egress"].([]any)
-		if spec == nil || len(ingress) != 0 || len(egress) != 0 {
-			return fmt.Errorf("review networkpolicy/%s in %s before enabling the trace projection", name, engineNamespace)
+			ingress, _ := spec["ingress"].([]any)
+			egress, _ := spec["egress"].([]any)
+			if spec == nil || len(ingress) != 0 || len(egress) != 0 {
+				return fmt.Errorf("review networkpolicy/%s in %s before enabling the trace projection", name, ns)
+			}
 		}
 	}
 	return nil

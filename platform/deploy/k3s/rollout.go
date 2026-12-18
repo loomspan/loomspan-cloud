@@ -72,6 +72,18 @@ func waitForDeployments(ctx context.Context, kube kubectl, revisions []requested
 			if err != nil {
 				return err
 			}
+			if ready && revision.resource == engineDeployment {
+				pods, e := listObjects(wait, kube, "pods", engineNamespace, "-l", "app.kubernetes.io/name=execution-engine")
+				if e != nil {
+					return e
+				}
+				if len(pods) != 1 || pods[0].string("status", "phase") != "Running" || kube.profile.Nodes[pods[0].string("spec", "nodeName")] == "" || !matchesPodSpec(pods[0].object("spec"), revision.spec.object("template", "spec")) {
+					return fmt.Errorf("engine pod does not match guarded deployment")
+				}
+				if e = guardInventory(wait, kube, false); e != nil {
+					return e
+				}
+			}
 			if ready {
 				delete(pending, revision.resource)
 			}

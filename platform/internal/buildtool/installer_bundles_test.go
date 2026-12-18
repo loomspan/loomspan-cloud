@@ -169,6 +169,17 @@ func TestInstallerBundleArchives(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		helper := filepath.Join(filepath.Dir(binary), "loomspan-guard")
+		if err := os.Rename(helper, helper+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if archiveInstaller(t.TempDir(), bundleFixtureProduct, architecture, binary, common) == nil {
+			t.Fatal("accepted missing helper")
+		}
+		writeBundleFixture(t, helper, readBundleFixture(t, binary))
+		if archiveInstaller(t.TempDir(), bundleFixtureProduct, architecture, binary, common) == nil {
+			t.Fatal("accepted swapped helper")
+		}
 		top := installerArchiveTop(bundleFixtureProduct, architecture)
 		for _, suffix := range []string{".tar.gz", ".tar.gz.sha256"} {
 			a := readBundleFixture(t, filepath.Join(first, top+suffix))

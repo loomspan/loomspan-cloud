@@ -23,21 +23,29 @@ func prepare(ctx context.Context, kube kubectl) error {
 	var applied struct {
 		Kind  string
 		Items []struct {
-			Kind     string
-			Metadata struct {
+			Kind, Handler        string
+			Scheduling, Overhead any
+			Metadata             struct {
 				Name              string
 				DeletionTimestamp string
 				Labels            map[string]string
 			}
 		}
 	}
-	pending := map[string]bool{"loomspan-management": true, "loomspan-engine": true}
+	pending := map[string]bool{"loomspan-management": true, "loomspan-engine": true, "loomspan-guard": true}
 	if json.Unmarshal(output, &applied) != nil || applied.Kind != "List" || len(applied.Items) != len(pending) {
 		return errors.New("kubectl apply did not return both Loomspan namespaces")
 	}
 	for _, namespace := range applied.Items {
 		name := namespace.Metadata.Name
-		if namespace.Kind != "Namespace" || !pending[name] {
+		if name == "loomspan-guard" && pending[name] {
+			if namespace.Kind != "RuntimeClass" || namespace.Handler != name || namespace.Scheduling != nil || namespace.Overhead != nil || namespace.Metadata.DeletionTimestamp != "" {
+				return errors.New("conflicting RuntimeClass")
+			}
+			delete(pending, name)
+			continue
+		}
+		if name == "loomspan-guard" || namespace.Kind != "Namespace" || !pending[name] {
 			return errors.New("kubectl apply did not return both Loomspan namespaces")
 		}
 		if namespace.Metadata.DeletionTimestamp != "" {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +117,12 @@ func TestReleaseCandidateRejectsUnrelatedInstallerExecutable(t *testing.T) {
 	if err := runCommand(root, linuxBuildEnvironment("amd64"), "go", "build", "-o", binary, fixture); err != nil {
 		t.Fatal(err)
 	}
-	files := append(common, packageFile{name: installerCommand, mode: 0o755, contents: readBundleFixture(t, binary)})
+	guardPath := filepath.Join(root, "loomspan-guard")
+	if err := buildLinkedExecutable(paths.module, "loomspan-guard", guardPath, "-s -w", linuxBuildEnvironment("amd64")); err != nil {
+		t.Fatal(err)
+	}
+	guard := readBundleFixture(t, guardPath)
+	files := append(common, packageFile{name: "loomspan-guard", mode: 0755, contents: guard}, packageFile{name: "loomspan-guard.sha256", mode: 0644, contents: fmt.Appendf(nil, "%x  loomspan-guard\n", sha256.Sum256(guard))}, packageFile{name: installerCommand, mode: 0o755, contents: readBundleFixture(t, binary)})
 	top := installerArchiveTop(refs.CloudVersion, "amd64")
 	var archive bytes.Buffer
 	if err := writeDeterministicTarGzip(&archive, top, files); err != nil {

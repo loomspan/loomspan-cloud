@@ -139,6 +139,24 @@ func assertEngineRuntimeBoundaries(t *testing.T, f fixture, engine, pod, contain
 		t.Fatal("engine ingress must allow only the management backend on the private API port")
 	}
 
+	deny := kubeObject(f.Objects["networkpolicy/"+managementNS+"/loomspan-management-default-deny"]).object("spec")
+	if len(deny.object("podSelector")) != 0 || deny.value("ingress") != nil || !equalStrings(deny.value("policyTypes"), "Ingress") {
+		t.Fatal("missing management default denial")
+	}
+	rules := kubeObject(f.Objects["networkpolicy/"+managementNS+"/loomspan-backend-ingress"]).value("spec", "ingress").([]any)
+	if len(rules) != 2 {
+		t.Fatal("unexpected management ingress")
+	}
+	for i, name := range []string{"traefik", "loomspan-retention"} {
+		rule := kubeObject(rules[i].(document))
+		from := rule.value("from").([]any)
+		ports := rule.value("ports").([]any)
+		peer := kubeObject(from[0].(document))
+		port := kubeObject(ports[0].(document))
+		if len(from) != 1 || len(ports) != 1 || peer.string("namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != []string{"kube-system", managementNS}[i] || peer.string("podSelector", "matchLabels", "app.kubernetes.io/name") != name || port.value("port") != float64(8080+i) || port.string("protocol") != "TCP" {
+			t.Fatal(name)
+		}
+	}
 	discovery := kubeObject(f.Objects["role/"+engineNS+"/loomspan-engine-discovery"])
 	binding := kubeObject(f.Objects["rolebinding/"+engineNS+"/loomspan-engine-discovery"])
 	wantRules := []any{document{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list", "watch"}}}
@@ -540,6 +558,7 @@ func TestGoInstallerInitializePolicyInspection(t *testing.T) {
 		{"ingress dry-run changed", "admit:" + ingressKey, "", "differs from the required runtime manifest"},
 		{"runtime apply denied", "runtime:" + engineDeploymentKey, "", "deployment/execution-engine"},
 		{"runtime deployment changed", "admit:" + engineDeploymentKey, "", "differs from the required runtime manifest"},
+		{"engine pinned outside scheduler", "pin:" + engineDeploymentKey, "", "differs from the required runtime manifest"},
 		{"runtime service changed", "admit:service/" + managementNS + "/loomspan-cloud", "", "service/loomspan-cloud differs from the required runtime manifest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -555,6 +574,12 @@ func TestGoInstallerInitializePolicyInspection(t *testing.T) {
 				t.Fatal("installer echoed inspector failure output")
 			}
 			f := test.fixture(t)
+			if strings.HasSuffix(tc.fixtureFailure, engineDeploymentKey) {
+				if test.prompts != 0 || len(bootstrapWrites(readEvents(t, test.dir))) != 0 {
+					t.Fatal("failed engine admission reached bootstrap")
+				}
+				return
+			}
 			if kubeObject(f.Objects[fixtureResourceKey(stateResource)]).value("immutable") != true || f.Objects[backendDeploymentKey] != nil {
 				t.Fatal("runtime failure damaged bootstrap or let dependent backend apply proceed")
 			}

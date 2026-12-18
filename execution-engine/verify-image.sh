@@ -9,6 +9,11 @@ manifest="$(dirname "$0")/../platform/deploy/k3s/manifests/engine.yaml"
 argument=$(sed -nE 's@^[[:space:]]+args:[[:space:]]*\[(--[a-z][a-z0-9.-]*=/dev/termination-log)\][[:space:]]*$@\1@p' "$manifest")
 [[ -n $argument && $argument != *$'\n'* ]] || { echo 'Expected one termination log argument' >&2; exit 1; }
 
+[[ $(docker image inspect --format '{{json .Config.Entrypoint}}' "$1") == '["/app/guard-launch.sh"]' ]]
+# No guarded sandbox here. Require the production launcher to fail before the fixture starts Java.
+status=0
+docker run --pull=never --rm --network none "$1" || status=$?
+[[ $status == 78 ]]
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
