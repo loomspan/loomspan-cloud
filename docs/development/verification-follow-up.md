@@ -29,11 +29,11 @@ For integration coverage, publish the same variable names with different values 
 
 ## Extension security before v1
 
-All six [outbound release gates](../../ai/thoughts/plans/2026-12-16-outbound-network-protections-testing.md#installer-preflight-and-release-qualification) remain open. For each designated topology record versions, architecture, enabled families, controller state, positive control and receiver evidence, and gaps. Repeat the recovery procedure with freshly verified nodes. Installer probes cover only minimum paths.
+All six [outbound release gates](../../ai/security/network-isolation.md#release-obligations) (CLOUD-OUT-1 through CLOUD-OUT-6) remain open and block v1 release. Cloud defines the required outcomes and rationale. `loomspan-cloud-test-suite` owns executable integration scenarios, procedures and run evidence keyed by these IDs. Offline fixtures and installer preflight cannot qualify a deployment.
 
-The beta.10 starter's SpringAiProviderIntegration constructs OpenAI Responses and Anthropic clients using the supplied API keys, and Gemini using an API key or Vertex service-account JSON. TenantVertexPolicy checks resolved Vertex settings before preparation. Keep ambient SDK variables, provider profiles and application-default credentials out of the engine image and pod. For each enabled client, verify variable-selected endpoints, invalid settings and credential canaries through construction, validation, publication, restoration and explicit invocation. Review any new factories, connection pools, SDK defaults or startup hooks before enabling them. Require zero customer-directed connections before invocation and only application credentials at the fixture.
+For each gate record build, architecture, K3s and runtime versions, topology, enabled families, controller state, paths, expected and observed control and receiver behavior, sanitized logs and gaps. Use authorized designated installations and synthetic fixtures with explicit permission for fault injection. Stop on customer-reachable private access. Keep missing evidence unverified.
 
-Exercise vetted extensions with untrusted destinations. Verify that public Loomspan callbacks have only the caller's authority, private infrastructure is unreachable, and requests to the engine's loopback listener cannot inherit platform credentials or gain authority from local origin. Confirm that the authenticated readiness probe still works and that [new providers require no K3s policy changes](../product-intent.md#deployment-and-durable-state).
+Cover Linux amd64 and arm64, IPv4 clusters including IPv6-enabled hosts, normal and unavailable policy controller, single-node and multi-node installations and replacement-cluster recovery with freshly verified nodes. Single-node evidence cannot establish cross-node behavior. Qualify callbacks on publicly reachable HTTPS ingress.
 
 ## Public release verification
 

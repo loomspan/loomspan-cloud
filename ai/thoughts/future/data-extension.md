@@ -85,7 +85,7 @@ need a Framework build with `consumerConfigGenerationId()` (Framework PR 39,
 commit `ebc1349`, present in `1.0.0-beta.11-SNAPSHOT`). Verify the actual
 artifacts in the target environment before integration.
 
-Cloud enforces [outbound network protections](../tickets/2026-12-16-outbound-network-protections.md)
+Cloud enforces [outbound network protections](../../security/network-isolation.md)
 across extensions. Keep deployment-specific destination restrictions out of
 the PostgreSQL extension. Development can proceed independently. Verify the
 Cloud boundary before exposing arbitrary destinations to untrusted users.

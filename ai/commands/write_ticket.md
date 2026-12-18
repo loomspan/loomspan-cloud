@@ -8,6 +8,8 @@ A ticket is the input to `0_run_pipeline.md`. Capture the desired business outco
 
 ## Conversational Handoff
 
+Use [the design lens](../design-lens.md) against the known scope. Capture relevant constraints, conflicts, agreed revisions and expected documentation impact without investigating implementation.
+
 Use the full conversation as source material. The pipeline runs in fresh contexts, so the ticket must stand alone:
 
 - explain why the outcome matters;

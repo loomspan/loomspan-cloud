@@ -1,0 +1,7 @@
+# Full Cloud trust model
+
+[Deployment intent](../../docs/product-intent.md#deployment-and-durable-state) limits execution to vetted, explicitly enabled extensions. We rely on the reviewed implementation to constrain what customers can cause. A skill, configuration, variable, caller input, model choice or external response is untrusted even after storage or restoration. Follow its effects through indirect choices such as a redirect or an SDK's authentication defaults. Selecting a destination confers no [platform authority](credentials.md).
+
+A diagnostic packet reaching a private receiver during startup reveals a transport gap. Establish whether customer data can cause that work through vetted code, including before readiness. A receiver-confirmed request from such a path demonstrates a customer exposure. Preserve both [protection before execution](network-isolation.md#startup-and-operation) and [silence until invocation](extension-security.md) even if one would mask a defect in the other.
+
+Trusted administrators control admission, images, workload identities, node eligibility, host networking and route inventory. Customers cannot change those controls. Customer-deployed code would invalidate reliance on reviewed behavior inside a shared engine. Reconsider execution isolation, access to process secrets and mounted data, and network enforcement in a new security design before allowing it.

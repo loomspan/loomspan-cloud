@@ -1,5 +1,7 @@
 # Working on Loomspan Cloud
 
+For standalone and pipeline work, use the [design lens](ai/design-lens.md) to select decisions by effect. Reassess as dependencies emerge and apply its revision guidance when lasting knowledge changes.
+
 Use the current task, implementation, and relevant tests to establish behavior. Read [product intent](docs/product-intent.md) for consequential decisions that should not be inferred from implementation details alone.
 
 Full Cloud application capabilities belong across REST, MCP, and the browser through the same authorized operation. Apply the documented release deferrals and credential boundaries; an example using one interface does not restrict the others.

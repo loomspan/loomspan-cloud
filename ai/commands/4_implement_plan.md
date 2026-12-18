@@ -11,9 +11,7 @@ unrelated developer work.
 ## Shared Protocols
 
 - Follow `ai/commands/shared/automation-protocol.md` for execution mode, escalation, and the Step Report.
-- Read and preserve active `ai/thoughts/design-lens.md` guardrails. A supplied
-  plan may identify the applicable entries; ticket-led execution must assess
-  them directly.
+- Use [the design lens](../design-lens.md) to check the plan's guardrails or assess the ticket directly. Reassess as the actual effects become clear.
 
 ## Getting Started
 
@@ -50,6 +48,11 @@ plan. Do not infer that an arbitrary plan is intended, and do not infer
 fast-track or direct mode yourself.
 
 ## Implementation Rules
+
+On every route, including direct, verify affected guarantees and consider
+documentation impact before completion. Apply the lens revision guidance.
+Carry agreed changes through governing documents, implementation and proof
+obligations together. Leave unchanged knowledge alone.
 
 - Follow the plan or ticket's outcome and decisions while adapting routine details to the current code.
 - Implement one coherent phase at a time, including its tests and documentation/configuration changes.

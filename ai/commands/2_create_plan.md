@@ -9,7 +9,7 @@ Produce a complete, executable plan for the supplied ticket. Planning may choose
 ## Shared Protocols
 
 - Follow `ai/commands/shared/automation-protocol.md` for execution mode, escalation, and the Step Report.
-- Read `ai/thoughts/design-lens.md` and apply any active project-specific guardrails. If it records none, proceed from the ticket and repository evidence without inventing any.
+- Use [the design lens](../design-lens.md) to reassess relevant decisions against the planned effects and resolve conflicts under its revision guidance.
 
 ## Input
 
@@ -35,7 +35,7 @@ Treat ticket details according to how they are stated: agreed behavior, constrai
    - Search for all callers, duplicated rules, shared identifiers or formats, configuration, fixtures, and documentation that must change together.
 
 3. **Assess constraints and risks**
-   - Record any active project-specific guardrails from the design lens, or state that there are none.
+   - Under Active Project Guardrails identify affected guarantees, governing documents, needed revisions and proof obligations for test planning, or state that none apply.
    - Identify the behavior, data, integrations, operational assumptions, and internal implementation relevant to this ticket.
    - Analyze only the compatibility, security, data, side-effect, concurrency, deployment, and recovery concerns that the change actually raises.
 
@@ -84,7 +84,7 @@ Use this structure:
 
 ## Active Project Guardrails
 
-<List applicable decisions from `ai/thoughts/design-lens.md`, or `None recorded`.>
+<List applicable decisions from `ai/design-lens.md`, or `None recorded`.>
 
 ## Impact and Risk Analysis
 

@@ -33,6 +33,7 @@ Read every supplied ticket, document, log, or patch completely before broader se
    - Follow the complete path through the relevant layers, configuration, background work, user interface, persistence, and integrations as applicable.
 
 4. **Document current behavior**
+   - Use [the design lens](../design-lens.md) as dependencies emerge. Cite relevant decisions separately from observed behavior and flag discrepancies for planning without proposing fixes.
    - Identify entry points, data flow, validation, state transitions, side effects, outputs, and failure handling.
    - Identify external or environment-dependent boundaries and whether they perform live side effects.
 

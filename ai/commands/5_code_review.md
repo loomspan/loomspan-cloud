@@ -9,7 +9,7 @@ Review the current ticket-scoped change as an independent engineer. Find concret
 ## Shared Protocols
 
 - Follow `ai/commands/shared/automation-protocol.md` for execution mode, the review/fix result, escalation, and the Step Report.
-- Read `ai/thoughts/design-lens.md` and verify any active project-specific guardrails. Do not treat placeholder examples as policy.
+- Use [the design lens](../design-lens.md) to derive applicable guardrails independently from the actual diff. Check for omitted dependencies, drift between intent and implementation, unauthorized changes to guarantees, stale guidance and missing proof. Record conformance under Active Project Guardrails.
 
 ## Core Review Principles
 

@@ -9,7 +9,7 @@ Design tests and exit criteria; do not edit test or production code in this step
 ## Shared Protocols
 
 - Follow `ai/commands/shared/automation-protocol.md` for execution mode, escalation, and the Step Report.
-- Cover any active `ai/thoughts/design-lens.md` guardrails carried into the completed implementation plan.
+- Recheck the plan's guardrails against actual dependencies using [the design lens](../design-lens.md). Map affected guarantees and agreed revisions to evidence and exit criteria, retaining applicable requirement IDs. Identify any proof still needed beyond local tests.
 
 ## Input
 

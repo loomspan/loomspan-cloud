@@ -101,6 +101,11 @@ A ticket may contain an optional `Pipeline notes` section. It records an intenti
 
 ## Artifacts Carry Context
 
+Pipeline artifacts carry temporary handoffs. During implementation or
+authorized fixes, maintain lasting decisions and verification requirements
+at their permanent sources under [the design lens](../../design-lens.md).
+Routine cleanup must preserve those sources and the lens.
+
 Anything a later step needs must be written into a durable artifact: the ticket,
 research, plans, testing plans, or the implementation itself. Material decisions
 may be echoed in `DECISIONS`, but must also appear in the governing artifact.

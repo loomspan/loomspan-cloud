@@ -30,6 +30,9 @@ small, read-only current-checkout scan. This is triage, not Step 1 research:
 1. Read repository instructions and applicable project policies, plus the
    ticket's advisory `Execution profile` when present. A legacy ticket without
    that section is valid; report its recommendation as absent.
+   Within this read-only scan use [the design lens](../design-lens.md)
+   to recognize affected decisions, conflicts and documentation impact that
+   bear on risk or uncertainty. Leave investigation to the selected route.
 2. Inspect Git status and diff summaries, including staged and untracked work
    and any supplied branch comparison. Distinguish ticket work from unrelated
    developer changes; do not assume every dirty file belongs to the ticket.
