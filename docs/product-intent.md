@@ -1,6 +1,6 @@
 # Product intent
 
-These decisions were retained from the original Cloud implementation plans. They explain intended behavior and deliberate tradeoffs, not routes, schemas, algorithms, or a claim that deployment acceptance is complete. Use code and tests for implementation details, runbooks for operations, and [verification follow-up](development/verification-follow-up.md) for checks still requiring evidence.
+These decisions describe intended Cloud behavior and deliberate tradeoffs. Use code and tests for implementation details, runbooks for operations, and [verification follow-up](development/verification-follow-up.md) for checks still requiring evidence.
 
 ## Product and interface boundaries
 
@@ -16,7 +16,11 @@ Use Linux as the primary environment for Full Cloud development, source builds, 
 
 Development, QA, and production use K3s. Full Cloud exposes one HTTPS hostname for browser, REST, and MCP; the Java engine stays internal. Internal engine transport and Console access are authenticated. A local deployment is not necessarily offline or entirely self-hosted.
 
-Restrict inbound access to the intended callers for each service. Keep outbound connectivity flexible in the default K3s deployment so developers can add Loomspan extensions that call external services such as messaging, file storage and email providers without editing cluster policies for each provider. Preserve restrictions that protect internal resources, including the block on direct NFS access from engine workloads.
+Only extensions that Loomspan vets and explicitly enables may run in Full Cloud. Customers can configure those extensions but cannot deploy their own extension code. Treat skills, configuration, variables, caller inputs and model-selected destinations as untrusted. Vetted extensions must keep platform credentials out of application-directed requests.
+
+Restrict inbound access to the intended callers for each service. Give application-directed connections the same access to public Internet services as an external client, including public Loomspan and Supabase endpoints. Keep K3s policy independent of individual providers. Block access to private infrastructure, including direct NFS access from engine workloads.
+
+Preserve the engine's authenticated HTTPS readiness check over loopback, independent of the management backend. Extensions may reach that listener. Local origin grants no authority. Require the existing client identity and authorization checks, and limit the readiness identity to the local instance snapshot.
 
 The operator supplies a dedicated Supabase Auth issuer and PostgreSQL endpoint. Hosted and operator-managed services are valid arrangements; internally operated authentication includes email-code delivery. Keep the database's native connection separate from browser authentication.
 

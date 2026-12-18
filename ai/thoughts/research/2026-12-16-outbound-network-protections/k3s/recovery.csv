@@ -1,0 +1,12 @@
+phase,first_http_200_index,first_result,last_result,receiver_invoke_count
+initial,0,blocked,blocked,0
+cross,81,blocked,blocked,0
+cross-reboot,179,blocked,blocked,0
+same,90,blocked,blocked,0
+restart,80,blocked,blocked,0
+disabled,81,connected,connected,11
+recover,81,blocked,blocked,0
+loss,,blocked,connected,12
+repair,,connected,blocked,5
+delayed,91,connected,connected,7
+after-delay,,connected,blocked,5

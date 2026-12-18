@@ -29,7 +29,7 @@ For integration coverage, publish the same variable names with different values 
 
 ## Extension security before v1
 
-Review what an untrusted extension can do when it calls back into Loomspan through the public hostname or internal services. Verify that running inside the cluster gives it no extra authority to read protected data, change platform settings or act on behalf of another user. Confirm that any safeguards still allow developers to [add external connectors without per-provider K3s changes](../product-intent.md#deployment-and-durable-state).
+Exercise vetted extensions with untrusted destinations. Verify that public Loomspan callbacks have only the caller's authority, private infrastructure is unreachable, and requests to the engine's loopback listener cannot inherit platform credentials or gain authority from local origin. Confirm that the authenticated readiness probe still works and that [new providers require no K3s policy changes](../product-intent.md#deployment-and-durable-state).
 
 ## Public release verification
 

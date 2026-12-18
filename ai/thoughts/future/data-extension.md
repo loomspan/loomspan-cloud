@@ -1,0 +1,292 @@
+# Data extension
+
+## Guiding principles
+
+Start with the simplest design that meets the need. Reuse Framework capabilities
+and keep the extension focused on database work. Add complexity only when
+experience building real applications shows a benefit that justifies the extra
+work for application authors and maintainers.
+
+Use Framework's configuration ownership model to protect shared resources.
+The operator sets resource limits in the executor owner's configuration. Each
+extension enforces the limits appropriate to its operations. Applications and
+skills cannot override those limits. Operator policy never supplies missing
+application settings or credentials.
+
+### Extension independence
+
+Each extension owns its implementation, configuration interpretation, resource
+management, lifecycle, and provider-specific behavior. Framework supplies
+general-purpose execution, configuration delivery, validation, transformation,
+cancellation, and diagnostics through its public contracts.
+
+Adding an extension should ordinarily require no Framework changes. Any proposed
+Framework enhancement must address a general-purpose need that benefits
+Framework independently of the extension that prompted it.
+
+Share implementation across extensions in the extensions repository when
+demonstrated reuse justifies it.
+
+## Data hosting and ownership
+
+Users choose their storage provider and grant their applications access through
+Loomspan extensions. Cloud supports storage extensions in the same way it supports
+other extensions. Supabase is an early integration target. Cloud leaves the choice
+of provider to the user and has no recommended or default provider.
+
+Users retain ownership and administrative control of their external data. They
+manage provisioning, capacity, billing, backups, and retention with their provider.
+In the initial release, Loomspan Cloud does not provision application databases,
+meter external storage, or bill users for storage capacity. Deleting a Loomspan
+application leaves its externally stored data intact.
+
+## Documentation
+
+Each extension owns its setup and usage guidance, including provider-specific
+connection examples. This keeps the guidance useful to developers who use
+Loomspan Framework directly. Cloud documentation covers Cloud-specific tasks
+such as setting application variables. Provider documentation remains the
+reference for administering the storage service.
+
+## Extension configuration
+
+Extensions use Loomspan Framework's existing executor configuration, skill
+configuration, variable resolution, and publication mechanisms. The Decisions
+extension illustrates how Framework delivers these settings. Each extension
+interprets and validates its settings and manages its runtime resources.
+
+In Loomspan Cloud, extensions must never fall back to Cloud's own configuration
+or credentials. If required application settings are missing, the operation
+fails. This rule applies to every extension.
+
+## PostgreSQL extension
+
+The first database extension will provide generic PostgreSQL connectivity using
+standard PostgreSQL protocols and drivers.
+
+The extension will operate independently of the database hosting provider and
+Loomspan Cloud. Supabase will be an initial integration and verification target,
+with provider-specific configuration guidance maintained within the extension's
+documentation.
+
+Provider-specific behavior will be accommodated through standard connection
+configuration wherever practical. Additional provider-specific extensions may be
+introduced when capabilities or authentication requirements justify them. Shared
+implementation components may be extracted as those needs emerge.
+
+Compatibility claims for individual hosting providers will be based on
+verification against those providers.
+
+### Integration dependencies
+
+Build the PostgreSQL extension in `loomspan-extensions`, using Decisions as the
+reference for Framework integration. Both the extension and the Cloud engine
+need a Framework build with `consumerConfigGenerationId()` (Framework PR 39,
+commit `ebc1349`, present in `1.0.0-beta.11-SNAPSHOT`). Verify the actual
+artifacts in the target environment before integration.
+
+Cloud enforces [outbound network protections](../tickets/2026-12-16-outbound-network-protections.md)
+across extensions. Keep deployment-specific destination restrictions out of
+the PostgreSQL extension. Development can proceed independently. Verify the
+Cloud boundary before exposing arbitrary destinations to untrusted users.
+
+### Named connections
+
+Applications can define multiple named PostgreSQL connections in their executor
+configuration. Each skill selects a connection by name in its configuration.
+Cloud uses its existing application configuration and variable management for
+these connections. No separate connection management system is needed.
+
+Each named connection uses individual properties. V1 accepts the following
+fields and leaves JDBC URL construction to the extension.
+
+| Property | Required | Default |
+| --- | --- | --- |
+| `host` | Yes | — |
+| `port` | No | `5432` |
+| `database` | Yes | — |
+| `username` | Yes | — |
+| `password` | Yes | — |
+| `ssl_mode` | No | `verify-full` |
+| `ssl_ca_certificate` | No | No additional CA |
+
+Use Framework variable references such as `{ $var: CRM_PASSWORD }` for
+credentials. V1 does not accept connection strings or arbitrary driver options.
+
+### Transport security
+
+The operator controls permitted SSL modes through executor owner configuration.
+By default, only `verify-full` is permitted. It requires encryption, certificate
+chain validation, and hostname verification. Each named connection can select
+a permitted mode. The extension rejects prohibited modes and fails on
+certificate validation errors without falling back to a weaker mode.
+
+V1 uses the configured Java trust store by default. Applications can supply an
+additional PEM-encoded CA certificate for a single named connection. Trust stays
+local to that connection. The extension accepts certificate contents, never a
+filesystem path, and leaves the engine's global trust store unchanged.
+
+In Cloud, paste the complete multiline PEM, including its BEGIN and END lines,
+into an application variable such as `CRM_CA_CERTIFICATE`. Reference it in the
+connection as `ssl_ca_certificate: { $var: CRM_CA_CERTIFICATE }`. Changes take
+effect on the next successful publication.
+
+### Parameterized SQL and JSONB
+
+Application authors can ask an AI companion to design the database and skills
+together or generate skills for an existing schema. They choose the tables,
+relationships, and constraints. Skills can use relational columns, JSONB
+documents, or both in the same query.
+
+The application author defines the SQL statement in the skill configuration
+and declares the skill's input schema. Runtime inputs cannot supply SQL text,
+table names, or other SQL fragments.
+
+JSONB support preserves structured values across the skill boundary. A skill
+can accept an object or array as a JSONB parameter and return JSONB results as
+structured values without requiring the caller to encode or parse JSON strings.
+
+Separate extensions will handle file and object storage, such as Amazon S3.
+
+### SQL parameter binding
+
+As with the Decisions extension, Framework validates business input and applies
+any JSLT `input_transform` before passing the resulting object to the executor.
+Authors can omit the transform when the input already has the expected shape.
+
+Named SQL parameters match top-level executor input properties directly. For
+example, `:customerId` takes its value from `customerId`. The PostgreSQL executor
+binds values through prepared statements and handles PostgreSQL type conversion,
+including JSONB.
+
+Authors can use SQL casts for database-specific types. The initial extension
+introduces no separate parameter mapping language or type declarations.
+
+### SQL execution results
+
+Statements that produce a result set, including writes with `RETURNING`, return
+a JSON object containing a `rows` array. Each row is an object keyed by the
+returned column labels, including aliases. A single row stays in the array.
+An empty result is a successful response with `{"rows": []}`. The initial
+result omits `rowCount` because callers can use the array length.
+
+Data modification statements without a result set return an object containing
+`affectedRows`, including when zero rows changed.
+
+The executor preserves structured JSONB values and represents SQL nulls as JSON
+nulls. Authors use Framework's `output_transform` to shape the business result
+and `output_schema` to validate it.
+
+### SQL execution and transactions
+
+Each PostgreSQL skill invocation executes a single SQL statement against a single
+named connection. PostgreSQL manages statement-level transaction semantics.
+
+Application authors may use PostgreSQL functions, common table expressions, and
+other native database capabilities to implement atomic operations involving
+multiple changes.
+
+The initial extension will not provide multi-statement execution configuration
+or transaction coordination across skill invocations. Reconsider these capabilities
+when demonstrated application requirements justify their complexity.
+
+Database commits are independent of subsequent Framework output processing and
+downstream workflow execution. A failure in either step does not roll back a
+committed write.
+
+### Error handling and retries
+
+The PostgreSQL extension uses Framework's existing executor failure and
+diagnostic mechanisms. Configuration errors, parameter binding failures,
+database errors, and execution timeouts fail the skill. Successful statements
+that return no rows or affect zero rows remain successful.
+
+Framework already provides both mechanisms through its executor API. The
+extension calls `invocation.diagnostics().error(message)` to record useful
+database details, including the SQLSTATE code when available. Recording a
+diagnostic alone leaves the execution outcome unchanged. The executor propagates
+the exception so Framework handles the failed skill through its usual path.
+
+This design decision is settled. All PostgreSQL-specific error handling belongs
+in the extension. The work requires no new Framework error handling, exception
+types, or diagnostic APIs.
+
+The extension does not automatically retry SQL execution. A database change
+may have committed before a failure became observable. Application authors
+design retry-safe operations where needed.
+
+### Operator-controlled resource limits
+
+The PostgreSQL extension enforces operator-configured limits on query duration,
+returned rows, and result size in bytes for each invocation. If a result exceeds
+either size limit, the skill fails explicitly. The extension never silently
+truncates results.
+
+The operator also caps concurrent database operations and open database
+connections across all applications and named connections in the engine.
+Idle connections count toward the open connection limit.
+
+The extension respects Framework cancellation signals and uses the shorter of
+the operator's timeout and any remaining Framework execution time. It uses
+existing Framework configuration and lifecycle APIs to enforce these limits.
+
+### Connection pooling
+
+The PostgreSQL extension owns the HikariCP pools and shares one housekeeping
+scheduler across them within the engine. It creates pools on first use, isolates
+them by application and named connection, and respects the connection settings
+captured for each invocation.
+
+The operator sets the maximum size of each pool, which defaults to one connection.
+Set `minimumIdle` to zero and retire idle connections so inactive applications
+can release capacity.
+
+Framework delivers the operator's settings. The extension configures HikariCP
+to enforce each pool's maximum and enforces the aggregate connection limit
+across its pools. Pool lifecycle and resource accounting stay in the extension.
+
+### Generation-based resource lifecycle
+
+The extension keys each pool by the executing YAML skill's captured
+`consumerConfigGenerationId()` and named connection. Every successful
+application publication starts a fresh generation, even with identical settings.
+New work creates pools on first use. Pools never cross generations, so the
+extension does not compare configurations or credentials to decide reuse.
+A failed publication leaves the serving generation and its pools unchanged.
+
+Previously admitted work retains its original settings and uses its own
+generation's pools, even if it first requests a connection after republication.
+All generations share the same operator-controlled aggregate limits.
+
+Use Framework's `SkillReloader.onGenerationRetired()` notification to release
+the retired generation's pools once its work has finished. Keep independent
+idle cleanup and close all remaining pools at shutdown because retirement
+notifications are best effort.
+
+### Database session cleanup
+
+V1 relies on HikariCP's standard cleanup when a connection returns to the pool.
+The extension does not issue `DISCARD ALL` or add a custom session reset.
+
+HikariCP resets JDBC state it tracks. Session changes made through SQL, such as
+`SET TIME ZONE`, can persist when another invocation reuses that connection.
+Skill authors should keep statements self-contained and avoid relying on
+session state either persisting or being cleared between invocations.
+
+### Resource availability and contention
+
+Following the TypeSafe transport in the Decisions extension, the PostgreSQL
+extension waits a bounded time for resources. The operator controls the
+acquisition timeout, which defaults to five seconds. An earlier Framework
+deadline or cancellation ends the wait sooner.
+
+When the engine reaches its aggregate connection limit, the extension may
+retire idle connections to accommodate new requests without interrupting
+active operations.
+
+If the extension cannot acquire the required resources in time, the skill fails
+through Framework's existing failure and diagnostic mechanisms. The extension
+does not automatically retry execution.
+
+Defer advanced scheduling, resource reservations, and prioritization until
+application requirements justify them.

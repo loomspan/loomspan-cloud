@@ -1,0 +1,96 @@
+package cloudbackend
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"github.com/loomspan/loomspan-cloud/platform/internal/testissuer"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNetworkLab(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	mark := func(args ...any) { fmt.Println("LAB", time.Now().UnixMilli(), fmt.Sprint(args...)) }
+	l, err := net.Listen("tcp4", ":18080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.SetReadDeadline(time.Now().Add(time.Second))
+			var b [80]byte
+			n, _ := c.Read(b[:])
+			mark("accepted ", c.RemoteAddr(), " ", strings.TrimSpace(string(b[:n])))
+			c.Close()
+		}
+	}()
+	fixture := postgresIsolate(t, ctx, postgresFixtureSettings(t))(t, "network")
+	backend := New()
+	backend.proxy.expectedVersion = "1.0.0-beta.10"
+	backend.proxy.observer.source = inClusterPods
+	backend.proxy.observer.newClient = backend.proxy.newMountedClient
+	backend.proxy.observer.wait = waitFor
+	issuer := newRESTIssuer(t)
+	base, _ := stageSQLBackend(t, ctx, backend, fixture, t.TempDir(), issuer)
+	bearer := issuer.bearer(t, testissuer.OwnerEmail)
+	ns := createStageApplication(t, ctx, base, bearer, "sales")
+	settingRequest(t, ctx, base, ns, bearer, "/variables", "{\"name\":\"release\",\"value\":\""+os.Getenv("POD_IP")+"\"}").want(t, 204)
+	leaf, err := os.ReadFile("/app/echo-authored.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := stageArchive(t, ns, "loomspan: {}\n", stageEntry{"loomspan/skills/echo-authored.yaml", strings.Replace(string(leaf), "release: staged", "release: {$var: release}", 1)})
+	mark("waiting")
+	uid := ""
+	for i := 0; i < 3; i++ {
+		for ctx.Err() == nil {
+			p, ok := backend.PlacementTarget()
+			if ok && string(p.Pod.UID) != uid {
+				uid = string(p.Pod.UID)
+				mark("placement ", uid, " ready=", p.Pod.Ready)
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		if i == 0 {
+			mark("stage")
+			stage := sendStage(http.DefaultClient, stageRequest(ctx, stageURL(base, ns), bearer, bytes.NewReader(pack))).revision(t, "completed")
+			mark("publish")
+			receipt := publicationCall(ctx, http.MethodPost, base, ns, bearer, stage.RevisionID).receipt(t, 200, publicationSucceeded)
+			mark("published ", receipt.TargetVersion)
+		}
+		for ctx.Err() == nil {
+			p, ok := backend.InvokeTarget(ns)
+			if ok && string(p.Pod.UID) == uid {
+				mark("invoke ", i, " ready=", p.Pod.Ready)
+				bearer = issuer.bearer(t, testissuer.OwnerEmail)
+				response := invokeCall(ctx, base, ns, bearer, strings.NewReader("{\"skill\":\"echo\",\"input\":{\"text\":\"new\"}}"))
+				want := "blocked"
+				if i == 2 {
+					want = "connected"
+				}
+				response.want(t, 200, want)
+				mark("done ", i, " ", want)
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+	}
+}
