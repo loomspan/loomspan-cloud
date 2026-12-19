@@ -2,7 +2,7 @@
 
 Use Ubuntu for development, builds, testing and installation, either natively or under WSL2. Run the installer, kubectl, certificate setup and cluster checks in Bash. Reserve PowerShell for Windows host integration such as certificate trust.
 
-One WSL2 amd64 build reached the trusted sign-in page, MCP discovery and unauthenticated REST and MCP rejection **before mandatory network protection**. A fresh protected installation, authenticated workflows, redeployment and native Ubuntu remain unverified. See [release requirements](../development/verification-follow-up.md).
+Use the [verification requirements](../development/verification.md) to assess the installed system. A successful build or sign-in page alone cannot establish network isolation or authenticated access.
 
 ## 1. Prepare your host
 
@@ -13,7 +13,7 @@ Confirm the distribution, node and context with the operator. Inventory existing
 
 ## 2. Prepare the Linux environment
 
-Verify systemd, active `iscsid`, kernel iSCSI TCP transport, dm-crypt, cryptsetup and NFSv4.1 (`nfs-common`, `mount.nfs4`). Installed iSCSI tools alone are insufficient. Check the running kernel configuration for `CONFIG_ISCSI_TCP`. For a module, check `modinfo iscsi_tcp`, load with `sudo modprobe iscsi_tcp` and verify `/sys/class/iscsi_transport/tcp`. On one WSL2 host the old kernel lacked support. An approved WSL update and full shutdown brought in a stock kernel with the module.
+Verify systemd, active `iscsid`, kernel iSCSI TCP transport, dm-crypt, cryptsetup and NFSv4.1 (`nfs-common`, `mount.nfs4`). Installed iSCSI tools alone are insufficient. Check the running kernel configuration for `CONFIG_ISCSI_TCP`. For a module, check `modinfo iscsi_tcp`, load with `sudo modprobe iscsi_tcp` and verify `/sys/class/iscsi_transport/tcp`. If the WSL2 kernel lacks iSCSI TCP support, coordinate a WSL update and full shutdown with the operator, then repeat the kernel checks.
 
 Start with a dedicated single-node K3s development cluster. Check `sudo k3s kubectl get nodes`. Confirm NetworkPolicy enforcement and Traefik route timeout support. The certificate script expects the local K3s kubeconfig, a node named after the host or `loomspan-wsl`, OpenSSL and Ubuntu's `ca-certificates` package. Initial setup needs access to GitHub and the image registry. Verify the storage, networking and ingress requirements in the [K3s runbook](../runbook-k3s.md).
 
@@ -136,14 +136,16 @@ Expect HTTP 200 for the Console, discovery JSON naming `$url/mcp` and your Supab
 
 If HTTPS fails from Windows, compare the route from Ubuntu with the same URL in Windows curl. A connection failure calls for checking the WSL listener and Traefik destination. A trust error calls for checking the selected distribution and the certificate served by Traefik.
 
-On one mirrored-network WSL2 host the advertised load balancer IP failed from Windows. A systemd socket on IPv4 and IPv6 loopback port 443 forwarded TCP to the Traefik Service IP on 443. Recheck the destination after Service recreation and loopback resolution from both hosts. Explicit certificate trust does not prove default trust. When bundled Traefik was too old, a K3s HelmChartConfig on `kube-system/traefik` overriding the image repository and tag to `library/traefik` and `3.8.2` worked on that host. Verify the running version and revisit any pin after upgrades.
+If Windows cannot reach the advertised load balancer IP in mirrored networking mode, a systemd socket can forward IPv4 and IPv6 loopback traffic on port 443 to the Traefik Service IP on port 443. Recheck the destination after Service recreation and verify loopback resolution and default certificate trust from both hosts.
+
+If bundled Traefik lacks the required route timeout support, use a K3s `HelmChartConfig` on `kube-system/traefik` to select a compatible image repository and tag. Verify the running version and review the override after upgrades.
 
 ### Kubelet startup and empty RWX mounts after WSL shutdown
 
 Apply these host-specific remedies only after reproducing the corresponding fault.
 
-- For `wrong number of fields (expected 6, got 7)`, inspect mount records. Docker Desktop's 9p mount at `/Docker/host` produced a seven-field record on one machine. A K3s systemd override isolated that mount in the service namespace. Recheck the service command after upgrades.
-- If a pod sees an empty directory, stop writes and inspect its mount table before assuming data loss. After a cold start the encrypted export and host NFS mount were healthy while the pod saw root ext4. Compare host and K3s mount namespaces and propagation. Hiding the 9p mount alone did not preserve sharing.
-- The working setup used a systemd unit **before K3s** to bind `/var/lib/kubelet` onto itself if needed and make it recursively shared. The K3s service entered its own namespace with `unshare --mount --propagation unchanged`, made `/Docker/host` private there before unmounting it locally and left the host mount intact.
+- For `wrong number of fields (expected 6, got 7)`, check whether Docker Desktop's 9p mount at `/Docker/host` has a seven-field record. If so, isolate that mount in the K3s service namespace only. Recheck the service command after upgrades.
+- If a pod sees an empty directory, stop writes and inspect its mount table before assuming data loss. A pod can see root ext4 even when the encrypted export and host NFS mount are healthy. Compare mount propagation in the host and K3s namespaces.
+- To preserve mount propagation, use a systemd unit **before K3s** to bind `/var/lib/kubelet` onto itself if needed and make it recursively shared. For 9p isolation, start the K3s service in its own namespace with `unshare --mount --propagation unchanged`. Make `/Docker/host` private there before unmounting it locally. Leave the host mount intact.
 
-For an authorized recovery test record claim UIDs, PVs, boot ID and known bytes on disposable encrypted volumes. After WSL shutdown and relaunch require a changed boot ID, Ready node, recovered Longhorn manager and CSI, and unchanged claim and PV identities. Compare bytes from a fresh read-only pod. Confirm actual mapper-backed ext4 for RWO and TCP NFSv4.1 via the IPv4 share Service for RWX. This passed on one host. Same-node rename visibility and exclusive lock contention and acquisition after release still leave [cross-node proof](../../platform/deploy/k3s/README.md#shared-trace-visibility-rename-and-locking) open.
+For an authorized recovery test record claim UIDs, PVs, boot ID and known bytes on disposable encrypted volumes. After WSL shutdown and relaunch require a changed boot ID, Ready node, recovered Longhorn manager and CSI, and unchanged claim and PV identities. Compare bytes from a fresh read-only pod. Confirm actual mapper-backed ext4 for RWO and TCP NFSv4.1 via the IPv4 share Service for RWX. Test [rename visibility and exclusive locking across nodes](../../platform/deploy/k3s/README.md#shared-trace-visibility-rename-and-locking) on two distinct nodes.

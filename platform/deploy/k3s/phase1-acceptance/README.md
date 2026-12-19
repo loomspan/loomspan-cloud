@@ -1,4 +1,4 @@
-# Phase 1 local acceptance
+# Local K3s acceptance
 
 The runner takes a fresh application through the production Full Cloud REST
 routes, the repository IngressRoute, native PostgreSQL and the pinned Java
@@ -59,7 +59,7 @@ The reduction keeps the saved override and caps the new generation. The
 combined closeout below verifies capping on automatic restoration and an
 application Restart with a mission in flight.
 
-Run the combined Phase 2 verification with `--phase-two-lifecycle`.
+Run the combined lifecycle checks with `--phase-two-lifecycle`.
 
 ```bash
 python3.13 -I ./deploy/k3s/phase1-acceptance/verify.py --phase-two-lifecycle
@@ -134,4 +134,4 @@ storage, network, generated credentials and fixture image tags on exit.
 Local PVs and a disposable node cannot establish installed Longhorn, cert-manager,
 topology, recovery or ingress behavior. Use the
 [designated installation checks](../README.md#verification-on-the-designated-fixture)
-and [release obligations](../../../../docs/development/verification-follow-up.md).
+and [release obligations](../../../../docs/development/verification.md).

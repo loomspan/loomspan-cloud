@@ -5,4 +5,4 @@
 - [Install Full Cloud or diagnose storage](deployment/README.md) from a checkout or bundle.
 - [Build and test](development/README.md) Cloud or standalone Console.
 - [Prepare a publication pack](publication-packs.md) with skills and portable configuration.
-- Check [release obligations and evidence ownership](development/verification-follow-up.md).
+- Check [release obligations and evidence ownership](development/verification.md).

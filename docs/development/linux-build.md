@@ -2,7 +2,7 @@
 
 Run these commands in Bash from the Cloud checkout on the Ubuntu K3s node. On WSL2, keep the checkout in the Linux filesystem, for example under `~/src`. Use the same working tree for editing, building and packaging. A separate Windows checkout will not pick up changes automatically.
 
-This workflow builds from source and imports images directly into one node. It needs network access for source dependencies and base images. It requires neither Docker Desktop nor a registry to publish the resulting images. The build and offline image checks passed on WSL2 amd64. Native Ubuntu and startup with mandatory network protection still need verification.
+This workflow builds from source and imports images directly into one node. It needs network access for source dependencies and base images. It requires neither Docker Desktop nor a registry to publish the resulting images.
 
 ## Check the tools
 
@@ -20,7 +20,7 @@ sudo k3s kubectl get nodes
 ```
 
 - Use Bash, Python 3.8 or newer, a JDK 21, Maven, Git and the standard Ubuntu build tools (`build-essential`, `ca-certificates` and `curl`). Check that Maven uses the intended JDK. The repository supplies the Gradle wrapper through the JSLT source build.
-- Check Git with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=probe.test GIT_CONFIG_VALUE_0=ok git config --get probe.test`. Expect `ok`. Upgrade Git if this fails. Git 2.25 ignored the test suite's local repository mapping.
+- The test suite uses environment-based Git configuration to map local repositories. Check it with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=probe.test GIT_CONFIG_VALUE_0=ok git config --get probe.test`. Expect `ok`. Upgrade Git if this fails.
 - The build checks the exact Go toolchain in [go.mod](../../platform/go.mod), Node.js in [.node-version](../../platform/.node-version) and npm in [package.json](../../platform/web/package.json). Go can select its toolchain automatically. Use a version manager if system packages differ.
 - Install Linux BuildKit with `buildkitd`, `buildctl` and `buildkit-runc` in `/usr/local/bin`, `/usr/bin` or `/opt/loomspan-buildkit/bin`. The helper runs a temporary worker with a private Unix socket and keeps its build cache in `/var/lib/loomspan-buildkit`.
 

@@ -1,12 +1,12 @@
 # Product intent
 
-These decisions describe intended Cloud behavior and deliberate tradeoffs. Use code and tests for implementation details, runbooks for operations, and [verification follow-up](development/verification-follow-up.md) for checks still requiring evidence.
+These decisions describe intended Cloud behavior and deliberate tradeoffs. Use code and tests for implementation details, runbooks for operations, and [verification requirements](development/verification.md) for acceptance criteria.
 
 ## Product and interface boundaries
 
-People should be able to create, operate, and investigate applications through their own AI companions or directly through the browser. Full Cloud exposes application capabilities through REST, MCP, and the web UI using the same authorized operations. An interface omitted from an example is not a lasting restriction. V1 invocation is available through REST and MCP; the browser invocation playground remains a later feature.
+People should be able to create, operate, and investigate applications through their own AI companions or directly through the browser. Full Cloud exposes application capabilities through REST, MCP, and the web UI using the same authorized operations. An interface omitted from an example is not a lasting restriction. V1 supports skill invocation through REST and MCP only.
 
-Keep Framework independent of its host: embedded applications, Sidecar, and Cloud all remain valid uses. Prefer the simplest implementation that meets an agreed requirement; add capacity and availability machinery when a concrete need justifies it.
+Keep Framework independent of its host: embedded applications, Sidecar, and Cloud all remain valid uses. Prefer the simplest implementation that meets an agreed requirement.
 
 Full Cloud and standalone Console share diagnostic behavior. Full Cloud checks application access; standalone Console uses local pairing and target credentials, listens on loopback, and may connect to a remote authenticated HTTPS target. Standalone diagnostic access is independent of Cloud ownership. Keep shared diagnostic navigation recognizable and omit Cloud management modules entirely from Console-only.
 
@@ -77,7 +77,3 @@ The following deliberately simple V1 tradeoffs remain intentional:
 - A Full Cloud save admitted before deletion may complete, fail as its directory disappears, or land in a recreated application at the same namespace. V1 accepts those outcomes.
 - Console-only saved uploads are grouped by namespace, so identically named namespaces on different targets share that local collection. Existing uploads remain available offline; a new save requires a connected target. Bulk deletion may partially succeed and reports failures without rolling back successes.
 - MCP downloads use bounded ranges of original bytes; imports use one base64 request with transport overhead. Browser/REST transfer is the alternative for files beyond that MCP transport limit. Do not infer a smaller underlying product capability from the transport choice.
-
-## Scope boundaries
-
-Ownership transfer, multi-runtime Console support, capacity controls, upgrade/rollback orchestration, client-only packs for invited users, visual authoring, billing and richer dashboards require separate product decisions.

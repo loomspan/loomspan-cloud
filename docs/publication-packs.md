@@ -76,6 +76,6 @@ After the first confirmation, use **Restart** to apply saved variables and runti
 
 If a request is interrupted, wait for reconnection and use **Refresh application**. Compare the request ID, if available, with the latest operation and **History** → **Operations** before deciding whether to try again. Another client's success or a serving version cannot establish that an uncertain request succeeded. Reconnecting never repeats the write.
 
-Keep private maintenance material outside the pack. The planned client-only export excludes the top-level `loomspan/` subtree but treats all other contents as distributable companion material; automatic delivery of such packs to invited users remains future work.
+Keep private maintenance material outside the pack. Treat the entire ZIP as visible to anyone who receives it.
 
 This guide retains author-facing guidance, not an independent implementation specification. For exact validation behavior, inspect the [Cloud backend](../platform/internal/cloudbackend/) and [engine](../execution-engine/) with their tests.

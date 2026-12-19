@@ -1,6 +1,6 @@
-# Verification follow-up
+# Verification requirements
 
-Cloud owns the required outcomes and rationale, signed-token fixtures and local MCP clients. `loomspan-cloud-test-suite` owns executable integration scenarios, procedures and run evidence, including live companion selection and configuration. Record versions, topology, commands, expected and observed results and gaps without credentials. Leave unexecuted checks pending.
+Cloud owns the required outcomes and rationale, signed-token fixtures and local MCP clients. `loomspan-cloud-test-suite` owns executable integration scenarios, procedures and run evidence, including live companion selection and configuration. Record versions, topology, commands, expected and observed results and gaps without credentials. Only executed checks count as evidence.
 
 ## Local Full Cloud
 
@@ -15,7 +15,7 @@ Use the [designated K3s fixture](../../platform/deploy/k3s/README.md#verificatio
 
 Verify owner sign-in, application creation, role assignment, staging, validation, publication, invocation, and explanation of a retained run. A Caller can discover the application and read its invocation documentation but cannot inspect Manager-only diagnostics. Carry the application namespace and returned root session ID into the Manager's retained-run lookup.
 
-For live companion acceptance, exercise signed-in and signed-out consent, callback, token exchange, refresh/reauthentication, discovery, and local file transfer. Confirm the companion acts with current application permissions. Verify browser, REST, and MCP under [interface intent](../product-intent.md#product-and-interface-boundaries), including the explicit browser invocation deferral.
+For live companion acceptance, exercise signed-in and signed-out consent, callback, token exchange, refresh/reauthentication, discovery, and local file transfer. Confirm the companion acts with current application permissions. Verify browser, REST, and MCP under [interface intent](../product-intent.md#product-and-interface-boundaries). Exercise skill invocation through REST and MCP.
 
 ## Application variables
 

@@ -59,7 +59,7 @@ Save its UTF-8 output as `framework-inputs.lock` after reviewing the commit
 and digest changes. Materialize and verify against the candidate lock, then
 run the canonical build. If the producer fixture bytes changed, refresh the
 affected Cloud-owned evaluation input hashes and verify the current evaluations
-against the materialized corpus. The historical replay retains its recorded inputs.
+against the materialized corpus. Keep replay inputs fixed to their recorded digests.
 
 Hosted workflows fetch the same commit into a temporary Git object store.
 For a private Framework repository, configure `FRAMEWORK_READ_TOKEN` with
@@ -173,7 +173,7 @@ Both macOS arm64 beta downloads are unnotarized and contain the ad-hoc signed
 `go run ./internal/buildtool smoke --expected-version VERSION --archive ARCHIVE`
 on the tarball and the DMG from `platform/` with verified Framework inputs.
 The DMG check verifies the image and starts the mounted app from a private
-read-only mount. See [public release verification](../docs/development/verification-follow-up.md#public-release-verification)
+read-only mount. See [public release verification](../docs/development/verification.md#public-release-verification)
 for checks requiring actual native and published artifacts.
 
 From `platform/`, use the locked Playwright CLI to install Chromium
@@ -262,7 +262,7 @@ anonymously and reconciles the six downloads and their combined checksums
 before making the prerelease public. If a run stops, retain the staging draft
 and retry the original tag and original files. A version whose approved source
 or bytes need changes requires a new version. See [public release
-verification](../docs/development/verification-follow-up.md#public-release-verification) for release-window
+verification](../docs/development/verification.md#public-release-verification) for release-window
 checks.
 
 ## Runtime configuration
@@ -775,7 +775,7 @@ go generate ./cmd/loomspan-console
 ```
 
 Vite is the development browser origin at `127.0.0.1:5173`. It handles HMR and
-proxies only `/api/console/` (including the future event subtree) to
+proxies only `/api/console/` to
 `http://127.0.0.1:7943`. Set `LOOMSPAN_CONSOLE_GO_ORIGIN` only to another
 explicit HTTP loopback origin. The Java application namespace
 `/_loomspan/observability/` is never proxied, and no development proxy or

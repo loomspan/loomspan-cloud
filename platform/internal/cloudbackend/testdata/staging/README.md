@@ -1,4 +1,4 @@
-# Phase 1 Stage sample
+# Stage sample
 
 This pack has one local skill named `echo`. Its filename is `echo-authored.yaml`. The pack uses no application variables and depends on the Java test-only `MilestoneExecutorConfiguration` under the `milestone-fixture` profile. That configuration provides the public `milestone-host:echo-release` executor. With the pack installed, `{"skill":"echo","input":{"text":"hello"}}` returns `staged/hello`.
 

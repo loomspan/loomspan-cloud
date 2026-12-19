@@ -8,13 +8,13 @@ Public Loomspan and Supabase services, including this installation's own HTTPS, 
 
 Check actual receivers after redirects, DNS changes and address translation. A client check can go stale and cannot cover all SDKs. The current sandbox filter sees the original destination. Operators must inventory every node's aliases and routes, including globally numbered private networks, and original addresses of private translations, including upstream NAT. Resolve unknown mappings before proceeding. Ensure neither allowed public paths nor the DNS exception can translate to unintended private listeners. Recheck before routing changes become reachable.
 
-V1 supports IPv4-only K3s. Reject dual-stack and IPv6-only clusters and prevent IPv6 bypass even on IPv6-enabled hosts. Expanding support requires equivalent inventory, enforcement and qualification for the additional paths.
+V1 supports IPv4-only K3s. Reject dual-stack and IPv6-only clusters and prevent IPv6 bypass even on IPv6-enabled hosts. Inventory, enforce and qualify every reachable network path.
 
 ## Startup and operation
 
-Establish isolation before Java or any extension runs. With policy objects present and the controller absent, a private receiver observed customer-directed work on the first admitted invocation. Delayed enforcement also exposed a window. Neither readiness nor elapsed time proves protection. Preserve isolation through controller outages, restarts, replacement, rescheduling and recovery. Temporary loss of connectivity is acceptable. No installation gets a development bypass or reduced-capability fallback.
+Establish isolation before Java or any extension runs. If the controller is absent or delayed, policy objects alone can let the first invocation reach a private receiver. Neither readiness nor elapsed time proves protection. Preserve isolation through controller outages, restarts, replacement, rescheduling and recovery. Temporary loss of connectivity is acceptable. No installation gets a development bypass or reduced-capability fallback.
 
-Today K3s policies constrain callers and ports. A trusted node helper installs nftables rules in the engine network namespace during sandbox setup, independent of controller timing. The launcher checks a revision fingerprint before starting the unprivileged engine. A replacement must cover self and shared-node traffic without disturbing other workloads. Node filtering can miss self, and a dedicated exit IP misses paths that never leave the node. A gateway or cluster networking replacement adds routing and recovery costs while still needing local and startup proof. Reconsider these mechanisms when evidence shows a gap.
+K3s policies constrain callers and ports. A trusted node helper installs nftables rules in the engine network namespace during sandbox setup, independent of controller timing. The launcher checks a revision fingerprint before starting the unprivileged engine. Isolation must cover self and shared-node traffic without disturbing other workloads. Node filtering can miss self, and a dedicated exit IP misses paths that never leave the node. A gateway or cluster networking replacement adds routing and recovery costs while still needing local and startup proof.
 
 The fingerprint attests only to startup. Running sandboxes retain their own rules across file changes. V1 [trusts administrators and the host](trust-model.md) to preserve installed rules. Unexpected live loss, corruption or manual removal lies outside that assumption. Continuous drift detection and automatic repair are outside V1. Supported changes must maintain protection or stop affected work and prevent replacements until verified.
 
@@ -22,7 +22,7 @@ Follow the [K3s runbook](../../docs/runbook-k3s.md) for Initialize, Reconcile an
 
 ## Release obligations
 
-All six gates remain open and block V1 release. Offline fixtures and installer preflight cannot qualify a deployment. Cloud defines the outcomes and rationale. The [integration suite](../../docs/development/verification-follow-up.md) records evidence by requirement ID. Use representative cases across distinct enforcement paths and trust boundaries without repeating every combination.
+V1 release requires evidence that all six gates pass. Offline fixtures and installer preflight cannot qualify a deployment. Cloud defines the outcomes and rationale. The [integration suite](../../docs/development/verification.md) records evidence by requirement ID. Use representative cases across distinct enforcement paths and trust boundaries without repeating every combination.
 
 For each gate record build, architecture, K3s and runtime versions, topology, enabled families, controller state, paths, expected and observed control and receiver behavior, sanitized logs and gaps. Use authorized designated installations and synthetic fixtures with explicit permission for fault injection. Stop on customer-reachable private access. Keep missing evidence unverified.
 

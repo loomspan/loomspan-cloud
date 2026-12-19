@@ -7,6 +7,10 @@ and keep the extension focused on database work. Add complexity only when
 experience building real applications shows a benefit that justifies the extra
 work for application authors and maintainers.
 
+Design the public API as a coherent whole. Make breaking changes where they
+improve the design and update affected callers and tests directly. Omit
+compatibility shims and migrations. Document only the intended behavior.
+
 Use Framework's configuration ownership model to protect shared resources.
 The operator sets resource limits in the executor owner's configuration. Each
 extension enforces the limits appropriate to its operations. Applications and
@@ -26,6 +30,18 @@ Framework independently of the extension that prompted it.
 
 Share implementation across extensions in the extensions repository when
 demonstrated reuse justifies it.
+
+## Binary resources
+
+Use Framework's session-scoped binary resource API to exchange temporary
+binary data between skills. See `ai/thoughts/future/binary-resources.md` in
+the Windows checkout at `C:\opendev\code\loomspan-framework`. The Framework plan owns
+the Java API, storage, lifecycle and metadata rules. Applications persist data
+across sessions through storage extensions and retain the provider's identifier.
+
+Decide how PostgreSQL maps `BYTEA` inputs and results once the reference contract
+is settled. External delivery through Cloud also depends on how Framework hosts
+consume and release resources returned by a root skill.
 
 ## Data hosting and ownership
 
@@ -159,8 +175,58 @@ example, `:customerId` takes its value from `customerId`. The PostgreSQL executo
 binds values through prepared statements and handles PostgreSQL type conversion,
 including JSONB.
 
-Authors can use SQL casts for database-specific types. The initial extension
-introduces no separate parameter mapping language or type declarations.
+Apply these rules to the executor input after any `input_transform`:
+
+- Bind each referenced property with a non-null value to its named SQL parameter.
+- Bind an explicitly supplied null as SQL `NULL`.
+- If any referenced property is missing, fail the skill before executing SQL.
+- Ignore input properties the SQL statement does not reference.
+
+Bind each JSON object or array, including an empty array, as a single JSONB
+value. V1 does not expand arrays into lists of placeholders or bind them as
+native PostgreSQL arrays. Authors can use PostgreSQL functions to work with
+individual elements. For example, given `{"customerIds":[103,205,307]}`:
+
+```sql
+SELECT id, name, state
+FROM customers
+WHERE id IN (
+  SELECT value::integer
+  FROM jsonb_array_elements_text(:customerIds)
+)
+```
+
+#### Scalar parameter types
+
+Configure pgJDBC with `stringtype=unspecified` and bind strings with
+`setString`. PostgreSQL infers the type from the SQL context. The extension
+does not inspect string contents or implement its own type inference.
+Authors can use explicit SQL casts to select a type or resolve ambiguity,
+for example `:customerId::uuid IS NULL`.
+
+Bind booleans and numbers using their corresponding JDBC types, preserving
+the precision available in the executor input. The initial extension
+introduces no separate parameter mapping language or application-level
+parameter type declarations.
+
+#### Named parameter syntax
+
+Authored SQL accepts only named parameters. After the `:`, a name starts with
+a letter or underscore and continues with letters, digits or underscores.
+Match top-level executor input keys exactly, including case. Bind the same
+value at every occurrence of a repeated name. Use `input_transform` to extract
+nested properties. Parameter names do not support property paths.
+
+Recognize parameters only outside string literals, quoted identifiers,
+dollar-quoted text (including tagged delimiters), line comments and block
+comments. Preserve PostgreSQL casts in both `:customerId::uuid` and
+`CAST(:customerId AS uuid)`. Each expression binds only `customerId`.
+
+Reject positional placeholders such as `$1` and JDBC `?` while preserving
+PostgreSQL operators such as JSONB `?`, `?|` and `?&`.
+
+Evaluate existing libraries against these requirements before implementing
+a custom SQL scanner.
 
 ### SQL execution results
 
@@ -176,6 +242,135 @@ Data modification statements without a result set return an object containing
 The executor preserves structured JSONB values and represents SQL nulls as JSON
 nulls. Authors use Framework's `output_transform` to shape the business result
 and `output_schema` to validate it.
+
+#### Numeric results
+
+- Return numeric columns as JSON numbers by default.
+- Preserve each value and its available precision during serialization. Use
+  `BigDecimal` for `NUMERIC` and `DECIMAL` without converting through `double`.
+- Authors can cast a column to text, for example `customer_id::text AS customer_id`,
+  when a caller needs a string to avoid precision loss.
+
+#### Date and time results
+
+Return date and time values as ISO 8601 strings. Preserve fractional seconds
+when present, including microseconds. Keep the stored offset for `TIMETZ` and
+normalize `TIMESTAMPTZ` to UTC. Leave `TIME` and `TIMESTAMP` without a time zone.
+
+| PostgreSQL type | Example JSON value |
+| --- | --- |
+| `DATE` | `"2026-12-19"` |
+| `TIME` | `"14:30:00"` |
+| `TIMETZ` | `"14:30:00-08:00"` |
+| `TIMESTAMP` | `"2026-12-19T14:30:00"` |
+| `TIMESTAMPTZ` | `"2026-12-19T22:30:00.123456Z"` |
+
+#### UUID results
+
+Return PostgreSQL `UUID` values as lowercase, hyphenated JSON strings, such as
+`"550e8400-e29b-41d4-a716-446655440000"`. Preserve SQL `NULL` as JSON null.
+Another skill can pass the string directly as a parameter using the existing
+string type inference rules. No UUID-specific configuration or transformation
+is required.
+
+#### PostgreSQL array results
+
+Automatically return native PostgreSQL arrays as JSON arrays. Apply the
+existing result conversion rules to each element. Preserve element order,
+null elements and multidimensional nesting. Omit PostgreSQL subscript bounds
+because JSON arrays cannot represent them.
+
+Return an empty array as `[]` and a SQL `NULL` array as JSON null. Both native
+arrays and JSONB arrays produce JSON arrays on output. Passing either result
+to another skill as an input array binds it as a single JSONB value.
+
+### Example PostgreSQL skills
+
+Both skills use the application's named `crm` connection. These examples assume
+a `customers` table with a generated integer `id` and a JSONB `attributes` column.
+
+#### Create a customer
+
+The input transform extracts the state from a nested address and passes the
+attributes object intact. For a database result of `{"rows":[{"id":103}]}`,
+the output transform publishes `{"customerId":103}`.
+
+```yaml
+name: createCustomer
+description: Create a new customer
+executor: postgresql
+
+input_schema:
+  type: object
+  properties:
+    customer:
+      type: object
+  required: [customer]
+
+input_transform:
+  language: jslt
+  expression: |
+    {
+      "name": .customer.name,
+      "state": .customer.address.state,
+      "attributes": .customer.attributes
+    }
+
+config:
+  connection: crm
+  sql: |
+    INSERT INTO customers (name, state, attributes)
+    VALUES (:name, :state, :attributes)
+    RETURNING id
+
+output_transform:
+  language: jslt
+  expression: |
+    {
+      "customerId": .rows[0].id
+    }
+
+output_schema:
+  type: object
+  properties:
+    customerId:
+      type: integer
+  required: [customerId]
+```
+
+#### Find customers
+
+The caller's properties already match the SQL parameters. The output transform
+returns the matching customers as an array, including `[]` when none match.
+
+```yaml
+name: findCustomers
+description: Find active customers in a particular state.
+executor: postgresql
+
+input_schema:
+  type: object
+  properties:
+    state:
+      type: string
+    minimumRevenue:
+      type: number
+  required: [state, minimumRevenue]
+
+config:
+  connection: crm
+  sql: |
+    SELECT id, name, annual_revenue, attributes
+    FROM customers
+    WHERE state = :state
+      AND annual_revenue >= :minimumRevenue
+      AND active = true
+    ORDER BY annual_revenue DESC
+
+output_transform:
+  language: jslt
+  expression: .rows
+```
 
 ### SQL execution and transactions
 

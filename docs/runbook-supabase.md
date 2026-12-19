@@ -133,7 +133,7 @@ grant usage, create on schema public to loomspan_backend;
 
 Use this same role for the first migration and subsequent backend access. On an existing installation, check object ownership before changing logins.
 
-A direct host can resolve from a pod without a usable IPv6 route. In one installation the IPv4 session pooler required the project CA even with system roots installed. Test from K3s.
+Test connectivity and certificate verification from K3s. A direct host can resolve from a pod without a usable IPv6 route. The IPv4 session pooler may require the project CA even with system roots installed.
 
 In **Connect**, choose the direct PostgreSQL endpoint if reachable from the cluster, or the **session pooler** for IPv4 connectivity. Use the listed host, database and port. For a direct connection use `loomspan_backend`. For the hosted session pooler use `loomspan_backend.<project-ref>` on port 5432, preserving the project suffix shown in **Connect**. PostgreSQL reports the unqualified role as `current_user`. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
