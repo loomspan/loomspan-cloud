@@ -33,15 +33,11 @@ demonstrated reuse justifies it.
 
 ## Binary resources
 
-Use Framework's session-scoped binary resource API to exchange temporary
-binary data between skills. See `ai/thoughts/future/binary-resources.md` in
-the Windows checkout at `C:\opendev\code\loomspan-framework`. The Framework plan owns
-the Java API, storage, lifecycle and metadata rules. Applications persist data
-across sessions through storage extensions and retain the provider's identifier.
-
-Decide how PostgreSQL maps `BYTEA` inputs and results once the reference contract
-is settled. External delivery through Cloud also depends on how Framework hosts
-consume and release resources returned by a root skill.
+Use Framework's public `SkillResources` API to exchange temporary binary data
+between skills in the same session. Framework owns resource creation, storage,
+metadata and cleanup. A returned reference or session ID grants no access
+after execution. To retain bytes, persist them through a storage extension
+during execution and return the provider's identifier.
 
 ## Data hosting and ownership
 
@@ -97,8 +93,8 @@ verification against those providers.
 
 Build the PostgreSQL extension in `loomspan-extensions`, using Decisions as the
 reference for Framework integration. Both the extension and the Cloud engine
-need a Framework build with `consumerConfigGenerationId()` (Framework PR 39,
-commit `ebc1349`, present in `1.0.0-beta.11-SNAPSHOT`). Verify the actual
+need a Framework build with `consumerConfigGenerationId()` (PR 39) and the
+session resource API and transform support (PR 40 series). Verify the actual
 artifacts in the target environment before integration.
 
 Cloud enforces [outbound network protections](../../security/network-isolation.md)
@@ -206,8 +202,44 @@ for example `:customerId::uuid IS NULL`.
 
 Bind booleans and numbers using their corresponding JDBC types, preserving
 the precision available in the executor input. The initial extension
-introduces no separate parameter mapping language or application-level
-parameter type declarations.
+introduces no separate mapping language or general parameter type declarations.
+
+#### Binary input parameters
+
+Bind a `SkillResource` directly as binary data through JDBC `setBinaryStream`.
+Without an `input_transform`, Framework resolves inputs marked with
+`x-loomspan-resource: true` into handles automatically. An `output_transform`
+alone does not change this behavior. No `binary_parameters` entry is required
+for a handle.
+
+Input JSLT receives verified references for marked resource fields and can
+rename or duplicate them. Its result reaches the executor as JSON. List the
+final SQL parameter names in `config.binary_parameters` to resolve strings as
+binary inputs. In this example only `content` supplies bytes.
+
+```yaml
+input_schema:
+  type: object
+  properties:
+    attachment: {type: string, x-loomspan-resource: true}
+    caption: {type: string}
+  required: [attachment, caption]
+input_transform:
+  language: jslt
+  expression: '{"content": .attachment, "caption": .caption}'
+config:
+  connection: crm
+  binary_parameters: [content]
+  sql: |
+    INSERT INTO documents (content, caption)
+    VALUES (:content, :caption)
+```
+
+For each listed non-null parameter, call `invocation.resources().resolve(value)`.
+Framework accepts a live handle or a valid reference in the current session.
+Fail before SQL execution if resolution fails. Unlisted strings retain ordinary
+string binding even when they begin with `ref://`. Missing parameters still
+fail and explicit nulls bind as SQL `NULL`.
 
 #### Named parameter syntax
 
@@ -283,6 +315,19 @@ because JSON arrays cannot represent them.
 Return an empty array as `[]` and a SQL `NULL` array as JSON null. Both native
 arrays and JSONB arrays produce JSON arrays on output. Passing either result
 to another skill as an input array binds it as a single JSONB value.
+
+#### Binary results
+
+For each non-null `BYTEA` value, stream the JDBC column into a Framework
+resource through `invocation.resources().create(...)`. Close the source stream
+and put the generated `reference()` string in the JSON row under the column
+label. This lets downstream skills use the bytes without embedding them in JSON.
+Preserve SQL `NULL` as JSON null. An empty `BYTEA` produces a valid zero-byte
+resource with its own reference.
+
+Authors who need inline text can select `encode(content, 'base64') AS content`
+or `encode(content, 'hex') AS content`. Those expressions return ordinary text.
+The extension provides no binary encoding settings.
 
 ### Example PostgreSQL skills
 
